@@ -105,9 +105,10 @@ Public spectator frames and public, seat and full replay frames may include expl
 
 The existing `play_line.reasoning` accepts 1–600 characters as before. Callers may supply one commentary field per line. Delegated broadcasts may show legacy entries. Seat replays retain their own legacy notes and authorized full replays retain notes from both players. Missing publication markers on existing records never grant public access. Older archives require no migration.
 
-**PM-LINE-REPLAY-2 · Markdown presentation.** Live spectator and replay commentary render Markdown headings, paragraphs, emphasis and lists. Existing prose remains readable. A `card://` link continues to open the card preview through pointer, keyboard and touch interaction. Renderer input cannot introduce raw HTML elements, remote media requests or navigable outside links.
+**PM-LINE-REPLAY-2 · Markdown presentation.** The spectator and replay chat preview shows the first paragraph of a published pilot comment. Legacy bullet-first notes use the chosen line without its label when available. Older prose remains readable. The central timeline marker and the author's accessible name identify the speaker. Opening the comment shows its full Markdown paragraphs, headings, emphasis and lists. A `card://` link continues to open the card preview through pointer, keyboard and touch interaction. Renderer input cannot introduce raw HTML elements, remote media requests or navigable outside links.
 
 - `Mage.Web.Client/src/app/match/SpectatorCommentary.test.tsx` covers `[PM-LINE-REPLAY-2] opens formatted commentary with an accessible card preview`.
+- The same suite covers `[PM-LINE-REPLAY-2] summarizes public commentary and keeps the full note in the detail dialog`, `[PM-LINE-REPLAY-2] extracts the chosen line from legacy bullet lists without exposing the display label` and `[PM-LINE-REPLAY-2] previews an explicit summary or a readable fallback`.
 - `Mage.Web.Client/src/app/replay/ReplayLineReasoning.test.tsx` covers `[PM-LINE-REPLAY-2] renders archived Markdown without activating untrusted content`.
 - `Mage.Web.Client/e2e/private-spectator-commentary.spec.ts` covers `[PM-LINE-REPLAY-2] seat chat and a keyboard-accessible Markdown dialog` on desktop and mobile widths.
 
