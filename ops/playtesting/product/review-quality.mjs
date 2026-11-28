@@ -6,6 +6,7 @@ const cursorKinds = new Set(['review_cursor', 'spectator_frame'])
 const limitationKinds = new Set(['interruption', 'insufficient_evidence'])
 const maximumCursor = 2_147_483_647
 const roundDraw = 'Game is a draw'
+export const roundClockDrawSql = `g.end_cause IS NOT DISTINCT FROM 'round_clock' AND g.result IS NOT DISTINCT FROM '${roundDraw}'`
 
 export function excludesQualityByEndCause(cause, result) {
   return matchEndingCauses.has(cause) && !(cause === 'round_clock' && result === roundDraw)
@@ -13,7 +14,7 @@ export function excludesQualityByEndCause(cause, result) {
 
 export function excludedQualityEndingSql(causesParam) {
   return `(COALESCE(g.end_cause=ANY($${causesParam}::text[]),false)
-      AND NOT (g.end_cause='round_clock' AND g.result IS NOT DISTINCT FROM '${roundDraw}'))`
+      AND NOT (${roundClockDrawSql}))`
 }
 
 export function qualityInput(input) {

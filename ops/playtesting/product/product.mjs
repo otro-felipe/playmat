@@ -309,13 +309,20 @@ export async function createProduct({
       const format = url.searchParams.get('format')
       const selected = url.searchParams.get('selected')
       const quality = url.searchParams.get('goodQuality')
+      const sideboard = url.searchParams.get('sideboard')
+      const timedDraws = url.searchParams.get('excludeTimedDraws')
       if (!['archetype', 'deck'].includes(group) || (format && format.length > 120) || (selected && selected.length > 512)
-          || quality !== null && !['true', 'false'].includes(quality))
+          || quality !== null && !['true', 'false'].includes(quality)
+          || sideboard !== null && !['with', 'without'].includes(sideboard)
+          || timedDraws !== null && !['true', 'false'].includes(timedDraws))
         throw new ProductError(400, 'Invalid statistics filter')
       const release = heavyWork(clientKey(req))
       if (!release) throttleRequest(res, 2)
       releases.push(release)
-      return send(res, 200, await publicDeckStatistics(pool, { tournamentId, group, format, selected, goodQuality: quality === 'true' }))
+      return send(res, 200, await publicDeckStatistics(pool, {
+        tournamentId, group, format, selected, goodQuality: quality === 'true',
+        sideboard, excludeTimedDraws: timedDraws === 'true',
+      }))
     }
     if (await tournamentRoutes.route(req,res,url)) return
     if (await spectatorRoute(req,res,path,id.resolve,spectators,send,body)) return

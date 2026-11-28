@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { authorizeTournamentCreator, authorizeTournamentManagement, requireTournamentAdmin } from './tournament-access.mjs'
 import { ProductError, getDeck, isUuid, normalizeFormat, transaction } from './decks.mjs'
 import { lockHistoryRetention } from './history-retention.mjs'
-import { tournamentStructure } from './tournament-rules.mjs'
+import { sideboardAfterGameSql, tournamentStructure } from './tournament-rules.mjs'
 import { declaredRuntime, readPlayerRuntime } from './player-runtime.mjs'
 import {
   minute,
@@ -579,6 +579,7 @@ export function createTournamentService(
   async function pendingTables() {
     const { rows } =
       await pool.query(`SELECT m.id AS "pairingId",m.tournament_id AS "tournamentId",t.format,t.template,m.stage,m.best_of AS "bestOf",
+      ${sideboardAfterGameSql('t.template', 'm.stage', 'm.best_of')} AS "sideboardAfterGame",
       t.status='cancelled' AS stopped,
       m.table_id AS "tableId",m.deadline_at AS "deadlineAt",a.id AS aid,b.id AS bid,
       a.engine_name AS an,b.engine_name AS bn,a.owner_id AS ao,b.owner_id AS bo,a.player_id AS ap,b.player_id AS bp,
@@ -608,7 +609,7 @@ export function createTournamentService(
       bestOf: r.bestOf,
       tableId: r.tableId,
       deadlineAt: timestamp(r.deadlineAt),
-      sideboardAfterGame: r.template === 'worlds' && r.stage === 'playoffs' && r.bestOf === 5 ? 2 : 1,
+      sideboardAfterGame: r.sideboardAfterGame,
       playDrawChooser: r.playDrawChooser,
       playerA: seat(r, 'a'),
       playerB: seat(r, 'b'),

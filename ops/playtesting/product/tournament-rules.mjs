@@ -1,5 +1,9 @@
 import blossom from 'edmonds-blossom'
 
+export function sideboardAfterGameSql(template, stage, bestOf) {
+  return `CASE WHEN ${template}='worlds' AND ${stage}='playoffs' AND ${bestOf}=5 THEN 2 ELSE 1 END`
+}
+
 /** Appendix E for a Constructed event; rounds-only events keep everyone playing. */
 export function tournamentStructure({ template, cut, swissRounds }, count) {
   if (template === 'worlds') return { swissRounds: 14, cutSize: 8 }

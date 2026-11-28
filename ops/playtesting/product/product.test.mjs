@@ -469,6 +469,28 @@ test('[PM-REVIEW-API-13] quality reasons follow verified replay anchors, ending 
   assert.equal(after.qualityAnchor, undefined)
 })
 
+test('[PM-STATS-GAME-FILTERS-1] the public statistics routes validate and forward game filters', { skip: !databaseUrl }, async t => {
+  const f = await fixture(t)
+  await historyMatch(f, ['StatsFiltersAlice', 'StatsFiltersBob'], Date.now())
+  await f.product.archiveGames()
+  const path = '/api/playtesting/statistics'
+  for (const prefix of [path, '/api/playtesting/tournaments/' + randomUUID() + '/statistics']) {
+    for (const query of ['sideboard=no', 'sideboard=', 'excludeTimedDraws=on', 'excludeTimedDraws=']) {
+      assert.equal((await f.path(prefix + '?' + query)).status, 400)
+    }
+  }
+  const read = async (query = '') => {
+    const response = await f.path(path + query)
+    assert.equal(response.status, 200)
+    const { matches, games } = await response.json()
+    return [matches, games]
+  }
+  assert.deepEqual(await read(), [1, 1])
+  assert.deepEqual(await read('?sideboard=with'), [1, 0])
+  assert.deepEqual(await read('?sideboard=without&excludeTimedDraws=true'), [1, 1])
+  assert.deepEqual(await read('?excludeTimedDraws=false'), [1, 1])
+})
+
 test('[PM-REVIEW-API-14] terminal evidence seals a verified post-action record without private data', { skip: !databaseUrl }, async t => {
   const objects = new Map()
   const f = await fixture(t, objects)

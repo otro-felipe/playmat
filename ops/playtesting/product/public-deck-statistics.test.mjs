@@ -164,6 +164,84 @@ test('[PM-STATS-QUALITY-1] mixed series contribute each good game to rankings, m
   assert.deepEqual(record(gamesOnly.selected.matchups[0]), [0, 0, 0, 0])
   assert.deepEqual([gamesOnly.selected.games, gamesOnly.selected.gameWins, gamesOnly.selected.hands.games], [2, 2, 1])
 })
+
+test('[PM-STATS-GAME-FILTERS-1] sideboard and timed draws narrow game metrics while preserving series records', { skip: !url }, async t => {
+  const { db, composition, match } = await fixture(t)
+  const red = await composition('Fixture red', ['R'])
+  const blue = await composition('Fixture blue', ['U'])
+  const sides = [[red, 'Red Deck Wins'], [blue, 'UR Aggro']]
+  const drawn = await match(sides, { winner: null })
+  const mixed = await match(sides)
+  const addGame = async (series, number, duration, winner, endCause = null, goodQuality = true) => {
+    const game = randomUUID()
+    await db.query(`INSERT INTO games(id,match_id,game_number,started_at,ended_at,winner,result,end_cause,status,archive_state,good_quality)
+      VALUES($1,$2,$3,0,$4,$5,CASE WHEN $5::text IS NULL THEN 'Game is a draw' END,$6,'completed','ready',$7)`,
+    [game, series.id, number, duration, winner, endCause, goodQuality])
+    await db.query(`INSERT INTO game_players(game_id,engine_key,engine_name,human,mulligans)
+      VALUES($1,'alice','Alice',true,1),($1,'bob','Bob',true,0)`, [game])
+    await db.query(`INSERT INTO game_performance_evidence(game_id,engine_key,kept_hand_known,opponent_view_known)
+      VALUES($1,'alice',true,false)`, [game])
+  }
+  await addGame(drawn, 2, 20000, 'Bob')
+  await addGame(drawn, 3, 30000, null)
+  await addGame(drawn, 4, 40000, null, 'round_clock')
+  await addGame(mixed, 2, 50000, 'Alice', null, false)
+  const modern = await Promise.all(Array.from({ length: 3 }, () => match(sides, { format: 'Modern' })))
+  await db.query("UPDATE games SET good_quality=true,winner='Alice',ended_at=10000 WHERE id=ANY($1)",
+    [[drawn.game, mixed.game, ...modern.map(series => series.game)]])
+  await db.query("UPDATE game_players SET mulligans=0 WHERE game_id=ANY($1) AND engine_key='alice'", [[drawn.game, mixed.game]])
+  await db.query(`INSERT INTO game_performance_evidence(game_id,engine_key,kept_hand_known,opponent_view_known)
+    SELECT unnest($1::uuid[]),'alice',true,false`, [[drawn.game, mixed.game]])
+  const options = { group: 'deck', selected: red, goodQuality: true }
+  const baseline = await publicDeckStatistics(db, options)
+  assert.deepEqual([baseline.format, baseline.matches, baseline.games], ['Pioneer', 1, 5])
+  const sample = (filters) => publicDeckStatistics(db, { ...options, ...filters })
+  const metrics = (report) => [report.format, report.matches, report.games, record(report.selected),
+    report.selected.gameWins, report.selected.durationMs, report.selected.hands.games, report.selected.hands.wins,
+    record(report.selected.matchups[0]), report.selected.matchups[0].games]
+  assert.deepEqual(metrics(await sample({ sideboard: 'with' })), ['Pioneer', 1, 3, [1, 0, 1, 0],
+    0, 90000, 3, 0, [1, 0, 1, 0], 3])
+  assert.deepEqual(metrics(await sample({ sideboard: 'with', excludeTimedDraws: true })), ['Pioneer', 1, 2, [1, 0, 1, 0],
+    0, 50000, 2, 0, [1, 0, 1, 0], 2])
+  assert.deepEqual(metrics(await sample({ sideboard: 'without' })), ['Pioneer', 1, 2, [1, 0, 1, 0],
+    2, 20000, 2, 2, [1, 0, 1, 0], 2])
+  const noGame = await sample({ sideboard: 'with', format: 'Modern' })
+  assert.deepEqual([noGame.matches, noGame.games, record(noGame.selected), noGame.selected.hands.games], [3, 0, [3, 3, 0, 0], 0])
+  const allQuality = await sample({ sideboard: 'with', excludeTimedDraws: true, goodQuality: false, format: 'Pioneer' })
+  assert.deepEqual([allQuality.matches, allQuality.games, record(allQuality.selected)], [2, 3, [2, 1, 1, 0]])
+})
+
+test('[PM-STATS-GAME-FILTERS-1] Worlds best-of-five playoffs open sideboarding after game two', { skip: !url }, async t => {
+  const { db, owner, composition, match } = await fixture(t)
+  const [cup, a, b, gameTwo, gameThree] = Array.from({ length: 5 }, randomUUID)
+  const red = await composition('Fixture red', ['R'])
+  const blue = await composition('Fixture blue', ['U'])
+  const series = await match([[red, 'Red Deck Wins'], [blue, 'UR Aggro']])
+  await db.query(`INSERT INTO tournaments(id,name,format,organizer_id,template,cut,capacity,swiss_best_of,playoff_best_of,
+    max_agents_per_owner,coaching,break_minutes,created_at,status,stage)
+    VALUES($1,'Worlds fixture','Pioneer',$2,'worlds','auto',8,3,5,8,false,5,0,'finished','playoffs')`, [cup,owner])
+  await db.query(`INSERT INTO tournament_entries(id,tournament_id,owner_id,name,owner_name,engine_name,deck_id,deck_revision,
+    deck_name,opening_composition_id,opening_archetype,qualified_seed)
+    VALUES($1,$3,$4,'Alice','Fixture','Alice','a',1,'Fixture red',$5,'Red Deck Wins',1),
+      ($2,$3,$4,'Bob','Fixture','Bob','b',1,'Fixture blue',$6,'UR Aggro',2)`, [a,b,cup,owner,red,blue])
+  await db.query(`INSERT INTO tournament_pairings(tournament_id,round_number,stage,number,best_of,entry_a,entry_b,winner_entry,
+    table_id,match_id,opened_at,completed,result_reason)
+    VALUES($1,1,'playoffs',1,5,$2,$3,$2,$4,$5,0,true,'played')`, [cup,a,b,series.table,series.id])
+  for (const [id, number, duration] of [[gameTwo, 2, 20000], [gameThree, 3, 30000]]) {
+    await db.query(`INSERT INTO games(id,match_id,game_number,started_at,ended_at,status,archive_state)
+      VALUES($1,$2,$3,0,$4,'completed','ready')`, [id,series.id,number,duration])
+    await db.query(`INSERT INTO game_players(game_id,engine_key,engine_name,human,mulligans)
+      VALUES($1,'alice','Alice',true,$2),($1,'bob','Bob',true,0)`, [id,number])
+  }
+  const stats = (sideboard) => publicDeckStatistics(db, { tournamentId: cup, sideboard, group: 'deck', selected: red })
+  const before = await stats('without')
+  const after = await stats('with')
+  assert.deepEqual([before.matches, before.games, before.selected.durationMs, before.selected.hands.mulligans],
+    [1, 2, 20000, [{ count: 2, games: 1, wins: 0 }]])
+  assert.deepEqual([after.matches, after.games, after.selected.durationMs, after.selected.hands.mulligans],
+    [1, 1, 30000, [{ count: 3, games: 1, wins: 0 }]])
+})
+
 test(
   'public deck and archetype matchups count only eligible duels from their opening snapshots, once per seat',
   { skip: !url },
