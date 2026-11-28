@@ -19,7 +19,7 @@ Keep a pilot's published comment attributed to that pilot. To describe a target,
 
 Build the attack from the confirmed attacker declaration. An animated land can be on the battlefield throughout combat without attacking. When explaining damage, record power at the relevant damage step, blocks, damage recipients and the recorded damage. A projected total in a pilot comment or a change in life alone cannot determine the damage dealt by a specific attacker. If the recording ends before damage, describe the last confirmed combat state and leave damage unknown.
 
-Report the official series score, any recorded closing reason, and how much of the final game the replay covers. `endCause` on a game and on its match names a result that was not played out: `inactivity`, `player_clock`, `round_clock`, `disconnect` or, for one game, `concession`. A match whose `endCause` is `inactivity` ended when one seat timed out, so XMage awarded the whole series. Do not report that as a played win. A drawn series can contain a deciding game whose final position is missing. A series closed for inactivity can contain many turns of play. Identify a concession, disconnection or clock expiry only when the corresponding event is recorded.
+Report the official series score, any recorded closing reason, and how much of the final game the replay covers. `endCause` identifies the recorded reason the game or series ended, such as a concession, inactivity, a player clock expiry, a disconnection or the tournament round-clock procedure. A match whose `endCause` is `inactivity` ended when one seat timed out, so XMage awarded the whole series. An official `round_clock` draw records the outcome of the tournament end-of-round procedure. A drawn series can contain a deciding game whose final position is missing. A series closed for inactivity can contain many turns of play. Identify a concession, disconnection or clock expiry only when the corresponding event is recorded.
 
 Read the public ending separately from the last decision's `before` view. Call `get_match_review` with `archiveOnly: true` if the detailed review is too large. Use the game's exact `tableId` and `archiveRevision` in this bounded request.
 
@@ -44,6 +44,8 @@ Measure decision opening, call submission, server acceptance, receipt delivery a
 ## Classify game quality
 
 Report `goodquality: true` or `goodquality: false` for each reviewed game alongside the learning notes. Use true when both seats played at a level representative of semi-experienced Magic players, without material interruptions, major confusion or a clearly supported major misplay. Use false when a material issue occurred or the evidence is insufficient to support true. Compare replay and native pilot logs from both seats and their reconnections when reviewing agent play. A routine priority wait, a short recovered hiccup without an effect on play, or a reasonable alternative line can still qualify.
+
+Review an official draw under `round_clock` by the same play-quality rubric. Use an observed replay anchor if the game qualifies or if a documented pause or error prevents it from qualifying. Inactivity, player clock expiry and disconnection remain recorded interruptions.
 
 On the account that owns both seats, persist the verdict for the completed game using the exact revision from `get_match_review`. Include a short Markdown `qualityReason` and the corresponding `qualityAnchor` for either verdict. Cite observed play in paragraphs or brief lists. Keep private trace identifiers and hidden cards out of the shared prose.
 

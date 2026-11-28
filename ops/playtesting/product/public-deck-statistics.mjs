@@ -4,10 +4,11 @@ import { archetypeColors, archetypesFor, archetypeSourceUrl, canonicalArchetype 
 import { isUuid, ProductError, transaction } from './decks.mjs'
 import { historyFormatFilter } from './performance.mjs'
 import { statisticsFormat } from './public-deck-identity.mjs'
+import { excludedQualityEndingSql } from './review-quality.mjs'
 
 const qualifyingGame = (qualityParam, causesParam) => `
   g.status='completed' AND (NOT $${qualityParam}::boolean OR
-    g.good_quality AND NOT COALESCE(g.end_cause=ANY($${causesParam}::text[]),false))`
+    g.good_quality AND NOT ${excludedQualityEndingSql(causesParam)})`
 
 // Keep the archive as the eligibility authority even for a completed tournament pairing.
 // Project only opening identities and anonymous counts. Reading these never requires a replay,

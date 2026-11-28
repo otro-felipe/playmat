@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createTournamentBroadcast } from './tournament-broadcast.mjs'
 
-test('the tournament replay index exposes only the boolean verdict for every viewer', async t => {
+test('[PM-REVIEW-API-13] the tournament replay index exposes only the boolean verdict for every viewer', async t => {
   const [event, pair, table, game, owner, outsider] = Array.from({ length: 6 }, randomUUID)
   const match = { id: pair, table_id: table, completed: true, owner_id_a: owner, owner_id_b: owner }
   const reason = '**Private judge note.**\n\n- Retained review only.'
@@ -23,6 +23,15 @@ test('the tournament replay index exposes only the boolean verdict for every vie
   gameRow.end_cause = 'inactivity'
   const { games } = await broadcast.replay(event, pair, null, new URLSearchParams())
   assert.equal(games[0].goodQuality, false)
+  gameRow.end_cause = 'round_clock'
+  const roundClock = async () => (await broadcast.replay(event, pair, null, new URLSearchParams())).games[0]
+  assert.equal((await roundClock()).goodQuality, false)
+  gameRow.result = 'Game is a draw'
+  assert.deepEqual(await roundClock(), {
+    ...games[0], goodQuality: true, capture: { ...games[0].capture, outcome: 'draw' },
+  })
+  gameRow.good_quality = false
+  assert.equal((await roundClock()).goodQuality, false)
 })
 
 test('[CUP-AC-006] live and replay preserve distinct public stack abilities, a departed token, and resolution order', async t => {

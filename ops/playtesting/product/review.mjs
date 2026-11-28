@@ -747,9 +747,10 @@ export function createPostMatchReview(pool, archive, permissions) {
         const game = await archive.reviewGame(id)
         requireQualityReview(game, await accessGame(actor, game), verdict.archiveRevision)
         if (qualityAnchor.cursor !== undefined || game.end_cause == null) {
-          await verifyQualityArchiveAnchor(archive.streamReviewArchive(game), verdict, record => !!projectReplayEvent(record, null)
+          const isPublic = record => !!projectReplayEvent(record, null)
             || game.review_version === 2 && isUuid(record.actorPlayerId)
-              && (record.kind === 'draw' || record.kind === 'action' && capturedActions.has(record.action)))
+              && (record.kind === 'draw' || record.kind === 'action' && capturedActions.has(record.action))
+          await verifyQualityArchiveAnchor(archive.streamReviewArchive(game), verdict, isPublic, game.result)
           verifiedInterruption = qualityAnchor.kind === 'interruption'
         }
       }

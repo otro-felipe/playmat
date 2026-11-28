@@ -5,6 +5,16 @@ import { hasTournamentReplayFrame } from './tournament-replay-index.mjs'
 const cursorKinds = new Set(['review_cursor', 'spectator_frame'])
 const limitationKinds = new Set(['interruption', 'insufficient_evidence'])
 const maximumCursor = 2_147_483_647
+const roundDraw = 'Game is a draw'
+
+export function excludesQualityByEndCause(cause, result) {
+  return matchEndingCauses.has(cause) && !(cause === 'round_clock' && result === roundDraw)
+}
+
+export function excludedQualityEndingSql(causesParam) {
+  return `(COALESCE(g.end_cause=ANY($${causesParam}::text[]),false)
+      AND NOT (g.end_cause='round_clock' AND g.result IS NOT DISTINCT FROM '${roundDraw}'))`
+}
 
 export function qualityInput(input) {
   const { archiveRevision, goodQuality, qualityReason, qualityAnchor } = input ?? {}
@@ -39,7 +49,7 @@ export function qualityDetails(row, archiveRevision) {
   }
 }
 
-export async function verifyQualityArchiveAnchor(records, verdict, isPublicRecord) {
+export async function verifyQualityArchiveAnchor(records, verdict, isPublicRecord, result) {
   const { kind, cursor } = verdict.qualityAnchor
   let recordCursor = -1
   let frameCursor = -1
@@ -69,9 +79,10 @@ export async function verifyQualityArchiveAnchor(records, verdict, isPublicRecor
       found = true
     }
   }
-  if (kind === 'interruption') found = matchEndingCauses.has(ending)
+  const excluded = excludesQualityByEndCause(ending, result)
+  if (kind === 'interruption') found = excluded
   if (!found) throw new ProductError(409, 'The quality anchor is unavailable in the current archive')
-  if (verdict.goodQuality && matchEndingCauses.has(ending)) {
+  if (verdict.goodQuality && excluded) {
     throw new ProductError(409, 'The archived game changed or ended with an interruption')
   }
 }
@@ -83,8 +94,8 @@ export async function storeGameQuality(db, game, verdict, verifiedInterruption) 
     FROM games g JOIN matches m ON m.id=g.match_id
     WHERE g.id=$1 AND g.checksum=$3 AND g.object_key IS NOT NULL
       AND g.status='completed' AND m.status='completed'
-      AND (NOT $2 OR NOT COALESCE(g.end_cause=ANY($4::text[]),false))
-      AND ($5::text IS DISTINCT FROM 'interruption' OR g.end_cause=ANY($4::text[])
+      AND (NOT $2 OR NOT ${excludedQualityEndingSql(4)})
+      AND ($5::text IS DISTINCT FROM 'interruption' OR ${excludedQualityEndingSql(4)}
         OR ($6 AND g.end_cause IS NULL))
     FOR UPDATE OF g`,
   [game.id, goodQuality, game.checksum, [...matchEndingCauses], qualityAnchor?.kind ?? null, verifiedInterruption])

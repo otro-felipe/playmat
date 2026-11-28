@@ -323,15 +323,20 @@ test('[PM-REVIEW-API-13] quality reasons follow verified replay anchors, ending 
   const own = await historyMatch(f, names, Date.now())
   const shared = await historyMatch(f, [names[0], 'QualityReasonOther'], Date.now())
   const ended = await historyMatch(f, names, Date.now())
+  const roundDraw = await historyMatch(f, names, Date.now())
   const [gameId] = own.games
   const [sharedGameId] = shared.games
   const [endedGameId] = ended.games
+  const [roundDrawId] = roundDraw.games
   const frame = turn => ({ view: { turn, players: names.map(name => ({ name })) } })
   await addReplay(f, own.id, gameId, names, [
     frame(1), frame(2), { kind: 'rollback', turn: 2 }, frame(2),
     { t: 100, log: { messageType: 'TALK', message: 'Private fixture chat' } },
   ])
   await addReplay(f, ended.id, endedGameId, names, [
+    frame(1), { kind: 'spectatorEnd', terminal: true, cause: 'round_clock' },
+  ])
+  await addReplay(f, roundDraw.id, roundDrawId, names, [
     frame(1), { kind: 'spectatorEnd', terminal: true, cause: 'round_clock' },
   ])
   await f.product.archiveGames()
@@ -436,6 +441,25 @@ test('[PM-REVIEW-API-13] quality reasons follow verified replay anchors, ending 
   assert.deepEqual(await markerResponse.json(), { gameId: endedGameId, ...terminalMarker })
   assert.equal((await save({ ...accepted, archiveRevision: endedRevision, qualityAnchor: { kind: 'review_cursor', cursor: 0 } },
     judge, endedGameId)).status, 409)
+  const drawRevision = (await read(archivePath(roundDrawId))).archiveRevision
+  await withTestDatabase(f, db => db.query(`UPDATE games SET
+    result='Game is a draw',winner=NULL,end_cause='round_clock',good_quality=false,
+    quality_reason=$2,quality_anchor_kind='interruption',quality_archive_revision=$3
+    WHERE id=$1`, [roundDrawId, interrupted.qualityReason, drawRevision]))
+  assert.equal((await read(archivePath(roundDrawId))).qualityReason, interrupted.qualityReason)
+  const positiveDraw = { archiveRevision: drawRevision, goodQuality: true,
+    qualityReason: 'R0 Both players played out the tournament clock procedure.',
+    qualityAnchor: { kind: 'review_cursor', cursor: 0 } }
+  const drawSaved = await save(positiveDraw, judge, roundDrawId)
+  assert.equal(drawSaved.status, 200)
+  assert.deepEqual(await drawSaved.json(), { gameId: roundDrawId, ...positiveDraw })
+  assert.equal((await save({ ...interrupted, archiveRevision: drawRevision }, judge, roundDrawId)).status, 409)
+  assert.equal((await read(archivePath(roundDrawId))).goodQuality, true)
+  const lowDraw = { ...positiveDraw, goodQuality: false, qualityReason: 'R0 A substantial pause broke the continuity of the game.' }
+  assert.deepEqual(await (await save(lowDraw, judge, roundDrawId)).json(), { gameId: roundDrawId, ...lowDraw })
+  await withTestDatabase(f, db => db.query('UPDATE games SET end_cause=NULL,end_cause_checked=false WHERE id=$1', [roundDrawId]))
+  assert.deepEqual(await (await save(positiveDraw, judge, roundDrawId)).json(), { gameId: roundDrawId, ...positiveDraw })
+  assert.equal((await save({ ...interrupted, archiveRevision: drawRevision }, judge, roundDrawId)).status, 409)
   const before = await read(archivePath(gameId))
   await withTestDatabase(f, db => db.query("UPDATE games SET checksum=repeat('0',64) WHERE id=$1", [gameId]))
   assert.equal((await save(interrupted)).status, 409)

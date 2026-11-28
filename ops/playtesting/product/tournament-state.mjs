@@ -1,4 +1,4 @@
-import { matchEndingCauses } from './archive.mjs'
+import { excludesQualityByEndCause } from './review-quality.mjs'
 import { archetypeColors } from './deck-performance-identity.mjs'
 import { registeredDecklists } from './tournament-decklists.mjs'
 import { ProductError } from './decks.mjs'
@@ -160,8 +160,8 @@ export async function view(db, t, actor, now, onlineMs) {
 }
 
 // Only the verdict shapes public statistics. Written reasons and anchors remain in private review.
-export function publicGameQuality({ status, good_quality, end_cause }) {
-  return status === 'completed' && good_quality === true && !matchEndingCauses.has(end_cause)
+export function publicGameQuality({ status, good_quality, end_cause, result }) {
+  return status === 'completed' && good_quality === true && !excludesQualityByEndCause(end_cause, result)
 }
 
 async function pairingGames(db, tournamentId) {
