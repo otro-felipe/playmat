@@ -53,6 +53,89 @@ function show(url: string, response: (request: URL) => unknown) {
 
 const table = (page: ReturnType<typeof render>, name = 'Archetype') => page.findByRole('table', { name });
 
+it('[PM-STATS-GAME-FILTERS-1] filters the public game sample without changing its series count', async () => {
+  const { page, fetch } = show('/statistics?format=Pioneer&sideboard=invalid&excludeTimedDraws=false', (request) => {
+    const sideboard = request.searchParams.get('sideboard');
+    const excludeDraws = request.searchParams.has('excludeTimedDraws');
+    return {
+      formats: ['Pioneer'],
+      format: 'Pioneer',
+      matches: 6,
+      games: (sideboard === 'with' ? 8 : sideboard === 'without' ? 6 : 14) - (excludeDraws ? 1 : 0),
+      rows: [izzet],
+      selected: request.searchParams.has('selected') ? { ...izzet, matchups: [mirror] } : null,
+    };
+  });
+  const user = userEvent.setup();
+  const latestParams = () => new URL(fetch.mock.calls.at(-1)![0], 'http://fixture').searchParams;
+  const sideboard = page.getByRole('combobox', { name: 'Sideboard' }) as HTMLSelectElement;
+  const clock = page.getByRole('switch', { name: 'Exclude round-clock draws' });
+  expect(sideboard.value).toBe('');
+  expect(clock.getAttribute('aria-checked')).toBe('false');
+  expect(await page.findByText('Pioneer · 6 matches · 14 games')).toBeTruthy();
+  expect(latestParams().has('sideboard')).toBe(false);
+  expect(latestParams().has('excludeTimedDraws')).toBe(false);
+  await user.selectOptions(sideboard, 'with');
+  expect(await page.findByText('Pioneer · 6 matches · 8 games')).toBeTruthy();
+  expect(latestParams().get('sideboard')).toBe('with');
+  clock.focus();
+  await user.keyboard('{Enter}');
+  expect(clock.getAttribute('aria-checked')).toBe('true');
+  expect(await page.findByText('Pioneer · 6 matches · 7 games')).toBeTruthy();
+  expect(latestParams().get('excludeTimedDraws')).toBe('true');
+  expect(page.queryByText('Every completed game')).toBeNull();
+  const details = within(await table(page)).getByRole('link', { name: 'Izzet Phoenix' });
+  const detailParams = new URL(details.getAttribute('href')!, 'http://fixture').searchParams;
+  expect(detailParams.get('sideboard')).toBe('with');
+  expect(detailParams.get('excludeTimedDraws')).toBe('true');
+  await user.selectOptions(sideboard, 'without');
+  expect(await page.findByText('Pioneer · 6 matches · 5 games')).toBeTruthy();
+  clock.focus();
+  await user.keyboard(' ');
+  expect(clock.getAttribute('aria-checked')).toBe('false');
+  expect(await page.findByText('Pioneer · 6 matches · 6 games')).toBeTruthy();
+  expect(latestParams().has('excludeTimedDraws')).toBe(false);
+  await user.selectOptions(sideboard, '');
+  expect(await page.findByText('Pioneer · 6 matches · 14 games')).toBeTruthy();
+  expect(latestParams().has('sideboard')).toBe(false);
+});
+
+it('[PM-STATS-GAME-FILTERS-1] keeps tournament tab, detail, and navigation parameters when changing game filters', async () => {
+  const { page, fetch } = show('/tournaments/cup/statistics?group=archetype&format=Pioneer&selected=izzet&view=hands&sort=duration&dir=asc&goodQuality=true&source=archive', () => ({
+    tournamentName: 'Fixture',
+    formats: ['Pioneer'],
+    format: 'Pioneer',
+    matches: 6,
+    games: 14,
+    rows: [izzet],
+    selected: { ...izzet, matchups: [mirror] },
+  }));
+  const user = userEvent.setup();
+  expect(await page.findByRole('heading', { name: 'Opening hands' })).toBeTruthy();
+  await user.selectOptions(page.getByRole('combobox', { name: 'Sideboard' }), 'without');
+  await user.click(page.getByRole('switch', { name: 'Exclude round-clock draws' }));
+  expect(await page.findByRole('heading', { name: 'Opening hands' })).toBeTruthy();
+  const url = new URLSearchParams(page.getByLabelText('location').textContent ?? '');
+  expect(Object.fromEntries(url)).toEqual({
+    group: 'archetype', format: 'Pioneer', selected: 'izzet', view: 'hands', sort: 'duration', dir: 'asc',
+    goodQuality: 'true', source: 'archive', tab: 'stats', sideboard: 'without', excludeTimedDraws: 'true',
+  });
+  const api = new URL(fetch.mock.calls.at(-1)![0], 'http://fixture');
+  expect(api.pathname).toBe('/api/playtesting/tournaments/cup/statistics');
+  expect(Object.fromEntries(api.searchParams)).toEqual({
+    group: 'archetype', format: 'Pioneer', selected: 'izzet', goodQuality: 'true',
+    sideboard: 'without', excludeTimedDraws: 'true',
+  });
+  await user.click(page.getByRole('link', { name: 'Most common cards' }));
+  const list = new URLSearchParams(page.getByLabelText('location').textContent ?? '');
+  expect(Object.fromEntries(list)).toEqual({ ...Object.fromEntries(url), view: 'list' });
+  const grouping = new URL(page.getByRole('link', { name: 'Decks' }).getAttribute('href')!, 'http://fixture');
+  expect(grouping.searchParams.get('sideboard')).toBe('without');
+  expect(grouping.searchParams.get('excludeTimedDraws')).toBe('true');
+  expect(grouping.searchParams.get('tab')).toBe('stats');
+  expect(grouping.searchParams.get('source')).toBe('archive');
+});
+
 it('[PM-STATS-QUALITY-1] toggles the tournament statistics sample and keeps the quality filter in detail and group links', async () => {
   const { page, fetch } = show('/tournaments/cup?tab=stats&format=Pioneer', (request) => {
     const quality = request.searchParams.get('goodQuality') === 'true';

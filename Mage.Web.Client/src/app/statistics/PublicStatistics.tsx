@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpRight, ChevronRight, ExternalLink, Layers, ListChecks, Star, Swords } from 'lucide-react';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { registerMessages, useI18n, useT, type Translate } from '../i18n';
 import messages from '../i18n/en/events';
 import { request, tournamentApi, tournamentPath } from '../tournaments/tournamentApi';
 import { Button } from '../ui/Button';
+import { Switch } from '../ui/Switch';
 import { ArchetypeMark } from '../ui/Archetype';
 import { archetypeIdentity, archetypeStyle } from '../ui/archetypeIdentity';
 import { DeckListView } from '../ui/DeckListView';
@@ -16,6 +17,7 @@ import styles from './PublicStatistics.module.css';
 registerMessages(messages);
 
 type Group = 'archetype' | 'deck';
+type GameFilter = 'sideboard' | 'excludeTimedDraws';
 type Color = 'W' | 'U' | 'B' | 'R' | 'G';
 export type StatisticsRow = {
   id: string;
@@ -73,6 +75,11 @@ type SortKey = 'name' | 'n' | 'games' | 'winrate' | 'gamerate' | 'mulligan' | 'd
 const sortKeys: SortKey[] = ['name', 'n', 'games', 'winrate', 'gamerate', 'mulligan', 'duration'];
 type View = 'matchups' | 'hands' | 'list';
 const views: View[] = ['matchups', 'hands', 'list'];
+
+function setOptionalParam(query: URLSearchParams, key: string, value?: string) {
+  if (value) query.set(key, value);
+  else query.delete(key);
+}
 
 const ratio = (part: number | undefined, whole: number | undefined) => (whole ? (part ?? 0) / whole : null);
 const mulliganRate = (row: Row) => ratio(row.mulliganGames, row.mulliganKnown);
@@ -364,12 +371,14 @@ function Highlights({
   group,
   destination,
   goodQuality,
+  gameFiltered,
 }: {
   data: Statistics;
   names: Map<string, string>;
   group: Group;
   destination: (id: string) => string;
   goodQuality: boolean;
+  gameFiltered: boolean;
 }) {
   const t = useT();
   const { counts, whole } = useFormats();
@@ -377,6 +386,9 @@ function Highlights({
   if (!rows.length) return null;
   const best = strongest(rows);
   const interval = best ? wilson(best.wins, best.n) : null;
+  const sampleLabel = goodQuality
+    ? <><Star size={13} aria-hidden="true" fill="currentColor" className={styles.star} /> {t('stats.qualityOnlyShort')}</>
+    : !gameFiltered && t('stats.allGamesShort');
   return (
     <section className={styles.highlights} aria-label={t('stats.highlights')}>
       {best && interval && (
@@ -404,11 +416,12 @@ function Highlights({
           <div><dt>{t('stats.gamesUnit', { count: data.games ?? 0 })}</dt><dd>{counts.format(data.games ?? 0)}</dd></div>
           <div><dt>{t(group === 'deck' ? 'stats.decks' : 'stats.archetypes')}</dt><dd>{counts.format(rows.length)}</dd></div>
         </dl>
-        <p className={styles.highlightNote}>
-          {goodQuality ? <><Star size={13} aria-hidden="true" fill="currentColor" className={styles.star} /> {t('stats.qualityOnlyShort')}</>
-            : t('stats.allGamesShort')}
-          {!!data.unclassified && <> · {t('stats.hiddenRows', { count: data.unclassified })}</>}
-        </p>
+        {(sampleLabel || !!data.unclassified) && (
+          <p className={styles.highlightNote}>
+            {sampleLabel}
+            {!!data.unclassified && <>{sampleLabel && ' · '}{t('stats.hiddenRows', { count: data.unclassified })}</>}
+          </p>
+        )}
       </article>
     </section>
   );
@@ -631,12 +644,16 @@ export function StatisticsPanel({
   const location = useLocation();
   const heading = useRef<HTMLHeadingElement>(null);
   const lastView = useRef<{ key: string; scope: string; selection: string; origin: string } | null>(null);
+  const sideboardDescription = useId();
   const t = useT();
   const { counts } = useFormats();
   const [search, setSearch] = useSearchParams();
   const group: Group = search.get('group') === 'deck' ? 'deck' : 'archetype';
   const format = search.get('format') || '';
   const goodQuality = search.get('goodQuality') === 'true';
+  const requestedSideboard = search.get('sideboard');
+  const sideboard = requestedSideboard === 'with' || requestedSideboard === 'without' ? requestedSideboard : '';
+  const excludeTimedDraws = search.get('excludeTimedDraws') === 'true';
   const selection = search.get('selected') || '';
   const requested = search.get('sort') as SortKey;
   const sort: SortKey = sortKeys.includes(requested) ? requested : 'n';
@@ -647,21 +664,34 @@ export function StatisticsPanel({
     : '/api/playtesting/statistics';
   function params(nextGroup: Group, nextFormat: string, selected?: string, order: [SortKey, boolean] = [sort, descending],
     nextView: View = 'matchups', quality = goodQuality) {
-    const query = new URLSearchParams({ ...scope, group: nextGroup });
-    if (nextFormat) query.set('format', nextFormat);
-    if (selected) query.set('selected', selected);
-    if (selected && nextView !== 'matchups') query.set('view', nextView);
-    if (quality) query.set('goodQuality', 'true');
-    if (order[0] !== 'n' || !order[1]) {
-      query.set('sort', order[0]);
-      query.set('dir', order[1] ? 'desc' : 'asc');
+    const query = new URLSearchParams(scope);
+    for (const [key, value] of search) {
+      if (!scope || !Object.hasOwn(scope, key)) query.append(key, value);
     }
+    query.set('group', nextGroup);
+    setOptionalParam(query, 'format', nextFormat);
+    setOptionalParam(query, 'selected', selected);
+    setOptionalParam(query, 'view', selected && nextView !== 'matchups' ? nextView : undefined);
+    setOptionalParam(query, 'goodQuality', quality ? 'true' : undefined);
+    const customSort = order[0] !== 'n' || !order[1];
+    setOptionalParam(query, 'sort', customSort ? order[0] : undefined);
+    setOptionalParam(query, 'dir', customSort ? (order[1] ? 'desc' : 'asc') : undefined);
     return query;
+  }
+  function changeGameFilter(filter: GameFilter, value?: string) {
+    setSearch((previous) => {
+      const query = new URLSearchParams(previous);
+      setOptionalParam(query, filter, value);
+      return query;
+    }, { preventScrollReset: true });
   }
   const api = new URLSearchParams({ group });
   if (format) api.set('format', format);
-  if (selection) api.set('selected', selection);
   if (goodQuality) api.set('goodQuality', 'true');
+  if (sideboard) api.set('sideboard', sideboard);
+  if (excludeTimedDraws) api.set('excludeTimedDraws', 'true');
+  const viewScope = endpoint + '?' + api.toString();
+  if (selection) api.set('selected', selection);
   const query = api.toString();
   const stats = useQuery({
     queryKey: [endpoint, query],
@@ -680,9 +710,6 @@ export function StatisticsPanel({
   const tableRows = sortRows(detail ? detail.matchups : (data?.rows ?? []), sort, descending, names);
   const label = detail ? t('stats.opponent') : t(group === 'deck' ? 'stats.deck' : 'stats.archetype');
   const unavailable = !!selection && !!data && !detail;
-  const viewScope = endpoint + '?' + new URLSearchParams({
-    group, ...(format ? { format } : {}), ...(goodQuality ? { goodQuality: 'true' } : {}),
-  });
   useEffect(() => {
     // The target may arrive asynchronously. Focus once per navigation, never on a background refetch.
     const previous = lastView.current;
@@ -731,6 +758,20 @@ export function StatisticsPanel({
             </select>
           </label>
         </div>
+      </div>
+      <div className={styles.gameFilters} role="group" aria-label={t('stats.gameFilters')}>
+        <label className={styles.format}>
+          <span>{t('stats.sideboardFilter')}</span>
+          <select value={sideboard} aria-describedby={sideboardDescription}
+            onChange={(e) => changeGameFilter('sideboard', e.currentTarget.value)}>
+            <option value="">{t('stats.sideboardAll')}</option>
+            <option value="with">{t('stats.sideboardWith')}</option>
+            <option value="without">{t('stats.sideboardWithout')}</option>
+          </select>
+        </label>
+        <span id={sideboardDescription} className={styles.visuallyHidden}>{t('stats.sideboardScope')}</span>
+        <Switch checked={excludeTimedDraws} label={t('stats.excludeTimedDraws')}
+          onCheckedChange={(checked) => changeGameFilter('excludeTimedDraws', checked ? 'true' : undefined)} />
       </div>
       <header className={[styles.hero, headingLevel === 2 ? styles.compact : '', detail ? styles.detailHero : ''].join(' ')}
         style={detail ? archetypeStyle(rowColors(detail, group)) : undefined}>
@@ -823,7 +864,8 @@ export function StatisticsPanel({
         </>
       ) : (
         <section className={styles.results}>
-          {data && <Highlights data={data} names={names} group={group} destination={(selected) => link(group, selected)} goodQuality={goodQuality} />}
+          {data && <Highlights data={data} names={names} group={group} destination={(selected) => link(group, selected)}
+            goodQuality={goodQuality} gameFiltered={!!sideboard || excludeTimedDraws} />}
           <Section>{t('stats.ranking')}</Section>
           {tableRows.length ? (
             <>

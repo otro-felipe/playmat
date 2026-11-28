@@ -95,6 +95,17 @@
   flex-wrap: wrap;
   gap: 4px 16px;
 }
+.gameFilters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--ink-ghost);
+}
+.gameFilters .format {
+  flex-grow: 0;
+}
 .tabs {
   gap: 4px;
 }
