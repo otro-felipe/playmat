@@ -17,6 +17,8 @@ import styles from './PublicStatistics.module.css';
 registerMessages(messages);
 
 type Group = 'archetype' | 'deck';
+type Measure = 'matches' | 'games';
+const measures: Measure[] = ['matches', 'games'];
 type GameFilter = 'sideboard' | 'excludeTimedDraws';
 type Color = 'W' | 'U' | 'B' | 'R' | 'G';
 export type StatisticsRow = {
@@ -66,13 +68,17 @@ type Statistics = {
   format?: string | null;
   matches: number;
   games?: number;
-  /** participations of unclassified archetypes or unidentified lists, left out of the ranking */
+  /** match participations of unclassified archetypes or unidentified lists, left out of the ranking */
   unclassified?: number;
   rows: Row[];
   selected: (Row & { matchups: Row[]; list?: DeckList | CommonCards | null; hands?: Hands }) | null;
 };
 type SortKey = 'name' | 'n' | 'games' | 'winrate' | 'gamerate' | 'mulligan' | 'duration';
-const sortKeys: SortKey[] = ['name', 'n', 'games', 'winrate', 'gamerate', 'mulligan', 'duration'];
+const sortKeys: Record<Measure, SortKey[]> = {
+  matches: ['name', 'n', 'winrate'],
+  games: ['name', 'games', 'gamerate', 'mulligan', 'duration'],
+};
+const defaultSort: Record<Measure, SortKey> = { matches: 'n', games: 'games' };
 type View = 'matchups' | 'hands' | 'list';
 const views: View[] = ['matchups', 'hands', 'list'];
 
@@ -85,6 +91,9 @@ const ratio = (part: number | undefined, whole: number | undefined) => (whole ? 
 const mulliganRate = (row: Row) => ratio(row.mulliganGames, row.mulliganKnown);
 const averageGameMs = (row: Row) => ratio(row.durationMs, row.timedGames);
 const gameRate = (row: Row) => (row.gameWins == null ? null : ratio(row.gameWins, row.games));
+const sampleCount = (row: Row, measure: Measure) => measure === 'games' ? (row.games ?? 0) : row.n;
+const sampleWins = (row: Row, measure: Measure) => measure === 'games' ? row.gameWins : row.wins;
+const sampleUnit = (measure: Measure) => measure === 'games' ? 'stats.gamesUnit' : 'stats.matchesUnit';
 
 /** Wilson score interval at 95 %: how far a win rate could move with more data. */
 function wilson(wins: number, n: number): [number, number] | null {
@@ -98,15 +107,16 @@ function wilson(wins: number, n: number): [number, number] | null {
 }
 
 /** The strongest row is the one whose win rate is highest even at the low end of its interval. */
-function strongest(rows: Row[]): Row | null {
-  let best: Row | null = null;
-  let bound = -1;
+function strongest(rows: Row[], measure: Measure): { row: Row; count: number; wins: number; interval: [number, number] } | null {
+  let best: ReturnType<typeof strongest> = null;
   for (const row of rows) {
-    const low = wilson(row.wins, row.n)?.[0] ?? -1;
-    if (low > bound || (low === bound && best && row.n > best.n)) {
-      best = row;
-      bound = low;
-    }
+    const wins = sampleWins(row, measure);
+    const count = sampleCount(row, measure);
+    if (wins == null) continue;
+    const interval = wilson(wins, count);
+    if (!interval) continue;
+    if (!best || interval[0] > best.interval[0] || (interval[0] === best.interval[0] && count > best.count))
+      best = { row, count, wins, interval };
   }
   return best;
 }
@@ -275,6 +285,7 @@ function ResultTable({
   destination,
   selected,
   group,
+  measure,
   sort,
   descending,
   sortHref,
@@ -286,6 +297,7 @@ function ResultTable({
   /** the row whose matchups these are: each row then reads "vs {opponent}" */
   selected?: Row;
   group: Group;
+  measure: Measure;
   sort: SortKey;
   descending: boolean;
   sortHref: (column: SortKey, descending: boolean) => string;
@@ -294,21 +306,29 @@ function ResultTable({
   const { counts, rates } = useFormats();
   const header = { sort, descending, href: sortHref };
   const mine = selected ? rowColors(selected, group) : null;
+  const byGame = measure === 'games';
   return (
-    <div className={styles.tableScroll}>
+    <div className={styles.tableScroll} data-measure={measure}>
       <table className={styles.table} aria-label={heading}>
         <thead>
           <tr>
             <SortHeader column="name" label={heading} long={heading} {...header} />
-            <SortHeader column="n" className={styles.numeric} label={t('stats.matchesShort')} long={t('stats.matchesLong')} {...header} />
-            <SortHeader column="games" className={styles.numeric} label={t('stats.gamesShort')} long={t('stats.gamesLong')} {...header} />
-            <th scope="col" className={styles.record}>
-              <abbr title={t('stats.recordLong')}>{t('stats.record')}</abbr>
-            </th>
-            <SortHeader column="winrate" className={styles.numeric} label={t('stats.winRate')} long={t('stats.winRateLong')} {...header} />
-            <SortHeader column="gamerate" className={styles.numeric} label={t('stats.gameRate')} long={t('stats.gameRateLong')} {...header} />
-            <SortHeader column="mulligan" className={styles.numeric} label={t('stats.mulligan')} long={t('stats.mulliganLong')} {...header} />
-            <SortHeader column="duration" className={styles.numeric} label={t('stats.duration')} long={t('stats.durationLong')} {...header} />
+            {byGame ? (
+              <>
+                <SortHeader column="games" className={styles.numeric} label={t('stats.gamesShort')} long={t('stats.gamesLong')} {...header} />
+                <SortHeader column="gamerate" className={styles.numeric} label={t('stats.winRate')} long={t('stats.gameRateLong')} {...header} />
+                <SortHeader column="mulligan" className={styles.numeric} label={t('stats.mulligan')} long={t('stats.mulliganLong')} {...header} />
+                <SortHeader column="duration" className={styles.numeric} label={t('stats.duration')} long={t('stats.durationLong')} {...header} />
+              </>
+            ) : (
+              <>
+                <SortHeader column="n" className={styles.numeric} label={t('stats.matchesShort')} long={t('stats.matchesLong')} {...header} />
+                <th scope="col" className={styles.record}>
+                  <abbr title={t('stats.recordLong')}>{t('stats.record')}</abbr>
+                </th>
+                <SortHeader column="winrate" className={styles.numeric} label={t('stats.winRate')} long={t('stats.winRateLong')} {...header} />
+              </>
+            )}
           </tr>
         </thead>
         <tbody>
@@ -333,28 +353,30 @@ function ResultTable({
                     )}
                   </span>
                 </th>
-                <td className={styles.numeric}>{counts.format(row.n)}</td>
-                <td className={styles.numeric}>{row.games == null ? '—' : counts.format(row.games)}</td>
-                <td className={styles.record}>
-                  <span className={styles.recordText} role="img" aria-label={t('stats.results', { w: row.wins, d: row.draws, l: row.losses })}>
-                    <b>{counts.format(row.wins)}</b>
-                    <span>–</span>
-                    <b>{counts.format(row.draws)}</b>
-                    <span>–</span>
-                    <b>{counts.format(row.losses)}</b>
-                  </span>
-                  <SplitBar row={row} />
-                </td>
-                <td className={styles.rate}>
-                  <WinRate row={row} />
-                </td>
-                <td className={styles.numeric}>
-                  {games == null ? '—' : <Percentage count={row.gameWins ?? 0} total={row.games ?? 0} />}
-                </td>
-                <td className={styles.numeric} title={row.mulliganKnown ? t('stats.handSample', { count: row.mulliganKnown }) : undefined}>
-                  {mulligan == null ? '—' : rates.format(mulligan)}
-                </td>
-                <td className={styles.numeric}>{formatDuration(averageGameMs(row))}</td>
+                <td className={styles.numeric}>{counts.format(sampleCount(row, measure))}</td>
+                {byGame ? (
+                  <>
+                    <td className={styles.rate}>{games == null ? '—' : <Percentage count={row.gameWins ?? 0} total={row.games ?? 0} />}</td>
+                    <td className={styles.numeric} title={row.mulliganKnown ? t('stats.handSample', { count: row.mulliganKnown }) : undefined}>
+                      {mulligan == null ? '—' : rates.format(mulligan)}
+                    </td>
+                    <td className={styles.numeric}>{formatDuration(averageGameMs(row))}</td>
+                  </>
+                ) : (
+                  <>
+                    <td className={styles.record}>
+                      <span className={styles.recordText} role="img" aria-label={t('stats.results', { w: row.wins, d: row.draws, l: row.losses })}>
+                        <b>{counts.format(row.wins)}</b>
+                        <span>–</span>
+                        <b>{counts.format(row.draws)}</b>
+                        <span>–</span>
+                        <b>{counts.format(row.losses)}</b>
+                      </span>
+                      <SplitBar row={row} />
+                    </td>
+                    <td className={styles.rate}><WinRate row={row} /></td>
+                  </>
+                )}
               </tr>
             );
           })}
@@ -369,6 +391,7 @@ function Highlights({
   data,
   names,
   group,
+  measure,
   destination,
   goodQuality,
   gameFiltered,
@@ -376,50 +399,55 @@ function Highlights({
   data: Statistics;
   names: Map<string, string>;
   group: Group;
+  measure: Measure;
   destination: (id: string) => string;
   goodQuality: boolean;
   gameFiltered: boolean;
 }) {
   const t = useT();
   const { counts, whole } = useFormats();
-  const rows = data.rows ?? [];
+  const rows = (data.rows ?? []).filter((row) => sampleCount(row, measure) > 0);
   if (!rows.length) return null;
-  const best = strongest(rows);
-  const interval = best ? wilson(best.wins, best.n) : null;
+  const byGame = measure === 'games';
+  const total = byGame ? data.games ?? 0 : data.matches;
+  const unclassified = byGame ? 0 : data.unclassified ?? 0;
+  const best = strongest(rows, measure);
   const sampleLabel = goodQuality
-    ? <><Star size={13} aria-hidden="true" fill="currentColor" className={styles.star} /> {t('stats.qualityOnlyShort')}</>
-    : !gameFiltered && t('stats.allGamesShort');
+    ? <><Star size={13} aria-hidden="true" fill="currentColor" className={styles.star} /> {t(byGame ? 'stats.qualityOnlyShort' : 'stats.goodQualityShort')}</>
+    : byGame && !gameFiltered && t('stats.allGamesShort');
   return (
     <section className={styles.highlights} aria-label={t('stats.highlights')}>
-      {best && interval && (
-        <article className={`${styles.highlight} ${styles.best}`} style={archetypeStyle(rowColors(best, group))}>
+      {best && (
+        <article className={`${styles.highlight} ${styles.best}`} style={archetypeStyle(rowColors(best.row, group))}>
           <h3>{t(group === 'deck' ? 'stats.strongestDeck' : 'stats.strongestArchetype')}</h3>
-          <Link to={destination(best.id)} className={styles.highlightName}>
-            <RowMark row={best} group={group} size="lg" decorative />
-            <span>{names.get(best.id)}</span>
+          <Link to={destination(best.row.id)} className={styles.highlightName}>
+            <RowMark row={best.row} group={group} size="lg" decorative />
+            <span>{names.get(best.row.id)}</span>
           </Link>
           <p className={styles.highlightValue}>
             <strong>
-              <Percentage count={best.wins} total={best.n} />
+              <Percentage count={best.wins} total={best.count} />
             </strong>{' '}
-            {t('stats.matchWins')}
+            {t(byGame ? 'stats.gameWins' : 'stats.matchWins')}
           </p>
           <p className={styles.highlightNote}>
-            {t('stats.strongestBasis', { low: whole.format(interval[0]), high: whole.format(interval[1]), n: counts.format(best.n) })}
+            {t('stats.strongestBasis', {
+              low: whole.format(best.interval[0]), high: whole.format(best.interval[1]),
+              n: counts.format(best.count), unit: t(sampleUnit(measure), { count: best.count }),
+            })}
           </p>
         </article>
       )}
       <article className={styles.highlight}>
         <h3>{t('stats.dataTitle')}</h3>
         <dl className={styles.sample}>
-          <div><dt>{t('stats.matchesUnit', { count: data.matches })}</dt><dd>{counts.format(data.matches)}</dd></div>
-          <div><dt>{t('stats.gamesUnit', { count: data.games ?? 0 })}</dt><dd>{counts.format(data.games ?? 0)}</dd></div>
+          <div><dt>{t(sampleUnit(measure), { count: total })}</dt><dd>{counts.format(total)}</dd></div>
           <div><dt>{t(group === 'deck' ? 'stats.decks' : 'stats.archetypes')}</dt><dd>{counts.format(rows.length)}</dd></div>
         </dl>
-        {(sampleLabel || !!data.unclassified) && (
+        {(sampleLabel || unclassified > 0) && (
           <p className={styles.highlightNote}>
             {sampleLabel}
-            {!!data.unclassified && <>{sampleLabel && ' · '}{t('stats.hiddenRows', { count: data.unclassified })}</>}
+            {unclassified > 0 && <>{sampleLabel && ' · '}{t('stats.hiddenRows', { count: unclassified })}</>}
           </p>
         )}
       </article>
@@ -428,9 +456,25 @@ function Highlights({
 }
 
 /** Headline figures of one archetype or deck. */
-function Summary({ row }: { row: Row }) {
+function Summary({ row, measure }: { row: Row; measure: Measure }) {
   const t = useT();
   const { counts, whole } = useFormats();
+  if (measure === 'games') return (
+    <dl className={styles.kpis} aria-label={t('stats.summary')}>
+      <div>
+        <dt>{t('stats.gamesLong')}</dt>
+        <dd>{counts.format(row.games ?? 0)}</dd>
+      </div>
+      <div>
+        <dt>{t('stats.gameRateLong')}</dt>
+        <dd>{gameRate(row) == null ? '—' : <Percentage count={row.gameWins ?? 0} total={row.games ?? 0} />}</dd>
+      </div>
+      <div>
+        <dt>{t('stats.durationLong')}</dt>
+        <dd>{formatDuration(averageGameMs(row))}</dd>
+      </div>
+    </dl>
+  );
   const interval = wilson(row.wins, row.n);
   return (
     <dl className={styles.kpis} aria-label={t('stats.summary')}>
@@ -447,17 +491,6 @@ function Summary({ row }: { row: Row }) {
           {counts.format(row.n)}
           <small>{t('stats.results', { w: row.wins, d: row.draws, l: row.losses })}</small>
         </dd>
-      </div>
-      <div>
-        <dt>{t('stats.gameRateLong')}</dt>
-        <dd>
-          {gameRate(row) == null ? '—' : <Percentage count={row.gameWins ?? 0} total={row.games ?? 0} />}
-          <small>{t('stats.gameCount', { count: row.games ?? 0 })}</small>
-        </dd>
-      </div>
-      <div>
-        <dt>{t('stats.durationLong')}</dt>
-        <dd>{formatDuration(averageGameMs(row))}</dd>
       </div>
     </dl>
   );
@@ -655,15 +688,34 @@ export function StatisticsPanel({
   const sideboard = requestedSideboard === 'with' || requestedSideboard === 'without' ? requestedSideboard : '';
   const excludeTimedDraws = search.get('excludeTimedDraws') === 'true';
   const selection = search.get('selected') || '';
-  const requested = search.get('sort') as SortKey;
-  const sort: SortKey = sortKeys.includes(requested) ? requested : 'n';
-  const descending = search.get('dir') !== 'asc';
-  const view: View = views.includes(search.get('view') as View) ? (search.get('view') as View) : 'matchups';
+  const requestedSort = search.get('sort') as SortKey;
+  const requestedView = search.get('view') as View;
+  const savedView: View = views.includes(requestedView) ? requestedView : 'matchups';
+  const requestedMeasure = search.get('measure');
+  // Older links predate the tabs. A game-specific view, filter or sort keeps its meaning.
+  const legacyGameLink = sideboard || excludeTimedDraws || savedView === 'hands'
+    || (requestedSort !== 'name' && sortKeys.games.includes(requestedSort));
+  const measure: Measure = requestedMeasure === 'matches' ? 'matches'
+    : requestedMeasure === 'games' || legacyGameLink ? 'games' : 'matches';
+  const byGame = measure === 'games';
+  const sort = sortKeys[measure].includes(requestedSort) ? requestedSort : defaultSort[measure];
+  const descending = (!requestedSort || requestedSort === sort) ? search.get('dir') !== 'asc' : true;
+  const view = !byGame && savedView === 'hands' ? 'matchups' : savedView;
   const endpoint = tournamentId
     ? tournamentApi + '/' + encodeURIComponent(tournamentId) + '/statistics'
     : '/api/playtesting/statistics';
-  function params(nextGroup: Group, nextFormat: string, selected?: string, order: [SortKey, boolean] = [sort, descending],
-    nextView: View = 'matchups', quality = goodQuality) {
+  function params({
+    nextGroup = group, nextFormat = format, selected, order = [sort, descending],
+    nextView = 'matchups', quality = goodQuality, nextMeasure = measure,
+  }: {
+    nextGroup?: Group;
+    nextFormat?: string;
+    selected?: string;
+    order?: [SortKey, boolean];
+    nextView?: View;
+    quality?: boolean;
+    nextMeasure?: Measure;
+  }) {
     const query = new URLSearchParams(scope);
     for (const [key, value] of search) {
       if (!scope || !Object.hasOwn(scope, key)) query.append(key, value);
@@ -673,7 +725,8 @@ export function StatisticsPanel({
     setOptionalParam(query, 'selected', selected);
     setOptionalParam(query, 'view', selected && nextView !== 'matchups' ? nextView : undefined);
     setOptionalParam(query, 'goodQuality', quality ? 'true' : undefined);
-    const customSort = order[0] !== 'n' || !order[1];
+    setOptionalParam(query, 'measure', nextMeasure === 'games' || byGame || requestedMeasure === 'matches' ? nextMeasure : undefined);
+    const customSort = sortKeys[nextMeasure].includes(order[0]) && (order[0] !== defaultSort[nextMeasure] || !order[1]);
     setOptionalParam(query, 'sort', customSort ? order[0] : undefined);
     setOptionalParam(query, 'dir', customSort ? (order[1] ? 'desc' : 'asc') : undefined);
     return query;
@@ -688,9 +741,9 @@ export function StatisticsPanel({
   const api = new URLSearchParams({ group });
   if (format) api.set('format', format);
   if (goodQuality) api.set('goodQuality', 'true');
-  if (sideboard) api.set('sideboard', sideboard);
-  if (excludeTimedDraws) api.set('excludeTimedDraws', 'true');
-  const viewScope = endpoint + '?' + api.toString();
+  if (byGame && sideboard) api.set('sideboard', sideboard);
+  if (byGame && excludeTimedDraws) api.set('excludeTimedDraws', 'true');
+  const viewScope = measure + ':' + endpoint + '?' + api.toString();
   if (selection) api.set('selected', selection);
   const query = api.toString();
   const stats = useQuery({
@@ -700,14 +753,17 @@ export function StatisticsPanel({
   const data = stats.data;
   const detail = data?.selected;
   const shownFormat = format || data?.format || '';
-  const link = (g: Group, selected?: string) => path + '?' + params(g, format, selected);
-  const sortHref = (key: SortKey, down: boolean) => path + '?' + params(group, format, selection || undefined, [key, down], view);
-  const viewHref = (next: View) => path + '?' + params(group, format, selection || undefined, [sort, descending], next);
-  const qualityHref = (on: boolean) => path + '?' + params(group, format, selection || undefined, [sort, descending], view, on);
+  const link = (g: Group, selected?: string) => path + '?' + params({ nextGroup: g, selected });
+  const selectedView = { selected: selection, nextView: savedView };
+  const sortHref = (key: SortKey, down: boolean) => path + '?' + params({ ...selectedView, order: [key, down] });
+  const viewHref = (next: View) => path + '?' + params({ selected: selection, nextView: next, nextMeasure: next === 'hands' ? 'games' : measure });
+  const qualityHref = (on: boolean) => path + '?' + params({ ...selectedView, quality: on });
+  const measureHref = (nextMeasure: Measure) => path + '?' + params({ ...selectedView, nextMeasure });
   const groupName = t(group === 'deck' ? 'stats.decks' : 'stats.archetypes');
   const names = displayNames(detail ? [...(data?.rows ?? []), detail, ...detail.matchups] : (data?.rows ?? []), group, t);
   const title = detail ? names.get(detail.id) : t(tournamentId ? 'stats.tournamentTitle' : 'stats.globalTitle');
-  const tableRows = sortRows(detail ? detail.matchups : (data?.rows ?? []), sort, descending, names);
+  const measuredRows = (detail ? detail.matchups : data?.rows ?? []).filter((row) => sampleCount(row, measure) > 0);
+  const tableRows = sortRows(measuredRows, sort, descending, names);
   const label = detail ? t('stats.opponent') : t(group === 'deck' ? 'stats.deck' : 'stats.archetype');
   const unavailable = !!selection && !!data && !detail;
   useEffect(() => {
@@ -727,8 +783,16 @@ export function StatisticsPanel({
   const formats = Array.from(new Set([...(data?.formats ?? []), ...(shownFormat ? [shownFormat] : [])]));
   const viewIcons = { matchups: Swords, hands: ListChecks, list: Layers } as const;
   const viewLabel = (v: View) => t(v === 'matchups' ? 'stats.matchups' : v === 'hands' ? 'stats.mulliganTitle' : group === 'deck' ? 'stats.listTitle' : 'stats.commonTitle');
+  const total = (byGame ? data?.games : data?.matches) ?? 0;
   return (
     <>
+      <nav className={styles.viewTabs} aria-label={t('stats.measure')}>
+        {measures.map((m) => (
+          <Link key={m} to={measureHref(m)} preventScrollReset aria-current={m === measure ? 'page' : undefined}>
+            {t(m === 'matches' ? 'stats.matchesShort' : 'stats.gamesShort')}
+          </Link>
+        ))}
+      </nav>
       <div className={styles.topBar}>
         <nav className={styles.tabs} aria-label={t('stats.grouping')}>
           {(['archetype', 'deck'] as const).map((g) => (
@@ -738,9 +802,9 @@ export function StatisticsPanel({
           ))}
         </nav>
         <div className={styles.filters}>
-          <div className={styles.segmented} role="group" aria-label={t('stats.sampleFilter')}>
+          <div className={styles.segmented} role="group" aria-label={t(byGame ? 'stats.sampleFilter' : 'stats.matchesFilter')}>
             <Link to={qualityHref(false)} replace preventScrollReset aria-pressed={!goodQuality} className={styles.segment}>
-              {t('stats.allGames')}
+              {t(byGame ? 'stats.allGames' : 'stats.allMatches')}
             </Link>
             <Link to={qualityHref(true)} replace preventScrollReset aria-pressed={goodQuality} className={styles.segment}
               title={t('stats.qualitySampleNote')}>
@@ -750,7 +814,7 @@ export function StatisticsPanel({
           </div>
           <label className={styles.format}>
             <span>{t('stats.format')}</span>
-            <select value={shownFormat} onChange={(e) => setSearch(params(group, e.target.value))}>
+            <select value={shownFormat} onChange={(e) => setSearch(params({ nextFormat: e.currentTarget.value }))}>
               {(tournamentId || !formats.length) && <option value="">{t('stats.allFormats')}</option>}
               {formats.map((f) => (
                 <option key={f}>{f}</option>
@@ -759,7 +823,7 @@ export function StatisticsPanel({
           </label>
         </div>
       </div>
-      <div className={styles.gameFilters} role="group" aria-label={t('stats.gameFilters')}>
+      {byGame && <div className={styles.gameFilters} role="group" aria-label={t('stats.gameFilters')}>
         <label className={styles.format}>
           <span>{t('stats.sideboardFilter')}</span>
           <select value={sideboard} aria-describedby={sideboardDescription}
@@ -772,7 +836,7 @@ export function StatisticsPanel({
         <span id={sideboardDescription} className={styles.visuallyHidden}>{t('stats.sideboardScope')}</span>
         <Switch checked={excludeTimedDraws} label={t('stats.excludeTimedDraws')}
           onCheckedChange={(checked) => changeGameFilter('excludeTimedDraws', checked ? 'true' : undefined)} />
-      </div>
+      </div>}
       <header className={[styles.hero, headingLevel === 2 ? styles.compact : '', detail ? styles.detailHero : ''].join(' ')}
         style={detail ? archetypeStyle(rowColors(detail, group)) : undefined}>
         {(detail || unavailable) && (
@@ -806,14 +870,14 @@ export function StatisticsPanel({
               <p className={styles.subtitle}>
                 {t('stats.subtitle', {
                   format: shownFormat || t('stats.allFormats'),
-                  matches: counts.format(data.matches),
-                  games: counts.format(data.games ?? 0),
+                  n: counts.format(total),
+                  unit: t(sampleUnit(measure), { count: total }),
                 })}
               </p>
             )}
           </>
         )}
-        {detail && <Summary row={detail} />}
+        {detail && <Summary row={detail} measure={measure} />}
       </header>
       {stats.isPending ? (
         <p role="status" className={styles.state}>
@@ -848,6 +912,7 @@ export function StatisticsPanel({
                   names={names}
                   heading={label}
                   group={group}
+                  measure={measure}
                   selected={detail}
                   destination={(selected) => link(group, selected)}
                   sort={sort}
@@ -864,7 +929,7 @@ export function StatisticsPanel({
         </>
       ) : (
         <section className={styles.results}>
-          {data && <Highlights data={data} names={names} group={group} destination={(selected) => link(group, selected)}
+          {data && <Highlights data={data} names={names} group={group} measure={measure} destination={(selected) => link(group, selected)}
             goodQuality={goodQuality} gameFiltered={!!sideboard || excludeTimedDraws} />}
           <Section>{t('stats.ranking')}</Section>
           {tableRows.length ? (
@@ -874,15 +939,16 @@ export function StatisticsPanel({
                 names={names}
                 heading={label}
                 group={group}
+                measure={measure}
                 destination={(selected) => link(group, selected)}
                 sort={sort}
                 descending={descending}
                 sortHref={sortHref}
               />
-              <p className={styles.note}>{t('stats.sampleNote')}</p>
+              <p className={styles.note}>{t(byGame ? 'stats.gameSampleNote' : 'stats.sampleNote')}</p>
             </>
           ) : (
-            <p className={styles.state}>{t('stats.empty')}</p>
+            <p className={styles.state}>{t(byGame ? 'stats.emptyGames' : 'stats.empty')}</p>
           )}
         </section>
       )}

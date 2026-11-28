@@ -365,13 +365,19 @@
   color: var(--ink-soft);
   margin: -8px 0 16px;
 }
-/* seven columns scroll inside their own box on narrow screens, never the page */
+/* Wide tables scroll inside their own box on narrow screens. */
 .tableScroll {
   overflow-x: auto;
   overscroll-behavior-x: contain;
 }
 .tableScroll .table {
   min-width: 44rem;
+}
+.tableScroll[data-measure='matches'] .table {
+  min-width: 22rem;
+}
+.tableScroll[data-measure='games'] .table {
+  min-width: 29rem;
 }
 .sort {
   display: inline-flex;
@@ -579,6 +585,9 @@ th[aria-sort] .sort {
   }
   .tabs a {
     flex: 1;
+  }
+  .tabs a[aria-current]::after {
+    bottom: 0;
   }
   .panels {
     grid-template-columns: minmax(0, 1fr);

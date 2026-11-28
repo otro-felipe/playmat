@@ -52,51 +52,80 @@ function show(url: string, response: (request: URL) => unknown) {
 }
 
 const table = (page: ReturnType<typeof render>, name = 'Archetype') => page.findByRole('table', { name });
+const measureTabs = (page: ReturnType<typeof render>) => within(page.getByRole('navigation', { name: 'Statistics by' }));
 
 it('[PM-STATS-GAME-FILTERS-1] filters the public game sample without changing its series count', async () => {
   const { page, fetch } = show('/statistics?format=Pioneer&sideboard=invalid&excludeTimedDraws=false', (request) => {
     const sideboard = request.searchParams.get('sideboard');
     const excludeDraws = request.searchParams.has('excludeTimedDraws');
+    const games = (sideboard === 'with' ? 8 : sideboard === 'without' ? 6 : 14) - (excludeDraws ? 1 : 0);
     return {
       formats: ['Pioneer'],
       format: 'Pioneer',
       matches: 6,
-      games: (sideboard === 'with' ? 8 : sideboard === 'without' ? 6 : 14) - (excludeDraws ? 1 : 0),
-      rows: [izzet],
+      games,
+      rows: [{ ...izzet, games, gameWins: Math.floor(games / 2) }],
       selected: request.searchParams.has('selected') ? { ...izzet, matchups: [mirror] } : null,
     };
   });
   const user = userEvent.setup();
   const latestParams = () => new URL(fetch.mock.calls.at(-1)![0], 'http://fixture').searchParams;
+  expect(measureTabs(page).getByRole('link', { name: 'Matches' }).getAttribute('aria-current')).toBe('page');
+  expect(await page.findByText('Pioneer · 6 matches')).toBeTruthy();
+  expect(page.queryByRole('combobox', { name: 'Sideboard' })).toBeNull();
+  expect(page.queryByRole('switch', { name: 'Exclude round-clock draws' })).toBeNull();
+  expect(within(await table(page)).queryByRole('columnheader', { name: /mulligan/i })).toBeNull();
+  await user.click(measureTabs(page).getByRole('link', { name: 'Games' }));
+  expect(measureTabs(page).getByRole('link', { name: 'Games' }).getAttribute('aria-current')).toBe('page');
   const sideboard = page.getByRole('combobox', { name: 'Sideboard' }) as HTMLSelectElement;
   const clock = page.getByRole('switch', { name: 'Exclude round-clock draws' });
   expect(sideboard.value).toBe('');
+  expect(Array.from(sideboard.options, (option) => option.textContent)).toEqual([
+    'With and without sideboard', 'With sideboard', 'Without sideboard',
+  ]);
   expect(clock.getAttribute('aria-checked')).toBe('false');
-  expect(await page.findByText('Pioneer · 6 matches · 14 games')).toBeTruthy();
+  expect(await page.findByText('Pioneer · 14 games')).toBeTruthy();
+  expect(within(await table(page)).queryByRole('columnheader', { name: /matches played/i })).toBeNull();
+  expect(within(await table(page)).queryByRole('columnheader', { name: 'W / D / L' })).toBeNull();
   expect(latestParams().has('sideboard')).toBe(false);
   expect(latestParams().has('excludeTimedDraws')).toBe(false);
   await user.selectOptions(sideboard, 'with');
-  expect(await page.findByText('Pioneer · 6 matches · 8 games')).toBeTruthy();
+  expect(await page.findByText('Pioneer · 8 games')).toBeTruthy();
   expect(latestParams().get('sideboard')).toBe('with');
   clock.focus();
   await user.keyboard('{Enter}');
   expect(clock.getAttribute('aria-checked')).toBe('true');
-  expect(await page.findByText('Pioneer · 6 matches · 7 games')).toBeTruthy();
+  expect(await page.findByText('Pioneer · 7 games')).toBeTruthy();
   expect(latestParams().get('excludeTimedDraws')).toBe('true');
   expect(page.queryByText('Every completed game')).toBeNull();
-  const details = within(await table(page)).getByRole('link', { name: 'Izzet Phoenix' });
+  const gamesTable = within(await table(page));
+  expect(gamesTable.getByRole('cell', { name: '7' })).toBeTruthy();
+  const details = gamesTable.getByRole('link', { name: 'Izzet Phoenix' });
   const detailParams = new URL(details.getAttribute('href')!, 'http://fixture').searchParams;
   expect(detailParams.get('sideboard')).toBe('with');
   expect(detailParams.get('excludeTimedDraws')).toBe('true');
-  await user.selectOptions(sideboard, 'without');
-  expect(await page.findByText('Pioneer · 6 matches · 5 games')).toBeTruthy();
-  clock.focus();
-  await user.keyboard(' ');
-  expect(clock.getAttribute('aria-checked')).toBe('false');
-  expect(await page.findByText('Pioneer · 6 matches · 6 games')).toBeTruthy();
+  expect(detailParams.get('measure')).toBe('games');
+  await user.click(measureTabs(page).getByRole('link', { name: 'Matches' }));
+  expect(await page.findByText('Pioneer · 6 matches')).toBeTruthy();
+  expect(page.queryByRole('combobox', { name: 'Sideboard' })).toBeNull();
+  expect(page.queryByRole('switch', { name: 'Exclude round-clock draws' })).toBeNull();
+  expect(latestParams().has('sideboard')).toBe(false);
   expect(latestParams().has('excludeTimedDraws')).toBe(false);
-  await user.selectOptions(sideboard, '');
-  expect(await page.findByText('Pioneer · 6 matches · 14 games')).toBeTruthy();
+  expect(within(await table(page)).getByRole('img', { name: '5 wins · 2 draws · 3 losses' })).toBeTruthy();
+  await user.click(measureTabs(page).getByRole('link', { name: 'Games' }));
+  const restoredSideboard = page.getByRole('combobox', { name: 'Sideboard' }) as HTMLSelectElement;
+  const restoredClock = page.getByRole('switch', { name: 'Exclude round-clock draws' });
+  expect(restoredSideboard.value).toBe('with');
+  expect(restoredClock.getAttribute('aria-checked')).toBe('true');
+  await user.selectOptions(restoredSideboard, 'without');
+  expect(await page.findByText('Pioneer · 5 games')).toBeTruthy();
+  restoredClock.focus();
+  await user.keyboard(' ');
+  expect(restoredClock.getAttribute('aria-checked')).toBe('false');
+  expect(await page.findByText('Pioneer · 6 games')).toBeTruthy();
+  expect(latestParams().has('excludeTimedDraws')).toBe(false);
+  await user.selectOptions(restoredSideboard, '');
+  expect(await page.findByText('Pioneer · 14 games')).toBeTruthy();
   expect(latestParams().has('sideboard')).toBe(false);
 });
 
@@ -128,7 +157,7 @@ it('[PM-STATS-GAME-FILTERS-1] keeps tournament tab, detail, and navigation param
   });
   await user.click(page.getByRole('link', { name: 'Most common cards' }));
   const list = new URLSearchParams(page.getByLabelText('location').textContent ?? '');
-  expect(Object.fromEntries(list)).toEqual({ ...Object.fromEntries(url), view: 'list' });
+  expect(Object.fromEntries(list)).toEqual({ ...Object.fromEntries(url), view: 'list', measure: 'games' });
   const grouping = new URL(page.getByRole('link', { name: 'Decks' }).getAttribute('href')!, 'http://fixture');
   expect(grouping.searchParams.get('sideboard')).toBe('without');
   expect(grouping.searchParams.get('excludeTimedDraws')).toBe('true');
@@ -150,14 +179,14 @@ it('[PM-STATS-QUALITY-1] toggles the tournament statistics sample and keeps the 
     };
   });
   // The sample filter is a two-way choice: every game, or only good-quality games.
-  const filter = within(page.getByRole('group', { name: 'Games counted' }));
-  expect(filter.getByRole('link', { name: 'All games' }).getAttribute('aria-pressed')).toBe('true');
-  expect(await page.findByText('Pioneer · 6 matches · 14 games')).toBeTruthy();
+  const filter = within(page.getByRole('group', { name: 'Matches counted' }));
+  expect(filter.getByRole('link', { name: 'All matches' }).getAttribute('aria-pressed')).toBe('true');
+  expect(await page.findByText('Pioneer · 6 matches')).toBeTruthy();
   expect(fetch.mock.calls.at(-1)?.[0]).not.toContain('goodQuality');
   filter.getByRole('link', { name: 'Good quality' }).focus();
   await userEvent.keyboard('{Enter}');
   expect(filter.getByRole('link', { name: 'Good quality' }).getAttribute('aria-pressed')).toBe('true');
-  expect(await page.findByText('Pioneer · 2 matches · 4 games')).toBeTruthy();
+  expect(await page.findByText('Pioneer · 2 matches')).toBeTruthy();
   expect(fetch.mock.calls.at(-1)?.[0]).toContain('goodQuality=true');
   expect(page.getByLabelText('location').textContent).toContain('tab=stats');
   expect(page.getByRole('link', { name: 'Decks' }).getAttribute('href')).toContain('goodQuality=true');
@@ -165,8 +194,8 @@ it('[PM-STATS-QUALITY-1] toggles the tournament statistics sample and keeps the 
   expect(detail.getAttribute('href')).toContain('goodQuality=true');
   await userEvent.click(detail);
   expect(await page.findByRole('region', { name: 'Matchups' })).toBeTruthy();
-  await userEvent.click(within(page.getByRole('group', { name: 'Games counted' })).getByRole('link', { name: 'All games' }));
-  expect(within(page.getByRole('group', { name: 'Games counted' })).getByRole('link', { name: 'All games' }).getAttribute('aria-pressed')).toBe('true');
+  await userEvent.click(filter.getByRole('link', { name: 'All matches' }));
+  expect(filter.getByRole('link', { name: 'All matches' }).getAttribute('aria-pressed')).toBe('true');
   await waitFor(() => expect(fetch.mock.calls.at(-1)?.[0]).not.toContain('goodQuality'));
   expect(fetch.mock.calls.at(-1)?.[0]).toContain('selected=izzet');
 });
@@ -191,7 +220,7 @@ it('navigates between format-scoped archetypes and their matchups with a shareab
   const select = page.getByRole('combobox', { name: 'Format' }) as HTMLSelectElement;
   expect(select.value).toBe('Pioneer');
   expect(within(select).queryByText('All formats')).toBeNull();
-  expect(page.getByText('Pioneer · 6 matches · 14 games')).toBeTruthy();
+  expect(page.getByText('Pioneer · 6 matches')).toBeTruthy();
   fireEvent.change(select, { target: { value: 'Pioneer' } });
   fireEvent.click(within(await table(page)).getByRole('link', { name: 'Izzet Phoenix' }));
   expect(await page.findByRole('region', { name: 'Matchups' })).toBeTruthy();
@@ -208,14 +237,20 @@ it('[PM-STATS-QUALITY-1] shows game rates and a data summary when no full series
     format: 'Pioneer',
     matches: 0,
     games: 2,
+    unclassified: 3,
     rows: [row],
     selected: request.searchParams.has('selected') ? { ...row, matchups: [row] } : null,
   }));
-  expect(await page.findByText('Pioneer · 0 matches · 2 games')).toBeTruthy();
+  expect(await page.findByText('Pioneer · 0 matches')).toBeTruthy();
+  expect(page.queryByRole('table', { name: 'Archetype' })).toBeNull();
+  await userEvent.click(measureTabs(page).getByRole('link', { name: 'Games' }));
+  expect(await page.findByText('Pioneer · 2 games')).toBeTruthy();
   expect((page.getByRole('combobox', { name: 'Format' }) as HTMLSelectElement).value).toBe('Pioneer');
   const summary = page.getByRole('region', { name: 'Format summary' });
   expect(within(summary).getByRole('heading', { name: 'Data' })).toBeTruthy();
-  expect(within(summary).queryByRole('heading', { name: 'Strongest archetype' })).toBeNull();
+  expect(within(summary).getByRole('heading', { name: 'Strongest archetype' })).toBeTruthy();
+  expect(within(summary).getByText('of games won')).toBeTruthy();
+  expect(within(summary).queryByText(/unclassified participations/i)).toBeNull();
   expect(within(summary).queryByRole('heading', { name: /most played/i })).toBeNull();
   const ranking = await table(page);
   expect(within(ranking).getByText('50%')).toBeTruthy();
@@ -243,7 +278,8 @@ it('answers which archetype is strongest, by which metric and with how much data
   // Two straight wins do not beat 65% over forty matches.
   expect(within(strongest).getByRole('link', { name: 'Solid Deck' })).toBeTruthy();
   expect(strongest.textContent).toMatch(/65%.*of matches won.*95% CI: .*over 40 matches/);
-  expect(data.textContent).toMatch(/matches21.*games50.*Archetypes2.*3 unclassified participations/);
+  expect(data.textContent).toMatch(/matches21.*Archetypes2.*3 unclassified participations/);
+  expect(data.textContent).not.toMatch(/games50/);
   // Win rates use the same red-amber-green scale as a player's deck analysis.
   const rate = within(within(await table(page)).getByRole('link', { name: 'Lucky Streak' }).closest('tr')!).getByText('100%');
   expect(rate.getAttribute('style')).toContain('hsl(144');
@@ -277,6 +313,7 @@ it('opens scoped anonymous deck details with the exact list', async () => {
   expect(page.getByRole('group', { name: 'Sideboard' }).textContent).toMatch(/2\s*Abrade/);
   await userEvent.click(page.getByRole('link', { name: 'Opening hands' }));
   expect(await page.findByText('No kept hands recorded for this selection yet.')).toBeTruthy();
+  expect(measureTabs(page).getByRole('link', { name: 'Games' }).getAttribute('aria-current')).toBe('page');
 });
 
 it('allows recovery from an unavailable selection and reports a genuinely empty comparison', async () => {
@@ -386,7 +423,7 @@ it('sorts by win rate, game win rate, mulligans and game length, and shows mulli
           }
         : null,
   }));
-  const ranking = await table(page);
+  let ranking = await table(page);
   const order = () => within(ranking).getAllByRole('rowheader').map((cell) => within(cell).getByRole('link').textContent);
   expect(order()).toEqual(['UR Aggro', 'Red Deck Wins', 'Lotus Field']);
   const header = (name: RegExp) => page.getByRole('link', { name });
@@ -395,6 +432,9 @@ it('sorts by win rate, game win rate, mulligans and game length, and shows mulli
   expect(page.getByRole('columnheader', { name: /Match win %/ }).getAttribute('aria-sort')).toBe('descending');
   await user.click(header(/Sort by Match win %/));
   expect(order()).toEqual(['UR Aggro', 'Lotus Field', 'Red Deck Wins']);
+  await user.click(measureTabs(page).getByRole('link', { name: 'Games' }));
+  ranking = await table(page);
+  expect(page.queryByRole('link', { name: /Sort by Match win %/ })).toBeNull();
   await user.click(header(/Sort by Game win %/));
   expect(order()).toEqual(['Red Deck Wins', 'Lotus Field', 'UR Aggro']);
   await user.click(header(/Sort by Games with at least one mulligan/));
