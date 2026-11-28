@@ -101,8 +101,6 @@
 .entry[data-tinted][data-side='right'] .card {
   background: linear-gradient(270deg, color-mix(in srgb, var(--tint) 22%, transparent), rgb(var(--ink-rgb) / 0.04));
 }
-.seatDot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--tint-gradient, var(--ink-faint)); }
-.entry[data-side='right'] .seatDot { background: var(--tint-gradient, var(--ink-soft)); }
 .meta b { color: var(--ink-strong); font-weight: 600; }
 .stamp { display: inline-flex; gap: 6px; color: var(--ink-dim); font-variant-numeric: tabular-nums; font-size: 0.9em; }
 .stamp b { color: var(--ink-soft); font-weight: 700; }

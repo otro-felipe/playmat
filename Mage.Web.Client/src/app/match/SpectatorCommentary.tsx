@@ -6,7 +6,7 @@ import { archetypeIdentity, archetypeStyle } from '../ui/archetypeIdentity';
 import { SeatAccents } from './seatAccents';
 import './matchMessages';
 import { Dialog } from '../ui/Dialog';
-import { LineExplanationMarkdown } from '../ui/LineExplanationMarkdown';
+import { LineExplanationMarkdown, LineExplanationSummary } from '../ui/LineExplanationMarkdown';
 import { seatAlias, type SeatDisplayNames } from './seatDisplayNames';
 import logStyles from './GameLog.module.css';
 import styles from './SpectatorCommentary.module.css';
@@ -48,12 +48,6 @@ export function SpectatorChatBubble({ playerId, side }: { playerId?: string; sid
   </div>;
 }
 
-/** Pilot commentary is markdown; the timeline previews it as plain text. */
-function preview(text: string) {
-  return text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, '').replace(/[*_`#>]+/g, '')
-    .replace(/\s+/g, ' ').trim();
-}
-
 /**
  * The table's chat and pilot commentary as a timeline: the first seat on the left, the second mirrored on the right,
  * each entry stamped with its time (and turn, for a pilot's line).
@@ -90,11 +84,12 @@ export function SpectatorCommentary() {
       <ol ref={list} className={styles.timeline} data-empty={feed.length ? undefined : ''} aria-live="polite" aria-relevant="additions"
         onScroll={event => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 12; }}>
         {!feed.length && <li className={logStyles.empty}>{t('match.chat.empty')}</li>}
-        {feed.map(event => {
+        {feed.map((event, index) => {
           const seat = players.findIndex(player => event.kind === 'line' ? player.playerId === event.playerId : player.name === event.playerName);
           const engineName = players[seat]?.name ?? event.playerName;
           const name = seatAlias(engineName, names) ?? engineName;
           const seatLabel = seat < 0 ? name : t('spectate.seatName', { name, seat: seat + 1 });
+          const entryId = panelId + '-' + index;
           // A seat's alias may add its owner ("Alba · Felipe"); its accent is keyed by the participant's name.
           const accent = accents && Object.keys(accents).find((key) => key === name || key === engineName || name.startsWith(key + ' · '));
           const colors = accent ? accents[accent] : null;
@@ -107,15 +102,14 @@ export function SpectatorCommentary() {
             data-tinted={colors ? '' : undefined} style={tint}>
             <div className={styles.card}>
               <div className={styles.meta}>
-                <i className={styles.seatDot} aria-hidden="true" />
-                <b>{seatLabel}</b>
+                <b id={entryId + '-speaker'}>{seatLabel}</b>
                 {stamp}
               </div>
               {event.kind === 'line' ? (
                 <button type="button" className={styles.lineEvent} aria-haspopup="dialog" aria-label={t('spectate.lineSent')}
-                  aria-describedby={panelId + event.key} onClick={e => { opener.current = e.currentTarget; setSelected(event); }}>
+                  aria-describedby={entryId + '-speaker ' + entryId + '-summary'} onClick={e => { opener.current = e.currentTarget; setSelected(event); }}>
                   <span className={styles.lineKind}><Brain size={15} aria-hidden="true" />{t('spectate.lineSent')}</span>
-                  <span className={styles.lineText} id={panelId + event.key}>{preview(event.text)}</span>
+                  <span className={styles.lineText} id={entryId + '-summary'}><LineExplanationSummary text={event.text} /></span>
                 </button>
               ) : <div className={styles.multiline}>
                 <span className={styles.chatKind}><MessageSquare size={13} aria-hidden="true" />{t('spectate.tableChat')}</span>

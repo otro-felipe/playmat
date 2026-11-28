@@ -5,6 +5,8 @@ import { markdownBlocks } from './markdownBlocks';
 import styles from './LineExplanationMarkdown.module.css';
 
 const markup = /(?<escaped>\\[\\\x60*_[\]()#!])|(?<image>!?)\[(?<label>[^[\]\n]+)\]\((?<url>[^()\n]*)\)|(?<strong>\*\*|__)(?<bold>\S[^\n]*?)\k<strong>|(?<emphasis>\*|_)(?<italic>[^*_\s][^\n]*?)\k<emphasis>|\x60(?<code>[^\x60\n]+)\x60/g;
+const summaryLabel = /^(?:resumen|summary)\s*:\s*(?=\S)/i;
+const chosenLabel = /^(?:l[ií]nea (?:elegida|escogida)|line chosen|chosen line|elegida|chosen)\b[\s:–—]+/i;
 
 function plainText(children: ReactNode): string {
   return Children.toArray(children).map((child) => {
@@ -39,6 +41,23 @@ function inline(text: string): ReactNode[] {
   }
   parts.push(text.slice(offset));
   return parts;
+}
+
+const previewText = (text: string) => plainText(inline(text)).replace(/\s+/g, ' ').trim();
+const isList = (kind: string) => kind === 'ul' || kind === 'ol';
+
+/** A plain-text preview from the public note already selected by the feed. */
+export function LineExplanationSummary({ text }: { text: string }) {
+  const blocks = markdownBlocks(text, true);
+  const first = blocks.find(({ kind }) => kind === 'p' || isList(kind));
+  if (first?.kind === 'p') {
+    const line = previewText(first.lines[0]);
+    if (summaryLabel.test(line)) return line.replace(summaryLabel, '');
+    return previewText(first.lines.join(' ')).replace(chosenLabel, '');
+  }
+  const items = blocks.flatMap(({ kind, lines }) => isList(kind) ? lines.map(previewText) : []);
+  const chosen = items.find((line) => chosenLabel.test(line))?.replace(chosenLabel, '');
+  return chosen || items[0] || previewText(blocks[0]?.lines[0] ?? text);
 }
 
 /** Render tactical commentary as Markdown text with the app's own card previews. */
