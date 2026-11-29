@@ -58,28 +58,53 @@ function publicCards(view, seat, seen) {
   return !!(opponent.battlefield || opponent.graveyard || view.stack)
 }
 
-export function extractPerformanceEvidence(raw, game) {
-  const rows = canonicalRows(raw)
+function performanceRecord(event, game) {
+  const { kind, turn, action, actorPlayerId, view, log } = event
+  const record = { kind, turn, action, actorPlayerId }
+  if (log?.messageType === 'GAME') {
+    const message = plainReplayText(log.message)
+    if (message.toLowerCase().startsWith(game.engine_name.toLowerCase() + ' ') || normalize(message) === game.engine_key + ' keeps hand') {
+      record.log = { messageType: 'GAME', message }
+    }
+  }
+  if (kind === 'action' && action === 'keep' && (!game.player_id || actorPlayerId === game.player_id)) {
+    record.typedKeep = knownHand(event.decision?.cards)
+  }
+  if (view) {
+    record.view = { turn: view.turn, step: view.step }
+    record.ownPlayerId = view.players?.find(player => normalize(player.name) === game.engine_key)?.playerId
+    if (view.turn === 1 && ['UNTAP', 'UPKEEP'].includes(view.step)) {
+      record.legacyHand = knownHand(ownLegacyHand(event, game.engine_key))
+    }
+    const names = new Set()
+    record.opponentKnown = publicCards(view, game.engine_key, names)
+    if (names.size) record.opponentNames = [...names]
+  }
+  return record
+}
+
+export async function extractPerformanceEvidence(raw, game) {
+  // Rollbacks and legacy keeps require event order. Retain only the evidence used
+  // by this seat and read through EOF so the stream verifies the archive checksum.
+  const records = []
+  for await (const event of raw) records.push(performanceRecord(event, game))
+  const rows = canonicalRows(records)
   const observed = new Set()
   let coverage = false
   let opening = null
   const actor = { name: game.engine_name, playerId: game.player_id }
   for (const [index, { event }] of rows.entries()) {
-    if (event.view) {
-      actor.playerId ??= event.view.players?.find((player) => normalize(player.name) === game.engine_key)?.playerId
-      if (publicCards(event.view, game.engine_key, observed)) coverage = true
-    }
-    if (actor.playerId && event.kind === 'action' && event.action === 'keep' && event.actorPlayerId === actor.playerId) {
-      const confirmed = knownHand(event.decision?.cards)
-      if (confirmed !== null) opening = confirmed
-    }
+    actor.playerId ??= event.ownPlayerId
+    if (event.opponentKnown) coverage = true
+    for (const name of event.opponentNames ?? []) observed.add(name)
+    if (actor.playerId && event.actorPlayerId === actor.playerId && event.typedKeep != null) opening = event.typedKeep
     if (
       opening === null &&
       event.log?.messageType === 'GAME' &&
       normalize(plainReplayText(event.log.message)) === game.engine_key + ' keeps hand'
     ) {
-      const hand = legacyKeptHand(rows, index, actor, (frame) => ownLegacyHand(frame, game.engine_key))
-      if (hand && Object.keys(hand).length) opening = knownHand(hand)
+      const hand = legacyKeptHand(rows, index, actor, frame => frame.legacyHand)
+      if (hand?.length) opening = hand
     }
   }
   return { opening, opponent: coverage ? [...observed] : null }
@@ -110,14 +135,13 @@ async function storeEvidence(pool, game, evidence) {
 export function evidenceLoader(pool, readArchive) {
   const pending = new Map()
   async function load(game) {
-    let events
+    let evidence
     try {
-      events = await readArchive(game)
+      evidence = await extractPerformanceEvidence(readArchive(game), game)
     } catch {
       // Missing or temporarily inaccessible objects do not enter card denominators.
       return { opening: null, opponent: null }
     }
-    const evidence = extractPerformanceEvidence(events, game)
     await storeEvidence(pool, game, evidence)
     return evidence
   }

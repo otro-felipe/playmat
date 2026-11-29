@@ -336,7 +336,7 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
   let nextEndCauseBackfill = 0
   // Public statistics read each seat's kept opening hand from its own replay evidence.
   // Record it when a game is archived, and retry missing evidence for eligible games.
-  const loadEvidence = evidenceLoader(pool, game => rawEvents(store, game))
+  const loadEvidence = evidenceLoader(pool, game => streamReplayRecords(store, game))
   async function recordEvidence(where, values) {
     try {
       const { rows } = await pool.query(`SELECT g.id,g.archive_state,g.object_key,g.checksum,p.engine_key,p.engine_name,p.player_id
@@ -663,7 +663,7 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
     return { ...base, total: positions.length, next: end < positions.length ? end : null, positions: positions.slice(start, end) }
   }
 
-  const { statistics, performance } = createPerformance(pool, game => rawEvents(store, game))
+  const { statistics, performance } = createPerformance(pool, loadEvidence)
 
   async function authorizeExport(actor, ids) {
     if (!Array.isArray(ids) || !ids.length || ids.length > maxEntries || ids.some(id => !isUuid(id))) {

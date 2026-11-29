@@ -518,11 +518,13 @@ function MulliganSection({ row, hands, Section }: { row: Row; hands: Hands | und
   const rate = mulliganRate(row);
   const average = ratio(row.mulligans, row.mulliganKnown);
   const baseline = hands?.games ? hands.wins / hands.games : null;
-  // Very small samples swing wildly. Prefer cards seen in at least three hands when there are any.
-  const minimum = hands?.cards.some((card) => card.games >= 3) ? 3 : 1;
-  const cards = (hands?.cards ?? [])
-    .filter((card) => card.games >= minimum)
-    .sort((a, b) => b.wins / b.games - a.wins / a.games || b.games - a.games || a.name.localeCompare(b.name));
+  const cards = [...(hands?.cards ?? [])].sort((a, b) => {
+    const aHasSample = a.games >= 3;
+    const bHasSample = b.games >= 3;
+    if (aHasSample !== bHasSample) return aHasSample ? -1 : 1;
+    const winRateDifference = aHasSample ? b.wins / b.games - a.wins / a.games : 0;
+    return winRateDifference || b.games - a.games || a.name.localeCompare(b.name);
+  });
   const buckets = hands?.mulligans ?? [];
   const cardsTitle = t('stats.cardsTitle');
   const mulligansTitle = t('stats.byMulligans');
@@ -622,7 +624,7 @@ function MulliganSection({ row, hands, Section }: { row: Row; hands: Hands | und
                   </tbody>
                 </table>
               </div>
-              <p className={styles.note}>{t('stats.cardsNote', { minimum })}</p>
+              <p className={styles.note}>{t('stats.cardsNote')}</p>
             </>
           )}
         </section>

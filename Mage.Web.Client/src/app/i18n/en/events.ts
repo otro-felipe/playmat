@@ -212,7 +212,7 @@ export default {
   "stats.withoutCard": "Without the card",
   "stats.delta": "Diff.",
   "stats.deltaLong": "Difference in percentage points from the average of games with a recorded hand",
-  "stats.cardsNote": "Game win % when the card was in the kept hand, after putting cards back. Only cards seen in at least {minimum} hands.",
+  "stats.cardsNote": "Cards are counted in the hand kept after putting back any cards for mulligans.",
   "stats.byMulligans": "Results by number of mulligans",
   "stats.gamesWon": "Games won",
   "stats.keptSevenShort": "No mulligan",

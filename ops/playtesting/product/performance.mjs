@@ -1,7 +1,6 @@
 import { normalize, normalizeFormat, performanceCatalog, ProductError } from './decks.mjs'
 import { classifyArchetype, deckListSignature } from './deck-performance-identity.mjs'
 import { viewerNames } from './identity.mjs'
-import { evidenceLoader } from './performance-evidence.mjs'
 
 const emptyRecord = () => ({ total: 0, wins: 0, losses: 0, draws: 0 })
 const emptySummary = () => ({ matches: emptyRecord(), games: emptyRecord() })
@@ -272,8 +271,7 @@ async function summarize(selected, loadEvidence, includeCards) {
   }
 }
 
-export function createPerformance(pool, readArchive) {
-  const loadEvidence = evidenceLoader(pool, readArchive)
+export function createPerformance(pool, loadEvidence) {
   return {
     async performance(actor, query) {
       const format = historyFormatFilter(query.format)

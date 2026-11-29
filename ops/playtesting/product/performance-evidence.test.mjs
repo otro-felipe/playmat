@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { extractPerformanceEvidence } from './performance-evidence.mjs'
 
-test('historical opening hand needs a keep followed by an unchanged pre-draw hand from the viewer', () => {
+test('historical opening hand needs a keep followed by an unchanged pre-draw hand from the viewer', async () => {
   const seat = { engine_name: 'Alice', engine_key: 'alice', player_id: 'alice-id' }
   const log = (message) => ({ log: { messageType: 'GAME', message } })
   const keep = log('<font>Alice</font> keeps hand')
@@ -10,16 +10,16 @@ test('historical opening hand needs a keep followed by an unchanged pre-draw han
     view: { turn: 1, step: 'UPKEEP', players: [{ name: 'Alice' }, { name: 'Bob', graveyard: {} }] },
     hands: { Alice: { a: { name: 'Keep' }, b: { name: 'Keep' } }, Bob: { c: { name: 'Opponent private' } } },
   }
-  const read = (events) => extractPerformanceEvidence(events, seat).opening
-  assert.deepEqual(read([keep, frame]), ['Keep'])
-  assert.equal(read([log('Bob keeps hand'), frame]), null)
-  assert.equal(read([keep, log('Alice draws a card'), frame]), null)
-  assert.equal(read([keep, { ...frame, view: { ...frame.view, step: 'DRAW' } }]), null)
-  assert.equal(read([keep, { ...frame, hands: { Bob: frame.hands.Bob } }]), null)
-  assert.equal(read([keep, { ...frame, hands: { Alice: { c: { name: 'Hidden', hideInfo: true } } } }]), null)
+  const read = async (events) => (await extractPerformanceEvidence(events, seat)).opening
+  assert.deepEqual(await read([keep, frame]), ['Keep'])
+  assert.equal(await read([log('Bob keeps hand'), frame]), null)
+  assert.equal(await read([keep, log('Alice draws a card'), frame]), null)
+  assert.equal(await read([keep, { ...frame, view: { ...frame.view, step: 'DRAW' } }]), null)
+  assert.equal(await read([keep, { ...frame, hands: { Bob: frame.hands.Bob } }]), null)
+  assert.equal(await read([keep, { ...frame, hands: { Alice: { c: { name: 'Hidden', hideInfo: true } } } }]), null)
 })
 
-test('public opponent observations discard a reverted branch and distinguish ownership from control', () => {
+test('public opponent observations discard a reverted branch and distinguish ownership from control', async () => {
   const seat = { engine_name: 'Alice', engine_key: 'alice' }
   const frame = (turn, name) => ({
     view: {
@@ -36,7 +36,7 @@ test('public opponent observations discard a reverted branch and distinguish own
     },
   })
   const rows = [frame(1, 'Stays'), frame(2, 'Reverted'), { kind: 'rollback', turn: 2 }, frame(2, 'Final')]
-  assert.deepEqual(extractPerformanceEvidence(rows, seat).opponent.sort(), [
+  assert.deepEqual((await extractPerformanceEvidence(rows, seat)).opponent.sort(), [
     'Borrowed rival land',
     'Final',
     'Known graveyard card',

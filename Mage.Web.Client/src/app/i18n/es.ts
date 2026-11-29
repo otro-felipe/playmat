@@ -218,7 +218,7 @@ const es: Catalog = {
   "stats.withoutCard": "Sin la carta",
   "stats.delta": "Dif.",
   "stats.deltaLong": "Diferencia en puntos porcentuales frente al promedio de juegos con mano registrada",
-  "stats.cardsNote": "% de juegos ganados cuando la carta estaba en la mano conservada, después de devolver cartas. Solo cartas vistas en al menos {minimum} manos.",
+  "stats.cardsNote": "Las cartas se cuentan en la mano conservada después de devolver las cartas del mulligan.",
   "stats.byMulligans": "Resultados por número de mulligans",
   "stats.gamesWon": "Juegos ganados",
   "stats.keptSevenShort": "Sin mulligan",

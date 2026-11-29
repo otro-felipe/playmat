@@ -379,14 +379,14 @@ it('focuses the detail heading after Enter, labels the mirror, and returns to th
   await waitFor(() => expect(document.activeElement).toBe(restored));
 });
 
-it('sorts by win rate, game win rate, mulligans and game length, and shows mulligans and common cards of a selection', async () => {
+it('[PM-STATS-HANDS-1] shows all recorded cards in the sideboard opening-hand sample alongside sortable game metrics', async () => {
   const user = userEvent.setup();
   const rows = [
     { ...izzet, id: 'a', name: 'UR Aggro', n: 10, wins: 4, games: 25, gameWins: 10, mulliganKnown: 20, mulliganGames: 2, timedGames: 25, durationMs: 25 * 600_000 },
     { ...izzet, id: 'b', name: 'Red Deck Wins', n: 6, wins: 5, games: 14, gameWins: 11, mulliganKnown: 14, mulliganGames: 7, timedGames: 14, durationMs: 14 * 900_000 },
     { ...izzet, id: 'c', name: 'Lotus Field', n: 2, wins: 1, games: 5, gameWins: 3, mulliganKnown: 0, timedGames: 0, durationMs: 0 },
   ];
-  const { page } = show('/statistics', (request) => ({
+  const { page, fetch } = show('/statistics', (request) => ({
     formats: ['Pioneer'],
     matches: 9,
     rows,
@@ -411,14 +411,15 @@ it('sorts by win rate, game win rate, mulligans and game length, and shows mulli
               cards: [
                 { name: 'Monastery Swiftspear', games: 5, wins: 4 },
                 { name: 'Mountain', games: 9, wins: 5 },
-                { name: 'Rare Pick', games: 1, wins: 1 },
+                { name: 'Abrade', games: 1, wins: 1 },
+                { name: 'Rending Volley', games: 2, wins: 0 },
               ],
             },
             list: {
               kind: 'archetype',
               lists: 4,
               main: [{ name: 'Monastery Swiftspear', lists: 4, copies: 4 }, { name: 'Play with Fire', lists: 3, copies: 3.33 }],
-              sideboard: [],
+              sideboard: [{ name: 'Rending Volley', lists: 2, copies: 2 }, { name: 'Abrade', lists: 1, copies: 2 }],
             },
           }
         : null,
@@ -446,6 +447,8 @@ it('sorts by win rate, game win rate, mulligans and game length, and shows mulli
   expect(within(red).getByText('15 min')).toBeTruthy();
   await user.click(within(ranking).getByRole('link', { name: 'Red Deck Wins' }));
   await user.click(await page.findByRole('link', { name: 'Opening hands' }));
+  await user.selectOptions(page.getByRole('combobox', { name: 'Sideboard' }), 'with');
+  await waitFor(() => expect(fetch.mock.calls.at(-1)?.[0]).toContain('sideboard=with'));
   const byMulligans = await page.findByRole('table', { name: 'Results by number of mulligans' });
   expect(within(byMulligans).getAllByRole('row').map((row) => row.textContent)).toEqual([
     'MulliganGames won',
@@ -454,10 +457,15 @@ it('sorts by win rate, game win rate, mulligans and game length, and shows mulli
     '3+ mulligans0% (0/2)',
   ]);
   const cards = page.getByRole('table', { name: 'Cards in the kept hand' });
-  // Cards seen in fewer than three hands are left out once enough cards qualify.
-  expect(within(cards).getAllByRole('rowheader').map((cell) => cell.textContent)).toEqual(['Monastery Swiftspear', 'Mountain']);
+  expect(within(cards).getAllByRole('rowheader').map((cell) => cell.textContent)).toEqual([
+    'Monastery Swiftspear', 'Mountain', 'Rending Volley', 'Abrade',
+  ]);
   const swiftspear = within(cards).getByRole('rowheader', { name: 'Monastery Swiftspear' }).closest('tr')!;
   expect(swiftspear.textContent).toBe('Monastery Swiftspear80% (4/5)40% (2/5)+20 pp');
+  const volley = within(cards).getByRole('rowheader', { name: 'Rending Volley' }).closest('tr')!;
+  expect(volley.textContent).toBe('Rending Volley0% (0/2)75% (6/8)-60 pp');
+  const abrade = within(cards).getByRole('rowheader', { name: 'Abrade' }).closest('tr')!;
+  expect(abrade.textContent).toBe('Abrade100% (1/1)56% (5/9)+40 pp');
   await user.click(page.getByRole('link', { name: 'Most common cards' }));
   const common = await page.findByRole('group', { name: 'Main deck' });
   // Average copies, the card, and the share of lists that play it.

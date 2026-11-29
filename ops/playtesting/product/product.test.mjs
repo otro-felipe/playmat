@@ -2431,10 +2431,11 @@ test('a selected library copy registers once per seat from game one and cannot n
   })
 })
 test(
-  'deck performance reconstructs a registered Bo3, an exact kept hand and public matchup evidence',
+  '[PM-STATS-HANDS-2] deck performance reconstructs an exact kept hand and public matchup evidence from a large Bo3 replay',
   { skip: !databaseUrl },
   async (t) => {
-    const f = await fixture(t)
+    const objects = new Map()
+    const f = await fixture(t, objects)
     const alice = await signIn(f, 'Alice')
     const bob = await signIn(f, 'Bob')
     const outsider = await signIn(f, 'Outsider')
@@ -2526,16 +2527,28 @@ test(
           hands: { Bob: { e: { name: 'Hidden hand' } } },
         },
       ]
-      await writeFile(
-        join(f.replayDirectory, id + '.ndjson.gz'),
-        gzipSync(rows.map((row) => JSON.stringify(row)).join('\n')),
-      )
+      const replayPath = join(f.replayDirectory, id + '.ndjson.gz')
+      const replay = rows.map((row) => JSON.stringify(row)).join('\n') + '\n'
+      if (n === 2) {
+        function* capture() {
+          yield replay
+          const frame = JSON.stringify({ view: { turn: 2 }, review: { ignored: 'x'.repeat(256 * 1024) } }) + '\n'
+          for (let i = 0; i < 390; i++) yield frame
+        }
+        await pipeline(Readable.from(capture()), createGzip({ level: 1 }), createWriteStream(replayPath))
+      } else {
+        await writeFile(replayPath, gzipSync(replay))
+      }
     }
     await writeFile(
       join(f.replayDirectory, match + '.match.json'),
       JSON.stringify({ matchId: match, endedAt: 2010, winner: 'Alice' }),
     )
     await f.product.archiveGames()
+    const ownLargeReplay = db => db.query(`SELECT g.object_key,e.kept_hand_known
+      FROM games g LEFT JOIN game_performance_evidence e ON e.game_id=g.id AND e.engine_key='alice' WHERE g.id=$1`, [gameIds[2]])
+    const largeReplay = await withTestDatabase(f, async db => (await ownLargeReplay(db)).rows[0])
+    assert.equal(largeReplay.kept_hand_known, true, 'archive ingestion extracts evidence above the bulk-read limit')
     const performance = async (headers, query) => {
       const response = await f.path('/api/playtesting/performance?' + query, { headers })
       assert.equal(response.status, 200)
@@ -2547,7 +2560,17 @@ test(
     const latest = await performance(alice, 'deckId=golgari')
     assert.equal(latest.selected.version, 2)
     assert.equal(latest.summary.matches.total, 0)
+    await withTestDatabase(f, db => db.query("DELETE FROM game_performance_evidence WHERE game_id=$1 AND engine_key='alice'", [gameIds[2]]))
+    const original = objects.get(largeReplay.object_key)
+    objects.set(largeReplay.object_key, Buffer.concat([original, gzipSync('\n')]))
+    const unverified = await performance(alice, 'deckId=golgari&version=1&bestOf=3')
+    assert.equal(unverified.coverage.keptHands, 1)
+    assert.equal((await withTestDatabase(f, async db => (await ownLargeReplay(db)).rows[0])).kept_hand_known, null,
+      'evidence read before a checksum failure is never cached')
+    objects.set(largeReplay.object_key, original)
     const data = await performance(alice, 'deckId=golgari&version=1&bestOf=3')
+    assert.equal((await withTestDatabase(f, async db => (await ownLargeReplay(db)).rows[0])).kept_hand_known, true,
+      'on-demand evidence retries and caches the verified large replay')
     assert.deepEqual(data.summary, { matches: rec(1, 0), games: rec(2, 1) })
     assert.deepEqual(data.splits, { preboard: rec(1, 0), postboard: rec(1, 1), play: rec(2, 0), draw: rec(0, 1) })
     assert.deepEqual(data.openingCards, [
