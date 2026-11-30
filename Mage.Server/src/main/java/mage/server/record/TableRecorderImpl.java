@@ -15,6 +15,9 @@ public class TableRecorderImpl implements TableRecorder {
 
     @Override
     public void record(Table table) {
+        if (mage.server.analysis.AnalysisForks.get().isForkTable(table.getId())) {
+            return; // admin analysis forks never reach match history or user stats
+        }
         TableProto proto = table.toProto();
         TableRecordRepository.instance.add(new TableRecord(proto, proto.getEndTimeMs()));
         userManager.updateUserHistory();

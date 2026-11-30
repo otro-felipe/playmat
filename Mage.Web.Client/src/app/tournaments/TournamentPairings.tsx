@@ -11,6 +11,7 @@ import { EntryName } from './TournamentStandings';
 import { entryArchetype, pairingQualityOwner, sharedOwner } from './tournamentEntries';
 import { tournamentPath, type Entry, type Pairing, type TableGame, type Tournament } from './tournamentApi';
 import styles from './TournamentScreen.module.css';
+import { AnalysisLink } from '../analysis/AnalysisLinks';
 import board from './TournamentBoard.module.css';
 
 const causes = ['concession', 'disconnect', 'inactivity', 'player_clock', 'round_clock'] as const;
@@ -95,7 +96,7 @@ function PairingRow({ pair, entries, cup }: { pair: Pairing; entries: Map<string
         {b ? <Side cup={cup} entry={b} side="b" won={winner === 'b'} lost={winner === 'a'} />
           : <div className={board.side} data-side="b"><span className={board.bye}>{t('cup.bye')}</span></div>}
       </div>
-      {(games.length > 0 || pair.replayUrl || live || play || tiebreakWinner || (active && pair.tableId && pair.deadlineAt)) && (
+      {(games.length > 0 || pair.replayUrl || live || play || tiebreakWinner || !!pair.analysisCount || (active && pair.tableId && pair.deadlineAt)) && (
         <div className={board.detail}>
           {games.length > 0 ? (
             <ol className={board.games} aria-label={t('cup.tableGames', { n: pair.number })}>
@@ -106,6 +107,12 @@ function PairingRow({ pair, entries, cup }: { pair: Pairing; entries: Map<string
               <RotateCcw size={15} aria-hidden="true" />
               {t('cup.replay')}
             </Link>
+          )}
+          {!!pair.analysisCount && (pair.analysisMatchId ?? pair.matchId) && (
+            <div className={board.tableActions}>
+              <AnalysisLink className={board.fullReplay} matchId={pair.analysisMatchId ?? pair.matchId} analysisCount={pair.analysisCount}
+                featuredAnalysisId={pair.featuredAnalysisId} />
+            </div>
           )}
           {active && pair.tableId && pair.deadlineAt && pair.deadlineAt !== cup.deadlineAt && (
             <p className={board.note}>

@@ -15,6 +15,7 @@ import { NameLevel } from '../social/LevelBadge';
 import { useSession } from '../stores/session';
 import { Button } from '../ui/Button';
 import { Zone } from '../ui/Zone';
+import { AnalysisLink } from '../analysis/AnalysisLinks';
 import styles from './HistoryScreen.module.css';
 
 /** "Ana Lv 12 vs Ben Lv 3": the players, each with their level when the server keeps one. */
@@ -115,6 +116,9 @@ function LobbyHistoryScreen() {
   );
 }
 
+/** the server's match rows may carry the series' staff analyses */
+type AnalysisCounts = { analysisCount?: number; featuredAnalysisId?: string | null };
+
 function MatchRow({ match, me, replayIds, onReplay }: { match: MatchView; me: string; replayIds: Set<string | undefined>; onReplay(gameId: string): void }) {
   const games = match.games ?? [];
   const won = matchWinner(match.result) === me;
@@ -143,6 +147,8 @@ function MatchRow({ match, me, replayIds, onReplay }: { match: MatchView; me: st
               </Button>
             )
             : null))}
+          <AnalysisLink className={styles.analysisLink} matchId={match.matchId}
+            analysisCount={(match as MatchView & AnalysisCounts).analysisCount} featuredAnalysisId={(match as MatchView & AnalysisCounts).featuredAnalysisId} />
         </div>
       </details>
     </li>

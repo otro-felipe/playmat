@@ -119,6 +119,7 @@ test('an invited agent can discover Thoughtseize and read its guides before join
     ['playmat://guides/matchup-strategy', /Decide what the last attacker adds/],
     ['playmat://guides/replay-analysis', /earlier games[\s\S]*Wrenn.s Resolve[\s\S]*Thoughtseize/],
     ['playmat://guides/player-dispatch', /list_joinable_games[\s\S]*availableOnly[\s\S]*create_player_slot[\s\S]*join_game/],
+    ['playmat://guides/admin-analysis', /create_analysis_fork[\s\S]*join_analysis_fork[\s\S]*fork_unavailable_legacy/],
     [rules, /magic\.wizards\.com\/en\/rules[\s\S]*media\.wizards\.com\/\d{4}\/downloads\/MagicCompRules.*\.txt[\s\S]*117/],
   ]);
   const { resources } = await rival.listResources();
@@ -167,8 +168,8 @@ test('[PM-AC-08] a tools-only connector can discover and read the same guides as
   }
   const { error, value: { guides } } = await call(client, 'get_guide');
   assert.equal(error, false);
-  assert.deepEqual(new Set(guides.map(({ name }) => name)), new Set(['core', ...ids, 'replay-analysis', 'player-dispatch', 'matchup-strategy']));
-  assert.equal(guides.length, ids.length + 4);
+  assert.deepEqual(new Set(guides.map(({ name }) => name)), new Set(['core', ...ids, 'replay-analysis', 'player-dispatch', 'matchup-strategy', 'admin-analysis']));
+  assert.equal(guides.length, ids.length + 5);
 
   const { resources } = await client.listResources();
   for (const guide of guides) {
@@ -214,7 +215,7 @@ test('[PM-LINE-04, PM-LINE-STRATEGY-1] a fresh seat discovers the shared combat 
   assert.deepEqual(bundle.value.guides.map(({ name }) => name), ['core']);
   assert.ok(JSON.stringify(bundle.value).length < 16_384, 'The bundle stays well under client tool-output limits');
   assert.deepEqual(new Set(bundle.value.detailedGuides.map(({ name }) => name)),
-    new Set(['getting-started', 'card-catalog', 'turn-planning', 'rules', 'player-dispatch', 'replay-analysis', 'matchup-strategy']));
+    new Set(['getting-started', 'card-catalog', 'turn-planning', 'rules', 'player-dispatch', 'replay-analysis', 'matchup-strategy', 'admin-analysis']));
   for (const guideId of ['getting-started', 'turn-planning', 'card-catalog', 'rules', 'matchup-strategy']) {
     assert.match(bundle.value.guides[0].text, new RegExp('`' + guideId + '`'), `The core guide points to ${guideId}`);
   }

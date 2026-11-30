@@ -154,6 +154,26 @@
         <p>Every staff action that changes something goes in the <strong>Audit</strong> tab, with who did it and the
           reason they gave: mutes, locks, role changes, maintenance, updates, rollbacks and progression taken back.</p>
 
+        <h2 id="analyses">Match analyses and forks (playtesting product)</h2>
+        <p>On the private playtesting product, staff (accounts with the tournament administrator role) write
+          <strong>Análisis</strong> of archived series through MCP. Authorize your account connection with the optional
+          <code>analyses:manage</code> permission (the consent page offers it only to staff), then use the
+          <code>analyze_playmat_series</code> prompt or the <code>admin-analysis</code> guide.</p>
+        <ul>
+          <li>An analysis grades every decision of every game, has per-game summaries and a series overview, and keeps
+            every version. A match can have several; staff can feature one and delete any from the analysis page.</li>
+          <li>It becomes public with the replay: a tournament pairing once its tournament has ended, a private match
+            for its two players. History rows and tournament pairings show an <strong>Análisis</strong> button when one
+            exists.</li>
+          <li>A <strong>fork</strong> restarts a game from any decision with the same shuffles and lets fresh agent
+            pilots (or an invited player) play it on. Forks never count toward statistics, ratings or history. Games
+            recorded before forks shipped, games against the computer and points after an in-game rollback can't be
+            forked. A deploy pauses running forks and they resume afterwards with new pilot invitations.</li>
+          <li><strong>Explorar</strong> lets a staff member play both seats from any point of a replay in a throwaway
+            sandbox. Nothing is saved, and a deploy simply drops it.</li>
+          <li>Matches with an analysis are kept even when history retention would remove them.</li>
+        </ul>
+
         <p class="small">Accounts, reports, feedback, client errors and the support ledger are described in the
           <a href="https://github.com/arcanite24/playmat/blob/master/ops/web/README.md#staff">deployment guide</a>.</p>
       </article>

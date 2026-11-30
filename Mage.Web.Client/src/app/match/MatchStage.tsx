@@ -714,7 +714,7 @@ function MatchBoard({ session, state, replayLog, replayHands, publicSpectator, r
                 look={lookOf(opponent.player)}
                 handCount={opponent.player.handCount ?? 0}
                 liveHand={!!publicSpectator}
-                replayHand={publicSpectator || mode === 'replay' ? replayHands?.[opponent.player.playerId ?? ''] : undefined}
+                replayHand={publicSpectator || mode === 'replay' || mode === 'play' ? replayHands?.[opponent.player.playerId ?? ''] : undefined}
                 revealed={revealedInHand(revealedHands, opponent.player.playerId)}
                 clickable={clickable}
                 selected={interaction.selected}

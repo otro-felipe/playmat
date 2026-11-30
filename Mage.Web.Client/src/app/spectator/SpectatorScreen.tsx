@@ -25,6 +25,8 @@ export interface SpectatorSnapshot {
   visibility?: 'public-board' | 'both-hands';
   seatKnowledge?: Record<string, KnownCards>;
   gameId: string | null;
+  /** replays: the event cursor of the frame shown, when the server publishes it */
+  cursor?: number;
   rollbackRevision?: number;
   status: 'waiting' | 'playing' | 'between_games' | 'finished';
   view: GameView | null;

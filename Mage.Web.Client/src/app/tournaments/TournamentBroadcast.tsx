@@ -20,6 +20,7 @@ import replayStyles from './TournamentReplay.module.css';
 import { TournamentFrameEvidence } from './TournamentFrameEvidence';
 import { TournamentGameQualityReason } from './TournamentGameQualityReason';
 import type { PhaseStep } from '../../protocol/generated/views';
+import { ExploreLink } from '../analysis/AnalysisLinks';
 
 registerMessages(messages);
 function pairingPath(id: string, pairing: string) {
@@ -307,6 +308,8 @@ function Replay({ endpoint, back, cup, qualityOwner }: { endpoint: string; back:
               aria-haspopup="dialog" disabled={!cup?.deckLists?.length} onClick={() => { setPlaying(false); setDecksOpen(true); }} />
             <IconButton ref={infoButton} label={t('cup.replayInfo')} icon={<Info size={18} />} className={replayStyles.icon}
               aria-haspopup="dialog" disabled={!canShowInfo} onClick={() => { setPlaying(false); setInfoOpen(true); }} />
+            <ExploreLink className={replayStyles.exploreLink}
+              start={game && typeof current?.cursor === 'number' ? { gameId: game.gameId, cursor: current.cursor } : null} />
           </div>
           <div className={replayStyles.playback}>
             <div className={replayStyles.transport}>

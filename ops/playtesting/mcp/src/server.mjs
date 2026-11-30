@@ -17,6 +17,7 @@ import { registerPostMatchReviewPrompt, reviewManifestInput, reviewEvidenceInput
 import { closedPlayerReceipts, playLine, waitForLine, withLineRecovery } from './line-runtime.mjs';
 import { scopeLineAction, unverifiedLineAction } from './line-recovery.mjs';
 import { registerTheorycraftTools } from './theorycraft.mjs';
+import { analysisScope, registerAnalysisPrompt, registerAnalysisTools } from './admin-analysis.mjs';
 import { compactGameState, createViewMemory, formatGameReceipt, resetViewMemory } from './state-view.mjs';
 import { cancelPlayerReservation, checkPlayerSelection, inspectPlayerReservation, playerLease, requirePlayerControl, resolvePlayerActor, samePlayerControl } from './player-seats.mjs';
 
@@ -287,7 +288,8 @@ function registerTools(mcp, { contextFor, invitationOrigin, onResponseWritten })
     if (gameTool || ['create_game','join_game'].includes(name)) inputSchema = { ...inputSchema,
       humanTableId: Uuid.optional().describe('Supply the opted-in table ID on every call for the Human Player. Omit to use the MCP Player.') };
     const tournamentManagement = scope === 'tournaments:manage';
-    const accountMutation = tournamentManagement || name === 'rename_player_slot';
+    const staffAnalysis = scope === analysisScope;
+    const accountMutation = tournamentManagement || staffAnalysis || name === 'rename_player_slot';
     const idempotent = ['create_tournament', 'start_tournament', 'stop_tournament', 'void_tournament', 'release_stale_tournament_reservation', 'rename_player_slot'].includes(name);
     inputSchema = accountMutation ? z.strictObject(inputSchema) : { ...inputSchema, playerId: Uuid.optional().describe('Persistent Thoughtseize player ID from list_players. Supply it on each seat call when your connection controls named players. A profile-bound grant keeps its own player when omitted. Use game object IDs for targets inside actions.') };
     mcp.registerTool(name, { description, inputSchema, annotations: { readOnlyHint, ...(idempotent && { idempotentHint: true }),
@@ -316,7 +318,8 @@ function registerTools(mcp, { contextFor, invitationOrigin, onResponseWritten })
         if (!actor.scopes.includes(scope) || (accountMutation && (!actor.accountAgent || !actor.connectionId || actor.playerId))) {
           throw new ToolError('forbidden', tournamentManagement
             ? 'An administrator must authorize the account connection with the optional tournaments:manage permission.'
-            : 'This credential lacks the required scope.');
+            : staffAnalysis ? 'Staff analyses require the administrator account connection with the optional analyses:manage permission.'
+              : 'This credential lacks the required scope.');
         }
         checkPlayerSelection(actor, scope === 'history' ? { ...args, playerId: undefined } : args, name);
         const humanRoute = args.humanTableId && (gameTool || name === 'start_match');
@@ -790,6 +793,13 @@ function registerTools(mcp, { contextFor, invitationOrigin, onResponseWritten })
   tool('save_game_quality', 'Save a game-wide quality verdict with an optional Markdown reason and evidence anchor. The account must own both seats. Use the game ID and archive revision from get_match_review. Only representative games without major interruptions, confusion or misplays qualify for true.',
     saveGameQualityInput, 'history', (args) => fromProduct('save_game_quality', args));
   registerTheorycraftTools(tool, fromProduct);
+  registerAnalysisTools(tool, fromProduct);
+  tool('join_analysis_fork', 'Join the reserved seat of a staff analysis fork with the single-use joinToken you were given, then play it with the usual tools (get_game_state, play_line). You see only your own seat. The engine first replays the earlier part of the game; wait for your first decision.', {
+    joinToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/), ...agentRuntime,
+  }, 'play', async ({ joinToken, model }) => {
+    const grant = await fromProduct('join_analysis_fork', { joinToken, ...(model ? { model } : {}) });
+    return withTableReservation(grant.tableId, (engine, lease) => engine.joinAnalysisFork(grant, lease));
+  });
   tool('export_matches', 'Request an authorized download handle for selected games.', {
     gameIds: z.array(Uuid).min(1).max(10),
   }, 'history', (args) => fromProduct('export_matches', args));
@@ -981,6 +991,7 @@ export function createMcpServer({
       registerMatchReviewPrompt(mcp);
       registerPostMatchReviewPrompt(mcp);
     }
+    if (!actor.playerId && actor.scopes.includes(analysisScope)) registerAnalysisPrompt(mcp);
     registerTools(mcp, { contextFor, invitationOrigin, onResponseWritten: record => {
       res.once('finish', () => { if (!res.destroyed && res.statusCode === 200) record(); });
     } });

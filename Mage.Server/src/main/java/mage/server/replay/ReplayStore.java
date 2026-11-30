@@ -183,7 +183,7 @@ public final class ReplayStore {
         try (DirectoryStream<Path> files = Files.newDirectoryStream(settings.dir, "*" + INFO_SUFFIX)) {
             for (Path file : files) {
                 ReplayInfo info = readInfo(file);
-                if (info != null && info.batchOwner == null && Files.exists(eventsFile(info.gameId))) {
+                if (info != null && info.batchOwner == null && info.analysisFork == null && Files.exists(eventsFile(info.gameId))) {
                     infos.add(nativeInfo(info));
                 }
             }

@@ -331,6 +331,8 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
   const store = fromLocal(backend)
   if (purgeExpiredHistory && typeof store?.delete !== 'function') throw Error('Match history purge requires a replay store with deletion support')
   let activeScan
+  // Staff analysis forks: their recordings never become matches, games or seats.
+  let forks = null
   let nextHistoryMaintenance = 0
   let nextEvidenceBackfill = 0
   let nextEndCauseBackfill = 0
@@ -388,11 +390,16 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
               released AS (DELETE FROM player_table_reservations r USING finished f
                 WHERE f.table_id IN (r.table_id,r.original_table_id) AND tournament_pairing_for_table(f.table_id) IS NULL)
               SELECT table_id FROM finished`, [id, raw.endedAt, raw.winner ?? null])
-            if (saved.rowCount || await wasPurged(pool, id)) await unlink(join(stage, file))
+            if (saved.rowCount || await wasPurged(pool, id) || await forks?.finishMatch(raw)) await unlink(join(stage, file))
           }
           continue
         }
         if (raw.batchOwner) continue
+        if (raw.analysisFork !== undefined && raw.analysisFork !== null) {
+          pendingMatchId = null
+          await archiveFork(id, variant, raw, knownFiles, markInterrupted)
+          continue
+        }
         if (variant === '.active' && knownFiles.has(id + '.json')) {
           await unlink(join(stage, file))
           continue
@@ -467,6 +474,7 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
         ORDER BY random() LIMIT 4)`, [])
     }
     if (archivedGames.length) await recordEndCauses(archivedGames.length, archivedGames)
+    if (!markInterrupted) await forks?.resumePaused?.().catch(() => console.warn('Playmat analysis fork resume delayed'))
     if (!markInterrupted && Date.now() >= nextEndCauseBackfill) {
       nextEndCauseBackfill = Date.now() + 60_000
       await recordEndCauses()
@@ -496,6 +504,41 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
       }
     }
     return rows.length
+  }
+
+  async function archiveFork(id, variant, raw, knownFiles, markInterrupted) {
+    const { forkId, segment, status } = raw.analysisFork ?? {}
+    const metadata = join(stage, id + (variant ?? '') + '.json')
+    const interrupted = variant === '.interrupted'
+    const eventPath = join(stage, id + '.ndjson.gz' + (interrupted ? '.part' : ''))
+    if (!forks || !isUuid(forkId) || !Number.isSafeInteger(segment) || segment < 1) {
+      if (forks) await removeStaging(metadata, eventPath)
+      return
+    }
+    if (variant === '.active') {
+      if (knownFiles.has(id + '.json')) return unlink(metadata)
+      if (markInterrupted) await rename(metadata, join(stage, id + '.interrupted.json'))
+      else await forks.observe({ forkId, segment, raw })
+      return
+    }
+    if (markInterrupted) return
+    const known = await forks.accepts(forkId, segment)
+    if (known !== 'pending') return removeStaging(metadata, eventPath)
+    const size = (await stat(eventPath)).size
+    if (size > compressedLimit) throw new Error('Fork recording is too large')
+    let bytes = await readFile(eventPath)
+    if (interrupted) {
+      bytes = await recoverInterrupted(bytes)
+      if (!bytes) return removeStaging(metadata, eventPath)
+    }
+    const hash = digest(bytes)
+    const key = ['analysis-forks', 'v1', forkId, String(segment), hash + '.ndjson.gz'].join('/')
+    await store.put(key, bytes, hash, bytes.length)
+    if (await sha256Stream(await openReplay(store, key)) !== hash) throw new Error('Archive verification failed')
+    const final = interrupted ? 'paused' : ['ended', 'stopped', 'paused', 'diverged'].includes(status) ? status : 'ended'
+    await forks.archived({ forkId, segment, status: final, raw, key, hash,
+      read: () => streamReplayRecords(store, { object_key: key, checksum: hash }) })
+    await removeStaging(metadata, eventPath)
   }
 
   async function recoverInterrupted(bytes) {
@@ -698,7 +741,7 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
     return zipSync(all, { level: 4 })
   }
 
-  return { archiveGames, recordEndCauses, matchList, replayPage, evaluation, exportReplays, authorizeExport, statistics, performance,
+  return { setForkArchive: hooks => { forks = hooks }, archiveGames, recordEndCauses, matchList, replayPage, evaluation, exportReplays, authorizeExport, statistics, performance,
     reviewGame, reviewGames, reviewOwnDeckPair, streamTournamentRecords: game => streamReplayRecords(store, game),
     streamReviewArchive: game => streamReplayRecords(store, game), readReviewArchive: game => rawEvents(store, game) }
 }

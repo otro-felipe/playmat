@@ -62,6 +62,11 @@ export interface Pairing {
   absentWarningIds?: string[];
   winner?: string | null;
   games?: TableGame[];
+  /** staff analyses of the table's series (Análisis), once they are public */
+  analysisCount?: number;
+  featuredAnalysisId?: string | null;
+  /** the analysed series, when the pairing row has no matchId of its own */
+  analysisMatchId?: string;
 }
 type Card = { amount: number; cardName: string };
 export interface RegisteredDeck {

@@ -28,6 +28,7 @@ import { LineReasoning, type ShownLine } from './ReplayLineReasoning';
 import { ReplayReviewPanel, ReviewSwitch } from './ReplayReviewPanel';
 import { frameProjection, loadPrivateReplayPage, loadReviewAnnotations, loadReviewEvents, loadReviewManifest, loadReviewPlays, perspectivesFor, type ReviewMoment } from './reviewData';
 import styles from './ReplayScreen.module.css';
+import { ExploreLink } from '../analysis/AnalysisLinks';
 
 /** events asked for at a time: snapshots are large, so pages stay small and the replay starts early */
 const PAGE_SIZE = 40;
@@ -483,6 +484,7 @@ function ReplayPlayer({ gameId, userName }: { gameId: string; userName: string }
                   Play from turn {turn}
                 </Button>
               )}
+              {PRIVATE_PLAYTESTING && <ExploreLink className={styles.exploreLink} start={{ gameId, cursor: currentCursor }} />}
               {!manifest && info?.truncated && <span className={styles.loading} title="The recording stopped early">partial</span>}
             </div>
             <div className={styles.timeline}>

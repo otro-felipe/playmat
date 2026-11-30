@@ -103,6 +103,11 @@ const router = createBrowserRouter([
     { path: '/tournaments/:id/pairings/:pairingId/replay', lazy: () => import('./tournaments/TournamentBroadcast').then(m => ({ Component: m.TournamentReplay })) },
     { path: '/join/mcp/:tableId', lazy: () => import('./screens/ExternalMcpInviteScreen').then((m) => ({ Component: m.ExternalMcpInviteScreen })) },
     { path: '/watch/:token', lazy: () => import('./spectator/SpectatorScreen').then((m) => ({ Component: m.SpectatorScreen })) },
+    // staff analyses (Análisis) are public wherever the match's replay is; Explorar is staff only
+    { path: '/matches/:matchId/analyses', lazy: () => import('./analysis/AnalysisOverview').then((m) => ({ Component: m.MatchAnalysesScreen })) },
+    { path: '/analyses/:analysisId', lazy: () => import('./analysis/AnalysisOverview').then((m) => ({ Component: m.AnalysisOverviewScreen })) },
+    { path: '/analyses/:analysisId/games/:gameId', lazy: () => import('./analysis/AnalysisGameScreen').then((m) => ({ Component: m.AnalysisGameScreen })) },
+    { path: '/explore', lazy: () => import('./analysis/ExploreScreen').then((m) => ({ Component: m.ExploreScreen })) },
     { path: '/register', lazy: () => import('./publicSite/SignupScreen').then((m) => ({ Component: m.SignupScreen })) },
     { path: '/register/complete', lazy: () => import('./publicSite/SignupScreen').then((m) => ({ Component: m.SignupCompletionScreen })) },
   ] : []),

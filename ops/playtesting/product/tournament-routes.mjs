@@ -18,6 +18,7 @@ export function createTournamentRoutes({
   body,
   send,
   requireScope,
+  annotatePairings = async (_actor, pairings) => pairings,
 }) {
   const streams = new Set()
   const spectators = new Map()
@@ -55,6 +56,7 @@ export function createTournamentRoutes({
         ...(p.id === seat?.id && { playUrl: game ? '/game/' + game.id : '/' }),
       }
     })
+    detail.pairings = await annotatePairings(actor, detail.pairings)
     detail.viewer = actor ? { ...detail.viewer, ...viewer(actor) } : null
     return detail
   }

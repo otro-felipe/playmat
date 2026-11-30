@@ -544,6 +544,35 @@ export class PlaymatEngineSeat {
     };
   }
 
+  // A staff analysis fork reserves its seats by seat key. The engine takes the deck from the fork
+  // basis, so the joined deck is a placeholder; the table password comes from the consumed join token.
+  async joinAnalysisFork(grant, lease) {
+    if (!grant?.tableId || !grant.forkSeat || typeof grant.password !== 'string') {
+      await lease?.release();
+      throw new ToolError('not_invited', 'This fork invitation is unavailable.');
+    }
+    await this.open();
+    if (lease) {
+      await lease.bind(grant.tableId);
+      await lease.begin();
+      this.profileTableId = grant.tableId;
+    }
+    const roomId = grant.roomId ?? this.#roomId;
+    const deck = { name: 'Analysis fork', cards: [], sideboard: [] };
+    try {
+      rejectOnFalse(await this.rpc.call('roomJoinTable', '', roomId, grant.tableId, this.engineName, 'HUMAN', 1, deck,
+        grant.password, grant.forkSeat), 'seat_refused', 'The engine refused this fork seat.');
+    } catch (error) {
+      const table = await this.api.roomGetTableById(roomId, grant.tableId).catch(() => null);
+      if (!table?.seats?.some((seat) => seat.playerName === this.engineName)) throw error;
+    }
+    this.#tableId = grant.tableId;
+    this.#invitePresentation = null;
+    this.#publish();
+    return { forkId: grant.forkId, tableId: grant.tableId, seatKey: grant.forkSeat, state: 'seated',
+      next: 'Wait for your first decision with wait_for_decision; the engine replays the game up to the fork point first.' };
+  }
+
   async #validateForSeat(format, deck) {
     const result = await this.validateDeck({ format, deck });
     if (!result?.valid) throw new ToolError('illegal_deck', 'This deck was rejected by XMage format validation.');

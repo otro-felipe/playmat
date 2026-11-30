@@ -445,4 +445,8 @@ export default {
   'public.linkInvalid': 'This link is unavailable',
   'public.linkInvalidHint': 'The link may have expired or already been used.',
   'public.freshLink': 'Request a new link',
+  'analysis.entry': "Analysis",
+  'analysis.entryLabel': { one: "Analysis of this match", other: "{count} analyses of this match" },
+  'analysis.exploreHere': "Explore",
+  'analysis.exploreHint': "Play both seats from this position in a sandbox (staff)",
 } as const;

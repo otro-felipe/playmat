@@ -243,7 +243,22 @@ public abstract class MatchImpl implements Match {
         game.setBufferTime(options.getMatchBufferTime().getBufferSecs());
     }
 
+    /** the seating of the next game, by player id (a forked game sits as its source did); null for a random one */
+    private transient java.util.List<UUID> fixedSeating;
+
+    public void setFixedSeating(java.util.List<UUID> seating) {
+        this.fixedSeating = seating == null ? null : new java.util.ArrayList<>(seating);
+    }
+
     protected void shufflePlayers() {
+        if (fixedSeating != null) {
+            java.util.List<UUID> order = fixedSeating;
+            this.players.sort(java.util.Comparator.comparingInt(p -> {
+                int at = order.indexOf(p.getPlayer().getId());
+                return at < 0 ? Integer.MAX_VALUE : at;
+            }));
+            return;
+        }
         Collections.shuffle(this.players, RandomUtil.getRandom());
     }
 

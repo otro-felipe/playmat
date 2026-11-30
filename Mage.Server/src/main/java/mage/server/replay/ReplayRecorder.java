@@ -73,6 +73,8 @@ public final class ReplayRecorder {
     private final Map<UUID, Departure> recordedDepartures = new HashMap<>();
     /** the file couldn't be written */
     private boolean broken;
+    /** the game's fork basis and inputs (docs/admin-analysis/SPEC.md 2.1); null when it has none */
+    private mage.server.analysis.AnalysisForks.Recording analysis;
 
     private ReplayRecorder(ReplayStore store, Game game, UUID chatId, ReplayInfo info) {
         this.store = store;
@@ -87,6 +89,11 @@ public final class ReplayRecorder {
      */
     public static ReplayRecorder start(Game game, Table table, UUID chatId) {
         try {
+            mage.server.analysis.AnalysisForks.Recording analysis = mage.server.analysis.AnalysisForks.get().recordingFor(game);
+            if (analysis != null && analysis.isSandbox()) {
+                return null; // an Explorar sandbox is never recorded
+            }
+            boolean fork = analysis != null && analysis.isFork();
             ReplayStore store = ReplayStore.get();
             if (!store.settings().enabled || game == null || game.isSimulation()
                     || game.getPlayers().values().stream().noneMatch(Player::isHuman)) {
@@ -102,7 +109,13 @@ public final class ReplayRecorder {
                 info.deckType = table.getDeckType();
             }
             fillPlayers(info, game, table);
-            info.reviewVersion = ProductGateway.reviewCaptureVersion(info.matchId, info.tableId, game.getPlayers().values());
+            // a fork's recording is staff analysis material: it always keeps every seat's evidence, and product files it
+            // under its analysis, never as a match
+            info.reviewVersion = fork ? Integer.valueOf(2)
+                    : ProductGateway.reviewCaptureVersion(info.matchId, info.tableId, game.getPlayers().values());
+            if (fork) {
+                info.analysisFork = analysis.describe(game);
+            }
 
             Files.createDirectories(store.settings().dir);
             ReplayRecorder recorder = new ReplayRecorder(store, game, chatId, info);
@@ -119,10 +132,27 @@ public final class ReplayRecorder {
             if (chatId != null) {
                 BY_CHAT.put(chatId, recorder);
             }
+            recorder.analysis = analysis;
+            if (analysis != null && analysis.basis() != null) {
+                // protected: never served to players or spectators (ReplayStore.page keeps native events only)
+                JsonObject basis = new JsonObject();
+                basis.addProperty("kind", "fork-basis");
+                basis.addProperty("version", mage.server.analysis.ForkBasis.VERSION);
+                basis.addProperty("t", 0);
+                basis.add("basis", analysis.basis());
+                recorder.write(basis.toString());
+            }
+            if (analysis != null && analysis.log() != null) {
+                analysis.log().addListener(recorder::recordInput);
+            }
             if (ProductGateway.enabled()) {
-                store.markActive(info);
+                if (!fork) {
+                    store.markActive(info);
+                }
                 BY_GAME.put(game.getId(), recorder);
-                recorder.broadcast = SpectatorTable.start(table, game.getId());
+                if (!fork) {
+                    recorder.broadcast = SpectatorTable.start(table, game.getId());
+                }
                 if (info.reviewVersion != null) {
                     recorder.decisionSubscription = ReplayDecision.observe(game, recorder::recordDecision, recorder::offerPrompt);
                 }
@@ -159,6 +189,54 @@ public final class ReplayRecorder {
         }
     }
 
+    /** a fork replaying its source game's start: nothing of it is recorded but its inputs */
+    private boolean replayingStart() {
+        return analysis != null && analysis.isFork() && analysis.log() != null && analysis.log().isReplay();
+    }
+
+    /**
+     * One input of a forkable game (docs/admin-analysis/SPEC.md 2.1), protected, in its place among the frames:
+     * {@code {"kind":"input","seq":n,"seat":"<seatKey>","t":..,"input":{..},"trace":"..","replayed":bool}}. Inputs
+     * are kept past the event limit, so a long game can still be forked and resumed.
+     */
+    private synchronized void recordInput(Game game, int index, mage.game.trace.DecisionLog.Decision decision, String trace,
+                                          boolean replayed) {
+        if (finished || broken) {
+            return;
+        }
+        JsonObject row = new JsonObject();
+        row.addProperty("kind", "input");
+        row.addProperty("seq", index);
+        String seat = null;
+        com.google.gson.JsonArray seats = analysis.basis() == null ? null : analysis.basis().getAsJsonArray("seats");
+        if (seats != null && decision.seat >= 0 && decision.seat < seats.size()) {
+            seat = seats.get(decision.seat).getAsJsonObject().get("seatKey").getAsString();
+        }
+        row.addProperty("seat", seat);
+        row.addProperty("t", elapsed());
+        row.add("input", decision.toJson());
+        row.addProperty("trace", trace);
+        row.addProperty("replayed", replayed);
+        write(row.toString());
+    }
+
+    /**
+     * A fork's replayed start ran out: a protected {@code {"kind":"fork-live","seq":<first live input>}} marker, then
+     * the board as play goes live (the fork's first frame).
+     */
+    public synchronized void forkLive() {
+        if (finished || broken || analysis == null || analysis.log() == null) {
+            return;
+        }
+        JsonObject marker = new JsonObject();
+        marker.addProperty("kind", "fork-live");
+        marker.addProperty("t", elapsed());
+        marker.addProperty("seq", analysis.prefixInputs());
+        write(marker.toString());
+        lastKey = null;
+        frame(true);
+    }
+
     /** Called from the committed engine rollback event. Requests and votes do not produce markers. */
     public static void onRollbackCommitted(Game game) {
         ReplayRecorder recorder = BY_GAME.get(game.getId());
@@ -178,6 +256,9 @@ public final class ReplayRecorder {
     private synchronized Consumer<ReplayPrompt.Answer> offerPrompt(ReplayPrompt prompt) {
         // An announcement can still be canceled. Keep its exact offered options but do not publish
         // a new replay board frame revealing a tentative spell to another perspective.
+        if (replayingStart()) {
+            return ReplayPrompt.NO_CAPTURE;
+        }
         int frameCursor = prompt.parentActionId == null ? frame(true) : lastFrameCursor;
         if (frameCursor < 0 || !canWrite()) {
             return ReplayPrompt.NO_CAPTURE;
@@ -202,7 +283,7 @@ public final class ReplayRecorder {
     }
 
     private synchronized void recordDecision(ReplayDecision committed) {
-        if (!canWrite()) {
+        if (!canWrite() || replayingStart()) {
             return;
         }
         try {
@@ -222,7 +303,7 @@ public final class ReplayRecorder {
     }
 
     private synchronized void recordRulesEvent(GameEvent event) {
-        if (!canWrite()) {
+        if (!canWrite() || replayingStart()) {
             return;
         }
         try {
@@ -410,7 +491,7 @@ public final class ReplayRecorder {
     }
 
     private int frame(boolean always) {
-        if (!canWrite()) {
+        if (!canWrite() || replayingStart()) {
             return -1;
         }
         try {
@@ -494,7 +575,7 @@ public final class ReplayRecorder {
             }
             return;
         }
-        if (!canWrite() || (ProductGateway.enabled() && message.getMessageType() != ChatMessage.MessageType.GAME
+        if (!canWrite() || replayingStart() || (ProductGateway.enabled() && message.getMessageType() != ChatMessage.MessageType.GAME
                 && message.getMessageType() != ChatMessage.MessageType.STATUS)) {
             return;
         }
@@ -580,6 +661,9 @@ public final class ReplayRecorder {
         }
         info.endedAt = System.currentTimeMillis();
         info.turns = game.getTurnNum();
+        if (analysis != null && analysis.isFork()) {
+            info.analysisFork = analysis.describe(game);
+        }
         boolean closed = true;
         try {
             out.close();

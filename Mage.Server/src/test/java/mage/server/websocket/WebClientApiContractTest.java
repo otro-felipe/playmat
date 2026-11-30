@@ -502,6 +502,11 @@ public class WebClientApiContractTest {
                 array.add(false);
                 continue;
             }
+            if (param.isOptional() && "forkSeat".equals(param.getName())) {
+                // An ordinary join. AnalysisForks takes a fork's reserved seat itself (ForkServerFlowTest).
+                array.add(com.google.gson.JsonNull.INSTANCE);
+                continue;
+            }
             if (param.isOptional() && "line".equals(param.getName())) {
                 // The browser has no MCP principal and never supplies replay-line metadata.
                 array.add(com.google.gson.JsonNull.INSTANCE);

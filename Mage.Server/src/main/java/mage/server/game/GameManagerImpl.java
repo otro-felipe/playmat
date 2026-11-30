@@ -188,8 +188,16 @@ public class GameManagerImpl implements GameManager {
 
     @Override
     public int getNumberActiveGames() {
-        return getGameController().size();
+        // admin analysis forks and sandboxes don't count: deploy drains and maintenance never wait for them
+        int analysis = 0;
+        for (UUID gameId : getGameController().keySet()) {
+            if (mage.server.analysis.AnalysisForks.get().isAnalysisGame(gameId)) {
+                analysis++;
+            }
+        }
+        return getGameController().size() - analysis;
     }
+
 
     @Override
     public Map<UUID, GameController> getGameController() {

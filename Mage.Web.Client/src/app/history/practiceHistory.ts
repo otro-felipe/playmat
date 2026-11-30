@@ -39,6 +39,9 @@ export interface PracticeMatch {
   canExcludeFromStatistics?: boolean;
   games: PracticeGame[];
   analysis?: ReviewSummary;
+  /** staff analyses of the series (Análisis) */
+  analysisCount?: number;
+  featuredAnalysisId?: string | null;
 }
 
 export interface PracticeHistoryPage {

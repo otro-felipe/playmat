@@ -50,7 +50,7 @@ export interface RpcMethods {
   roomGetTableById: { params: [roomId: UUID, tableId: UUID]; result: TableView | null };
   roomGetFinishedMatches: { params: [roomId: UUID]; result: MatchView[] };
   roomCreateTable: { params: [sessionId: string, roomId: UUID, options: WebMatchOptions]; result: TableView };
-  roomJoinTable: { params: [sessionId: string, roomId: UUID, tableId: UUID, name: string, playerType: string, skill: number, deck: DeckCardLists, password?: string | null]; result: boolean };
+  roomJoinTable: { params: [sessionId: string, roomId: UUID, tableId: UUID, name: string, playerType: string, skill: number, deck: DeckCardLists, password?: string | null, forkSeat?: string | null]; result: boolean };
   roomLeaveTableOrTournament: { params: [sessionId: string, roomId: UUID, tableId: UUID]; result: boolean };
   roomWatchTable: { params: [sessionId: string, roomId: UUID, tableId: UUID]; result: boolean };
   matchStart: { params: [sessionId: string, roomId: UUID, tableId: UUID]; result: boolean };

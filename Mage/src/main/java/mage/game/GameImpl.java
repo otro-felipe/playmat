@@ -1237,7 +1237,7 @@ public abstract class GameImpl implements Game {
         Random before = RandomUtil.install(state.getRandom());
         try {
             GameSnapshot snapshot = gameOptions == null ? null : gameOptions.resumeFrom;
-            if (gameOptions != null && gameOptions.seed != null && snapshot == null && !simulation) {
+            if (gameOptions != null && gameOptions.seed != null && !gameOptions.quietSeed && snapshot == null && !simulation) {
                 informPlayers("This game is dealt from seed " + gameOptions.seed + ".");
             }
             if (snapshot != null) {

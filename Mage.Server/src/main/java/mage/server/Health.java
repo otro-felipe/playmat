@@ -59,6 +59,9 @@ public final class Health {
         default com.google.gson.JsonObject spectator(java.util.UUID table) { return null; }
         default com.google.gson.JsonObject spectator(java.util.UUID table, boolean includeKnowledge) { return spectator(table); }
 
+        /** admin analysis forks and sandboxes (docs/admin-analysis/SPEC.md 2.2), or null when there are none */
+        default mage.server.analysis.AnalysisForks analysis() { return null; }
+
         /** Announces maintenance in {@code minutes}; returns when it starts (epoch millis). */
         long startMaintenance(long minutes, String message);
 
@@ -138,6 +141,9 @@ public final class Health {
         health.put("activeGames", games);
         // what maintenance waits for before a restart (games waiting for a slot included); the deploy drains on it
         health.put("gamesRunning", games);
+        // admin analysis forks and sandboxes: never in activeGames or gamesRunning, so a deploy doesn't wait for them
+        health.put("analysisGames", (int) managers.gameManager().getGameController().keySet().stream()
+                .filter(mage.server.analysis.AnalysisForks.get()::isAnalysisGame).count());
         Maintenance.MaintenancePlan maintenance = Maintenance.get().plan();
         health.put("maintenanceAt", maintenance == null ? null : maintenance.startsAt);
         BackupStatus.BackupRun backup = BackupStatus.read();
@@ -149,6 +155,8 @@ public final class Health {
 
     /** Starts the endpoint unless it is turned off; a port in use is logged, not fatal. */
     static void start(ManagerFactory managers) {
+        // forks need the managers (and pause on shutdown) whether or not the endpoint listens
+        mage.server.analysis.AnalysisForks.get().install(managers);
         int port = Integer.getInteger(PORT_PROP, DEFAULT_PORT);
         if (port <= 0) {
             return;
@@ -163,6 +171,11 @@ public final class Health {
             @Override
             public Map<String, Object> snapshot() {
                 return Health.snapshot(managers);
+            }
+
+            @Override
+            public mage.server.analysis.AnalysisForks analysis() {
+                return mage.server.analysis.AnalysisForks.get();
             }
 
             @Override
@@ -244,6 +257,9 @@ public final class Health {
         });
 
         server.createContext("/internal/tournament/deck-validation", Health::validateTournamentDeck);
+        // product-only, like /internal/tournament/table: X-Playmat-Internal: analysis and no Origin
+        server.createContext(mage.server.analysis.AnalysisHttp.PREFIX,
+                exchange -> mage.server.analysis.AnalysisHttp.handle(exchange, operations.analysis()));
         server.createContext("/internal/human-tables", exchange -> {
             try {
                 String owner = query(exchange.getRequestURI().getRawQuery()).get("owner");
@@ -310,7 +326,12 @@ public final class Health {
                 exchange.close();
             }
         });
-        server.setExecutor(null);
+        // a pool, not the listener's own thread: a sandbox's long poll (up to 25 s) must not hold up /healthz
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool(runnable -> {
+            Thread thread = new Thread(runnable, "Health endpoint");
+            thread.setDaemon(true);
+            return thread;
+        }));
         server.start();
         return server;
     }

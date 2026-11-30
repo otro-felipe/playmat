@@ -122,7 +122,8 @@ function OwnSideboard({ delta }: { delta: SideboardDelta }) {
 
 const studyIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
-function ReviewDetail({ annotation, decision, context, showRetrospective, cards }: {
+/** The evaluation of one decision: rating, reasoning, alternatives, evidence (also the admin analysis's detail). */
+export function ReviewDetail({ annotation, decision, context, showRetrospective, cards }: {
   annotation: ReviewAnnotation;
   decision: ReviewMoment;
   context: ReactNode;

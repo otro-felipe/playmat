@@ -175,7 +175,7 @@ Generated from the server's method registry (`mage.server.websocket.api`). Do no
 | `roomGetTableById` | `roomId: UUID`, `tableId: UUID` | `TableView \| null` | session | One table of a room. An eligible player with an unlisted invitation may view its waiting table by ID. |
 | `roomGetFinishedMatches` | `roomId: UUID` | `MatchView[]` | session | Recently finished matches of a room. |
 | `roomCreateTable` | `sessionId: string`, `roomId: UUID`, `options: WebMatchOptions` | `TableView` | session | Create a match table. The creator still has to join a seat. |
-| `roomJoinTable` | `sessionId: string`, `roomId: UUID`, `tableId: UUID`, `name: string`, `playerType: string`, `skill: number`, `deck: DeckCardLists`, `password?: string` | `boolean` | session | Take a seat at a table (yourself or an AI player). |
+| `roomJoinTable` | `sessionId: string`, `roomId: UUID`, `tableId: UUID`, `name: string`, `playerType: string`, `skill: number`, `deck: DeckCardLists`, `password?: string`, `forkSeat?: string` | `boolean` | session | Take a seat at a table (yourself or an AI player). With forkSeat (a seat key), take that reserved seat of an admin analysis fork with the fork's password: the seat plays the source game's deck (the deck parameter is ignored), and the fork starts once both seats are taken. |
 | `roomLeaveTableOrTournament` | `sessionId: string`, `roomId: UUID`, `tableId: UUID` | `boolean` | session | Leave a table or tournament before it starts. |
 | `roomWatchTable` | `sessionId: string`, `roomId: UUID`, `tableId: UUID` | `boolean` | session | Spectate a running match. |
 | `matchStart` | `sessionId: string`, `roomId: UUID`, `tableId: UUID` | `boolean` | session | Start a match once all seats are filled (table owner only). |

@@ -5,7 +5,11 @@ export interface PlaytestingInvite {
   roomId: string;
   format: string;
   password: string;
+  /** an invitation to a seat of a staff analysis fork (it never counts toward statistics) */
+  analysisFork?: AnalysisForkSeat;
 }
+
+export interface AnalysisForkSeat { forkId: string; seatKey: string }
 
 export const MCP_CHAT_MODES = ['quiet', 'chatty', 'coach'] as const;
 export type McpChatMode = typeof MCP_CHAT_MODES[number];
@@ -23,6 +27,7 @@ export interface PlaytestingInvitationView {
   guestAccountName?: string;
   guestOwnerName?: string | null;
   chatMode?: McpChatMode;
+  analysisFork?: AnalysisForkSeat;
 }
 
 export function invitedPlayerLabel(invite: PlaytestingInvitationView) {

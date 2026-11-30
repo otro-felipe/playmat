@@ -28,7 +28,34 @@ public class ReplayInfo {
         }
     }
 
+    /** A seat of an analysis fork: which recorded seat (of the source game) this game's player plays. */
+    public static class ForkSeat {
+        /** the source seat's normalized engine name (game_players.engine_key) */
+        public String seatKey;
+        /** this game's player id */
+        public String playerId;
+        /** this game's player name (the pilot's) */
+        public String name;
+    }
+
+    /** An admin analysis fork's recording (docs/admin-analysis/SPEC.md 2.1); absent for normal games. */
+    public static class AnalysisFork {
+        public String forkId;
+        public int segment;
+        /** ended, stopped, paused or diverged */
+        public String status;
+        /** agent (sandboxes are never recorded) */
+        public String mode;
+        public List<ForkSeat> seats = new ArrayList<>();
+        /** the replayed prefix's length: inputs with a lower seq were replayed, not played */
+        public int prefixInputs;
+        /** for diverged: the input seq where the re-run parted from the recorded game */
+        public Integer divergedSeq;
+    }
+
     public int version = 1;
+    /** set for an admin analysis fork's recording only */
+    public AnalysisFork analysisFork;
     /** Capability of this immutable capture. An absent value means legacy recording. */
     public Integer reviewVersion;
     public Boolean reviewIncomplete;

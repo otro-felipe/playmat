@@ -1,0 +1,118 @@
+/* A lichess-style move tree: the main line, collapsed trivial runs and nested fork variations. */
+.tree {
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.line {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.variation {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-1);
+  margin: 2px 0 var(--space-1) var(--space-2);
+  padding-left: var(--space-2);
+  box-shadow: inset 1.5px 0 0 var(--ink-faint);
+}
+
+.move,
+.runToggle,
+.variationToggle,
+.collapsed {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 32px;
+  padding: 4px var(--space-2);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.move:hover,
+.runToggle:hover,
+.collapsed:hover,
+.variationToggle:hover {
+  background: rgb(var(--ink-rgb) / 0.06);
+}
+
+.move:focus-visible,
+.runToggle:focus-visible,
+.variationToggle:focus-visible,
+.collapsed:focus-visible {
+  outline: 2px solid var(--ink-strong);
+  outline-offset: 1px;
+}
+
+.move[aria-current='step'] {
+  color: var(--ink-strong);
+  box-shadow: inset 0 0 0 2px var(--ink-strong);
+}
+
+.move[data-trivial] {
+  color: var(--ink-dim);
+}
+
+.move[data-fork-start] {
+  font-family: var(--font-print);
+  font-weight: 700;
+}
+
+.runToggle,
+.variationToggle {
+  align-items: center;
+  color: var(--ink-dim);
+}
+
+.variationToggle {
+  width: auto;
+  padding-inline: var(--space-1);
+}
+
+.runToggle:disabled,
+.variationToggle:disabled {
+  cursor: default;
+}
+
+.collapsed {
+  color: var(--ink-soft);
+  font-style: italic;
+}
+
+.turn {
+  flex: none;
+  color: var(--ink-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.forkTitle {
+  color: var(--ink-strong);
+}
+
+.status {
+  color: var(--ink-dim);
+  font-family: var(--font-ui);
+  font-weight: 400;
+}
+
+.empty {
+  margin: 0;
+  color: var(--ink-soft);
+}

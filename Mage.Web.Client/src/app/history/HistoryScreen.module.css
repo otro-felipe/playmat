@@ -141,3 +141,21 @@
     font-size: var(--text-3xl);
   }
 }
+
+.analysisLink {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 30px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-control);
+  color: var(--ink-strong);
+  font-family: var(--font-print);
+  font-weight: 700;
+  letter-spacing: var(--tracking-print);
+  text-transform: uppercase;
+  text-decoration: none;
+  box-shadow: inset 0 0 0 1.5px var(--ink-faint);
+}
+.analysisLink:hover { box-shadow: inset 0 0 0 1.5px var(--ink-soft); }
+.analysisLink:focus-visible { outline: 2px solid var(--ink-strong); outline-offset: 2px; }

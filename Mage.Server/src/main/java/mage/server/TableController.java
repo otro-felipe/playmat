@@ -274,8 +274,26 @@ public class TableController {
         return joinTable(user.getId(), user.getName(), PlayerType.HUMAN, 1, deck, options.getPassword(), true);
     }
 
+    /**
+     * A seat of an admin analysis fork (mage.server.analysis.AnalysisForks), reserved by the server: the source game's
+     * deck, no invitation, no deck validation (the format may have changed since), no announcement.
+     */
+    public synchronized boolean joinAnalysisSeat(UUID userId, String name, DeckCardLists deck) throws MageException {
+        if (!mage.server.analysis.AnalysisForks.get().isForkTable(table.getId())) return false;
+        return joinTable(userId, name, PlayerType.HUMAN, 1, deck, options.getPassword(), false, true);
+    }
+
     private boolean joinTable(UUID userId, String name, PlayerType playerType, int skill, DeckCardLists deckList,
                               String password, boolean registeredTournamentSeat) throws MageException {
+        if (mage.server.analysis.AnalysisForks.get().isForkTable(table.getId())) {
+            // analysis fork seats are reserved: they are taken through joinAnalysisSeat only
+            return false;
+        }
+        return joinTable(userId, name, playerType, skill, deckList, password, registeredTournamentSeat, false);
+    }
+
+    private boolean joinTable(UUID userId, String name, PlayerType playerType, int skill, DeckCardLists deckList,
+                              String password, boolean registeredTournamentSeat, boolean analysisSeat) throws MageException {
         // user - must exist
         Optional<User> _user = managerFactory.userManager().getUser(userId);
         if (!_user.isPresent()) {
@@ -289,7 +307,7 @@ public class TableController {
                 && !mage.server.recovery.PvpRecovery.mayJoin(table.getId(), user.getRecoveryPrincipal(), playerType)) {
             return false;
         }
-        if (!registeredTournamentSeat && mage.server.playtesting.ProductGateway.enabled() && playerType == PlayerType.HUMAN && !isOwner(userId)
+        if (!registeredTournamentSeat && !analysisSeat && mage.server.playtesting.ProductGateway.enabled() && playerType == PlayerType.HUMAN && !isOwner(userId)
                 && !mage.server.recovery.PvpRecovery.reserved(table.getId())
                 && !mage.server.playtesting.ProductGateway.canJoin(table.getId(), controllerName, user.getName())) {
             user.showUserMessage("Join Table", "An invitation is required for this seat.");
@@ -333,7 +351,7 @@ public class TableController {
         Deck deck = Deck.load(deckList, false, false);
 
         // deck - validate
-        if (!Main.isTestMode() && !table.getValidator().validate(deck)) {
+        if (!analysisSeat && !Main.isTestMode() && !table.getValidator().validate(deck)) {
             StringBuilder sb = new StringBuilder("You (").append(name).append(") have an invalid deck for the selected ").append(table.getValidator().getName()).append(" Format. \n\n");
             List<DeckValidatorError> errorsList = table.getValidator().getErrorsListSorted();
             errorsList.stream().forEach(error -> {
@@ -448,7 +466,9 @@ public class TableController {
             }
             user.ccJoinedTable(table.getRoomId(), table.getId(), table.getParentTableId(), false);
             userPlayerMap.put(userId, player.getId());
-            announceJoin(userId, user.getName(), table.getMatch().getOptions().getPassword());
+            if (!analysisSeat) {
+                announceJoin(userId, user.getName(), table.getMatch().getOptions().getPassword());
+            }
         }
 
         return true;
@@ -775,7 +795,7 @@ public class TableController {
                 UUID firstChooser = options.championship != null && options.championship.playoffs
                         ? match.getPlayers().stream().filter(p -> p.getName().equalsIgnoreCase(options.championship.choosingSeat))
                             .map(p -> p.getPlayer().getId()).findFirst().orElse(null) : null;
-                if (startGame(firstChooser)) {
+                if (startGame(firstChooser) && !mage.server.analysis.AnalysisForks.get().isForkTable(table.getId())) {
                     DiscordNotifier.instance().matchStarted(table, options.getPassword(), userPlayerMap.size(), match.getPlayers());
                 }
             } catch (GameException e) {
@@ -808,7 +828,13 @@ public class TableController {
     private synchronized boolean startGame(UUID choosingPlayerId) throws GameException {
         if (championshipAborted) return false;
         try {
-            mage.server.recovery.PvpRecovery.beforeGame(this, managerFactory);
+            // an admin analysis fork replays its source game: none of the other start hooks apply to it
+            boolean analysisFork = mage.server.analysis.AnalysisForks.get().isForkTable(table.getId());
+            if (analysisFork) {
+                mage.server.analysis.AnalysisForks.get().beforeGame(this);
+            } else {
+                mage.server.recovery.PvpRecovery.beforeGame(this, managerFactory);
+            }
             match.startGame();
             table.initGame();
             GameOptions gameOptions = new GameOptions();
@@ -827,23 +853,27 @@ public class TableController {
                 // a seeded match: each game its own seed, all of them reproducible
                 gameOptions.seed = match.getOptions().getSeed() + Math.max(0, match.getNumGames() - 1);
             }
+            if (!analysisFork) {
             // a solo game against the AI saves itself at every turn, and may carry on from a save
             mage.server.solo.SoloGames.get().prepareGame(this, gameOptions);
             mage.server.recovery.PvpRecovery.prepareGame(this, gameOptions, choosingPlayerId, managerFactory);
             // Opt-in private PvP checkpoint capture only; no recovery endpoint is enabled by this pilot.
             if (!mage.server.recovery.PvpRecovery.enabled()) mage.server.recovery.PvpCheckpoints.prepareGame(this, gameOptions);
             choosingPlayerId = mage.server.recovery.PvpRecovery.chooser(table.getId(), choosingPlayerId);
+            }
             // the Rust AI plays the AI's seat, when the game qualifies (docs/rust/Ai.md)
-            if (RustAi.enabled()) {
+            if (!analysisFork && RustAi.enabled()) {
                 Map<UUID, String> humans = new HashMap<>();
                 for (Entry<UUID, UUID> entry : userPlayerMap.entrySet()) {
                     managerFactory.userManager().getUser(entry.getKey()).ifPresent(u -> humans.put(entry.getValue(), u.getName()));
                 }
                 RustAi.prepare(match, match.getGame(), gameOptions, humans);
             }
+            // last: a forkable game records its basis and inputs; an analysis fork replays them (docs/admin-analysis)
+            choosingPlayerId = mage.server.analysis.AnalysisForks.get().prepareGame(this, gameOptions, choosingPlayerId);
             match.getGame().setGameOptions(gameOptions);
             // the Rust host plays it, when it qualifies (docs/rust/GameHost.md); otherwise Java does
-            if (gameOptions.championship != null || !RustHost.host(managerFactory, table.getId(), match, userPlayerMap, gameOptions, choosingPlayerId, this::skillOf)) {
+            if (gameOptions.championship != null || analysisFork || !RustHost.host(managerFactory, table.getId(), match, userPlayerMap, gameOptions, choosingPlayerId, this::skillOf)) {
                 managerFactory.gameManager().createGameSession(match.getGame(), userPlayerMap, table.getId(), choosingPlayerId, gameOptions);
             }
             String creator = null;
@@ -1012,6 +1042,12 @@ public class TableController {
         }
         managerFactory.gameManager().removeGame(game.getId());
         ServerMessagesUtil.instance.incGamesEnded();
+        if (mage.server.analysis.AnalysisForks.get().isForkTable(table.getId())) {
+            // an analysis fork never counts: no career, no solo saves, no next game
+            mage.server.analysis.AnalysisForks.get().gameEnded(this, game);
+            closeTable();
+            return true;
+        }
         payCareer(game);
         mage.server.solo.SoloGames.get().gameEnded(table.getId(), game);
 
@@ -1210,6 +1246,7 @@ public class TableController {
     private synchronized void closeTable() {
         if (championshipAborted) return;
         this.matchEnd();
+        // (a fork's match too: product consumes it without a match row and frees its pilots)
         mage.server.replay.ReplayRecorder.onMatchEnded(table);
         table.closeTable();
     }

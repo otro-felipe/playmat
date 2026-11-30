@@ -201,3 +201,26 @@ test('[CUP-AC-003] a live broadcast uses the registered metadata and its score u
   assert.equal(finished.deadlineAt, undefined)
   assert.equal(finished.status, 'finished')
 })
+
+test('public replay frames carry the raw archive cursor used by analyses and Explorar', async t => {
+  const [event, pair, table, game, a, b] = Array.from({ length: 6 }, () => randomUUID())
+  const players = [{ name: 'a', playerId: a }, { name: 'b', playerId: b }]
+  const row = { id: pair, table_id: table, completed: true, name_a: 'a', name_b: 'b', display_a: 'Alpha', display_b: 'Beta' }
+  const records = [
+    { kind: 'fork-basis', version: 1, basis: { seats: [] } },
+    { view: { players, turn: 1, step: 'UPKEEP' }, t: 1 },
+    { kind: 'input', seq: 1, seat: 'a', input: {}, trace: 'x' },
+    { log: { messageType: 'GAME', message: 'a plays Forest' }, t: 2 },
+    { view: { players: [players[0]], turn: 1 }, t: 3 },
+    { view: { players, turn: 1, step: 'PRECOMBAT_MAIN' }, t: 4 },
+  ]
+  const pool = { async query(sql) {
+    return { rows: sql.includes('JOIN tournament_entries') ? [row] : [{ id: game, checksum: 'v1', object_key: 'fixture', game_number: 1 }] }
+  } }
+  const broadcast = createTournamentBroadcast(pool, { streamTournamentRecords() { return records } })
+  t.after(() => broadcast.close())
+  const frame = async number => broadcast.replay(event, pair, null, new URLSearchParams({ gameId: game, frame: number }))
+  assert.equal((await frame(0)).cursor, 1)
+  assert.equal((await frame(1)).cursor, 5, 'one-seat snapshots and protected records are not frames but keep their raw index')
+  assert.doesNotMatch(JSON.stringify(await frame(1)), /fork-basis|"trace"/)
+})

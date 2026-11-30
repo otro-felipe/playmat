@@ -46,6 +46,7 @@ export async function pruneMatchHistory(pool, protectedMatches) {
         AND NOT tournament_match_is_voided(m.table_id,m.id)
         AND NOT EXISTS(SELECT 1 FROM games g WHERE g.match_id=m.id AND g.status='active')
         AND NOT EXISTS(SELECT 1 FROM match_history_retention_window retained WHERE retained.match_id=m.id)
+        AND NOT EXISTS(SELECT 1 FROM admin_analyses analysis WHERE analysis.match_id=m.id AND analysis.deleted_at IS NULL)
       ORDER BY m.started_at,m.id LIMIT 50 FOR UPDATE OF m SKIP LOCKED`, [[...protectedMatches]])
     if (!rows.length) return
     const matches = rows.map(({ id }) => id)

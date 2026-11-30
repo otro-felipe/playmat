@@ -91,6 +91,11 @@ public class GameController implements GameCallback {
     private ConcurrentHashMap<UUID, GameView> defaultGameViews = new ConcurrentHashMap<>(); // default game views on first connect
     private volatile ReplayRecorder replayRecorder; // null when the game isn't recorded for replay
 
+    /** set for an admin analysis fork's game (docs/admin-analysis/SPEC.md 2.2) */
+    private final boolean analysisFork;
+    /** while a fork replays its source's start: each player's last question, sent to it when play goes live */
+    private final Map<UUID, PlayerQueryEvent> heldQuestions = new ConcurrentHashMap<>();
+
     private final Object rollbackLock = new Object();
     private RollbackVote rollbackVote;
 
@@ -109,10 +114,20 @@ public class GameController implements GameCallback {
         this.gameOptions = gameOptions;
         this.gameOptions.beforeTurnSnapshot = this::updatePriorityTimers;
         this.useResponseIdleTimeout = game.getPlayers().values().stream().filter(Player::isHuman).count() > 1;
+        this.analysisFork = mage.server.analysis.AnalysisForks.get().isAnalysisGame(game.getId());
+        if (analysisFork) {
+            // a fork runs until its creator stops it: nobody is conceded for being idle
+            this.useResponseIdleTimeout = false;
+            if (gameOptions.decisions != null) {
+                gameOptions.decisions.addLiveListener((g, playerId, prompted) -> handOff(playerId, prompted));
+            }
+        }
         // what happens in the game, for web clients to animate (see GameEventRecorder)
         GameEventFeed.open(game.getId());
         game.getState().addWatcher(new GameEventRecorder(game.getId()));
-        tallyForCareer();
+        if (!analysisFork) {
+            tallyForCareer();
+        }
         init();
     }
 
@@ -148,6 +163,93 @@ public class GameController implements GameCallback {
         GameEventFeed.close(game.getId());
     }
 
+    /** a fork is replaying its source game's start: its players are shown nothing until it goes live */
+    private boolean replayingStart() {
+        return analysisFork && gameOptions.decisions != null && gameOptions.decisions.isReplay();
+    }
+
+    /**
+     * A fork's replayed start ran out (on the game thread): the seats get their pilots' settings back, everyone gets
+     * the board as it stands, and the player being asked gets its question.
+     */
+    private void handOff(UUID playerId, boolean prompted) {
+        mage.server.analysis.AnalysisForks.get().handedOff(game);
+        if (replayRecorder != null) {
+            replayRecorder.forkLive();
+        }
+        updateGame();
+        PlayerQueryEvent question = heldQuestions.remove(playerId);
+        heldQuestions.clear();
+        if (prompted && question != null) {
+            try {
+                dispatchQuestion(question);
+            } catch (MageException e) {
+                logger.error("Fork hand-off: the pending question could not be sent", e);
+            }
+        }
+    }
+
+    /** Sends a seat's client the whole game again (an analysis sandbox seat that resyncs); false when it has no session. */
+    public boolean resyncSeat(UUID userId) {
+        UUID playerId = userPlayerMap.get(userId);
+        GameSessionPlayer session = playerId == null ? null : gameSessions.get(playerId);
+        return session != null && session.init();
+    }
+
+    private void dispatchQuestion(PlayerQueryEvent event) throws MageException {
+        switch (event.getQueryType()) {
+            case ASK:
+                ask(event.getPlayerId(), event.getMessage(), event.getOptions());
+                break;
+            case PICK_TARGET:
+                target(event.getPlayerId(), event.getMessage(), event.getCards(), event.getPerms(), event.getTargets(), event.isRequired(), event.getOptions());
+                break;
+            case PICK_ABILITY:
+                target(event.getPlayerId(), event.getMessage(), event.getAbilities(), event.isRequired(), event.getOptions());
+                break;
+            case SELECT:
+                select(event.getPlayerId(), event.getMessage(), event.getOptions());
+                break;
+            case PLAY_MANA:
+                playMana(event.getPlayerId(), event.getMessage(), event.getOptions());
+                break;
+            case PLAY_X_MANA:
+                playXMana(event.getPlayerId(), event.getMessage());
+                break;
+            case CHOOSE_ABILITY:
+                String objectName = null;
+                if (event.getChoices() != null && !event.getChoices().isEmpty()) {
+                    objectName = event.getChoices().iterator().next();
+                }
+                chooseAbility(event.getPlayerId(), objectName, event.getChoiceSourceId(), event.getAbilities(), event.getMessage());
+                break;
+            case CHOOSE_PILE:
+                choosePile(event.getPlayerId(), event.getMessage(), event.getPile1(), event.getPile2());
+                break;
+            case CHOOSE_MODE:
+                chooseMode(event.getPlayerId(), event.getChoiceSourceId(), event.getModes(), event.getMessage());
+                break;
+            case CHOOSE_CHOICE:
+                chooseChoice(event.getPlayerId(), event.getChoice());
+                break;
+            case AMOUNT:
+                amount(event.getPlayerId(), event.getMessage(), event.getMin(), event.getMax());
+                break;
+            case MULTI_AMOUNT:
+                multiAmount(event.getPlayerId(), event.getMessages(), event.getMin(), event.getMax(), event.getOptions());
+                break;
+            case PERSONAL_MESSAGE:
+                informPersonal(event.getPlayerId(), event.getMessage());
+                break;
+            case TOURNAMENT_CONSTRUCT:
+            case DRAFT_PICK_CARD:
+                // tournament and draft events, impossible to catch it here
+                break;
+            default:
+                throw new IllegalArgumentException("Unknown game event: " + event.getQueryType());
+        }
+    }
+
     private void init() {
         game.addTableEventListener(
                 (Listener<TableEvent>) event -> {
@@ -156,9 +258,15 @@ public class GameController implements GameCallback {
                         UUID playerId;
                         switch (event.getEventType()) {
                             case UPDATE:
-                                updateGame();
+                                if (!replayingStart()) {
+                                    updateGame();
+                                }
                                 break;
                             case ROLLBACK_COMMITTED:
+                                if (gameOptions.decisions != null) {
+                                    // a game can't be replayed past a turn rollback
+                                    gameOptions.decisions.recordAction(game, null, mage.game.trace.DecisionLog.ROLLBACK, null);
+                                }
                                 GameEventFeed feed = GameEventFeed.of(game.getId());
                                 if (feed != null) feed.rollbackTo(game.getTurnNum());
                                 ReplayRecorder.onRollbackCommitted(game);
@@ -227,57 +335,12 @@ public class GameController implements GameCallback {
                 (Listener<PlayerQueryEvent>) event -> {
                     logger.trace(new StringBuilder(event.getPlayerId().toString()).append("--").append(event.getQueryType()).append("--").append(event.getMessage()).toString());
                     try {
-                        switch (event.getQueryType()) {
-                            case ASK:
-                                ask(event.getPlayerId(), event.getMessage(), event.getOptions());
-                                break;
-                            case PICK_TARGET:
-                                target(event.getPlayerId(), event.getMessage(), event.getCards(), event.getPerms(), event.getTargets(), event.isRequired(), event.getOptions());
-                                break;
-                            case PICK_ABILITY:
-                                target(event.getPlayerId(), event.getMessage(), event.getAbilities(), event.isRequired(), event.getOptions());
-                                break;
-                            case SELECT:
-                                select(event.getPlayerId(), event.getMessage(), event.getOptions());
-                                break;
-                            case PLAY_MANA:
-                                playMana(event.getPlayerId(), event.getMessage(), event.getOptions());
-                                break;
-                            case PLAY_X_MANA:
-                                playXMana(event.getPlayerId(), event.getMessage());
-                                break;
-                            case CHOOSE_ABILITY:
-                                String objectName = null;
-                                if (event.getChoices() != null && !event.getChoices().isEmpty()) {
-                                    objectName = event.getChoices().iterator().next();
-                                }
-                                chooseAbility(event.getPlayerId(), objectName, event.getChoiceSourceId(), event.getAbilities(), event.getMessage());
-                                break;
-                            case CHOOSE_PILE:
-                                choosePile(event.getPlayerId(), event.getMessage(), event.getPile1(), event.getPile2());
-                                break;
-                            case CHOOSE_MODE:
-                                chooseMode(event.getPlayerId(), event.getChoiceSourceId(), event.getModes(), event.getMessage());
-                                break;
-                            case CHOOSE_CHOICE:
-                                chooseChoice(event.getPlayerId(), event.getChoice());
-                                break;
-                            case AMOUNT:
-                                amount(event.getPlayerId(), event.getMessage(), event.getMin(), event.getMax());
-                                break;
-                            case MULTI_AMOUNT:
-                                multiAmount(event.getPlayerId(), event.getMessages(), event.getMin(), event.getMax(), event.getOptions());
-                                break;
-                            case PERSONAL_MESSAGE:
-                                informPersonal(event.getPlayerId(), event.getMessage());
-                                break;
-                            case TOURNAMENT_CONSTRUCT:
-                            case DRAFT_PICK_CARD:
-                                // tournament and draft events, impossible to catch it here
-                                break;
-                            default:
-                                throw new IllegalArgumentException("Unknown game event: " + event.getQueryType());
+                        if (replayingStart()) {
+                            // the replayed start answers this itself; the last one may be the question play goes live on
+                            heldQuestions.put(event.getPlayerId(), event);
+                            return;
                         }
+                        dispatchQuestion(event);
                     } catch (MageException ex) {
                         logger.fatal("Player event listener error ", ex);
                     }
@@ -671,6 +734,14 @@ public class GameController implements GameCallback {
     }
 
     public void sendPlayerAction(PlayerAction playerAction, UUID userId, Object data) {
+        if (replayingStart()) {
+            return; // a fork's replayed start takes no actions from its seats
+        }
+        mage.game.trace.DecisionLog decisions = gameOptions.decisions;
+        if (decisions != null && mage.game.trace.DecisionLog.replayable(playerAction) && getPlayerId(userId) != null) {
+            // kept in its place among the answers, so a replay of the game asks the same questions
+            decisions.recordAction(game, getPlayerId(userId), playerAction.name(), data);
+        }
         // TODO: critical bug, must be enabled and research/rework due:
         // * game change commands must be executed by game thread (example: undo)
         // * user change commands can be executed by network thread??? (example: change skip settings)
@@ -1038,7 +1109,12 @@ public class GameController implements GameCallback {
         if (player == null) {
             return;
         }
-        java.util.function.Consumer<Game> undo = g -> applyPublicUndo(g, playerId);
+        java.util.function.Consumer<Game> undo = g -> {
+            if (gameOptions.decisions != null) {
+                gameOptions.decisions.recordAction(g, playerId, mage.game.trace.DecisionLog.UNDO, null);
+            }
+            applyPublicUndo(g, playerId);
+        };
         if (player.isHuman()) {
             player.queueGameThreadAction(undo);
         } else {
@@ -1110,22 +1186,37 @@ public class GameController implements GameCallback {
     }
 
     public void sendPlayerUUID(UUID userId, final UUID data) {
+        if (replayingStart()) {
+            return;
+        }
         sendMessage(userId, playerId -> sendDirectPlayerUUID(playerId, data));
     }
 
     public void sendPlayerString(UUID userId, final String data) {
+        if (replayingStart()) {
+            return;
+        }
         sendMessage(userId, playerId -> sendDirectPlayerString(playerId, data));
     }
 
     public void sendPlayerManaType(UUID userId, final UUID manaTypePlayerId, final ManaType data) {
+        if (replayingStart()) {
+            return;
+        }
         sendMessage(userId, playerId -> sendDirectPlayerManaType(playerId, manaTypePlayerId, data));
     }
 
     public void sendPlayerBoolean(UUID userId, final Boolean data) {
+        if (replayingStart()) {
+            return;
+        }
         sendMessage(userId, playerId -> sendDirectPlayerBoolean(playerId, data));
     }
 
     public void sendPlayerInteger(UUID userId, final Integer data) {
+        if (replayingStart()) {
+            return;
+        }
         sendMessage(userId, playerId -> sendDirectPlayerInteger(playerId, data));
     }
 

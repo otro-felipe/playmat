@@ -38,6 +38,9 @@ const entry = z.object({
   sources: z.array(source).max(4).optional(), retrospective: line.optional(),
 }).strict()
 
+// Staff analysis entries add a UI collapse flag to the review entry.
+export const analysisEntry = entry.extend({ trivial: z.boolean().optional().describe('Collapse this routine decision in the analysis view.') })
+
 export const reviewManifestInput = {
   matchId: z.uuid().optional(), gameId: z.uuid().optional(),
   archiveOnly: z.boolean().optional().describe('Return retained archive status, table ID, revision and game quality, including the reason where authorized, without opening replay evidence. Coverage is partial in this mode.'),

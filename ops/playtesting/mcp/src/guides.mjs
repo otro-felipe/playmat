@@ -6,7 +6,7 @@ const mimeType = 'text/markdown';
 const readGuide = (name) => readFileSync(new URL(`../guides/${name}.md`, import.meta.url), 'utf8').trimEnd();
 const glossary = readGuide('glossary');
 const matchupStrategy = readGuide('matchup-strategy');
-const usesMatchupStrategy = new Set(['card-catalog', 'replay-analysis']);
+const usesMatchupStrategy = new Set(['card-catalog', 'replay-analysis', 'admin-analysis']);
 const guides = [
   {
     name: 'core', title: 'Play Thoughtseize',
@@ -40,6 +40,10 @@ const guides = [
     name: 'replay-analysis', title: 'Review Magic decisions after the match',
     description: 'Research matchups, reconstruct decisions and grade supported plays and omissions.',
   },
+  {
+    name: 'admin-analysis', title: 'Staff series analysis and forks',
+    description: 'Staff only: analyse a whole series, grade every decision, write the overview and test hypotheses with forks.',
+  },
 ].map(({ name, ...metadata }) => ({
   name, ...metadata, mimeType,
   uri: `playmat://guides/${name}`,
@@ -57,6 +61,7 @@ const guideBundle = {
   detailedGuides: guideList.filter(({ name }) => name !== 'core'),
 };
 export const replayAnalysisGuide = guides.find(({ name }) => name === 'replay-analysis').text;
+export const adminAnalysisGuide = guides.find(({ name }) => name === 'admin-analysis').text;
 
 export const guideBootstrap = 'Before creating, joining or playing a match, call get_guide({"bundle":true}) to load the core guide. Read a detailed guide (getting-started, turn-planning, card-catalog or rules) with get_guide({"guideId":"…"}) when the core guide points to it. Repeat after losing conversation context. Listing guides alone does not load their contents.';
 

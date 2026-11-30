@@ -42,6 +42,7 @@ function invitationView(row,actor) {
     ...(row.recipient_name ? {requiresPlayerAssignment:!row.invitee_key} : {}),
     ...(row.guest_player_id ? {guestPlayerId:row.guest_player_id} : {}),
     guestEngineName: row.invitee_name, guestDisplayName: row.guest_display_name, expiresAt: row.expires_at,
+    ...(row.analysis_fork_id ? { analysisFork: { forkId: row.analysis_fork_id, seatKey: row.analysis_fork_seat } } : {}),
   }
 }
 

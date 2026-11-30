@@ -177,12 +177,12 @@ test('a disk-full fifth replay reclaims idle indexes and retries once while an a
   await started.promise
   try {
     const [first, second] = await Promise.all([read(games[4]), read(games[4])])
-    assert.deepEqual(first.board, { gameId: games[4].id, number: 0 })
+    assert.deepEqual(first.board, { gameId: games[4].id, number: 0, cursor: 0 })
     assert.deepEqual(second, first)
     assert.equal(builds.get(games[4]), 2)
   } finally {
     resume.resolve()
-    assert.deepEqual((await active).board, { gameId: games[0].id, number: 0 })
+    assert.deepEqual((await active).board, { gameId: games[0].id, number: 0, cursor: 0 })
   }
   await read(games[0])
   assert.equal(builds.get(games[0]), 1)

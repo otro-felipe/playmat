@@ -221,11 +221,22 @@ final class LobbyApi {
                 RpcMethod.named("roomJoinTable")
                         .session(0)
                         .params(of("sessionId", STRING), of("roomId", UUID), of("tableId", UUID), of("name", STRING),
-                                of("playerType", STRING), of("skill", INT), object("deck", "DeckCardLists"), optional("password", STRING))
-                        .doc("Take a seat at a table (yourself or an AI player).")
-                        .handler(call -> ctx.server.roomJoinTable(call.string(0), call.uuid(1), call.uuid(2), call.string(3),
-                                OptionsMapper.toPlayerType(call.string(4)), call.integer(5),
-                                call.object(6, DeckCardLists.class), call.optString(7, ""))),
+                                of("playerType", STRING), of("skill", INT), object("deck", "DeckCardLists"), optional("password", STRING),
+                                optional("forkSeat", STRING))
+                        .doc("Take a seat at a table (yourself or an AI player). With forkSeat (a seat key), take that reserved "
+                                + "seat of an admin analysis fork with the fork's password: the seat plays the source game's deck "
+                                + "(the deck parameter is ignored), and the fork starts once both seats are taken.")
+                        .handler(call -> {
+                            String forkSeat = call.optString(8, "");
+                            if (!forkSeat.isEmpty()) {
+                                java.util.UUID userId = ctx.managers == null ? null : ctx.managers.sessionManager()
+                                        .getSession(call.string(0)).map(mage.server.Session::getUserId).orElse(null);
+                                return mage.server.analysis.AnalysisForks.get().joinSeat(userId, call.uuid(2), forkSeat, call.optString(7, ""));
+                            }
+                            return ctx.server.roomJoinTable(call.string(0), call.uuid(1), call.uuid(2), call.string(3),
+                                    OptionsMapper.toPlayerType(call.string(4)), call.integer(5),
+                                    call.object(6, DeckCardLists.class), call.optString(7, ""));
+                        }),
 
                 RpcMethod.named("roomLeaveTableOrTournament")
                         .session(0)

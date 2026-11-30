@@ -14,7 +14,7 @@ const connectionLifetime = 365 * 24 * 60 * 60
 const tokenPattern = /^[a-zA-Z0-9_-]{43}$/
 const verifierPattern = /^[a-zA-Z0-9_.~-]{43,128}$/
 const statePattern = /^[\x21-\x7e]{1,1024}$/
-const accountPermissions = ['players:manage', 'tournaments:manage']
+const accountPermissions = ['players:manage', 'tournaments:manage', 'analyses:manage']
 const htmlEscapes = { '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }
 const escape = value => String(value).replace(/[<>&"']/g, char => htmlEscapes[char])
 const deadline = seconds => new Date(Date.now() + seconds * 1000)
@@ -77,6 +77,7 @@ async function authRequest(params, audience, registry) {
   const requested = params.get('scope')?.trim()
   const scopes = params.has('scope') ? [...new Set(requested.split(/ +/))] : defaultScopes.filter(scope => client.scopes.includes(scope))
   if (!params.has('scope') && client.scopes.includes('tournaments:manage')) scopes.push('tournaments:manage')
+  if (!params.has('scope') && client.scopes.includes('analyses:manage')) scopes.push('analyses:manage')
   const allowOptionalManagement = client.scopes.includes('players:manage') && (!params.has('scope') || scopes.includes('players:manage'))
   if ((!scopes.length && !allowOptionalManagement) || scopes.some(scope => !client.scopes.includes(scope))) {
     return { client, state, error: 'invalid_scope' }
@@ -99,9 +100,11 @@ export function createOAuth(pool, publicUrl, { body, clients = [], clientOptions
       const next = requestUrl.pathname + requestUrl.search
       return res.writeHead(303, { Location: '/login?next=' + encodeURIComponent(next), 'Referrer-Policy': 'no-referrer' }).end()
     }
-    const canOfferTournaments = request.scopes.includes('tournaments:manage') &&
-      (await pool.query('SELECT 1 FROM accounts WHERE id=$1 AND enabled AND tournament_admin', [owner.accountId])).rowCount === 1
-    const requestedScopes = request.scopes.filter(scope => scope !== 'tournaments:manage' || canOfferTournaments)
+    const staff = (await pool.query('SELECT 1 FROM accounts WHERE id=$1 AND enabled AND tournament_admin', [owner.accountId])).rowCount === 1
+    const canOfferTournaments = request.scopes.includes('tournaments:manage') && staff
+    const canOfferAnalyses = request.scopes.includes('analyses:manage') && staff
+    const requestedScopes = request.scopes.filter(scope => (scope !== 'tournaments:manage' || canOfferTournaments)
+      && (scope !== 'analyses:manage' || canOfferAnalyses))
     if (!requestedScopes.length && !request.allowOptionalManagement) {
       return callback(res, issuer, request.client, request.state, { error:'access_denied' })
     }
@@ -123,6 +126,7 @@ export function createOAuth(pool, publicUrl, { body, clients = [], clientOptions
       <form method="post" action="/oauth/authorize"><input type="hidden" name="request" value="${id}">${selectPlayer}
       ${request.allowOptionalManagement ? '<label><input type="checkbox" name="manageSlots" value="yes">Permitir a la conexión de cuenta crear y renombrar jugadores MCP</label>' : ''}
       ${canOfferTournaments ? '<label><input type="checkbox" name="manageTournaments" value="yes">Permitir a la conexión de cuenta crear y comenzar tus torneos y liberar reservas obsoletas de tus propios jugadores</label>' : ''}
+      ${canOfferAnalyses ? '<label><input type="checkbox" name="manageAnalyses" value="yes">Permitir a la conexión de cuenta crear y editar análisis de staff y forks de partidas</label>' : ''}
       <button name="decision" value="allow">Autorizar</button>
       <button name="decision" value="deny">Cancelar</button></form>`, new URL(request.client.redirectUri).origin)
   }
@@ -155,6 +159,10 @@ export function createOAuth(pool, publicUrl, { body, clients = [], clientOptions
         if (canonical && request.scopes_requested.includes('tournaments:manage') && form.get('manageTournaments') === 'yes') {
           const {rowCount} = await db.query('SELECT 1 FROM accounts WHERE id=$1 AND enabled AND tournament_admin FOR SHARE',[owner.accountId])
           if (rowCount) requested.push('tournaments:manage')
+        }
+        if (canonical && request.scopes_requested.includes('analyses:manage') && form.get('manageAnalyses') === 'yes') {
+          const {rowCount} = await db.query('SELECT 1 FROM accounts WHERE id=$1 AND enabled AND tournament_admin FOR SHARE',[owner.accountId])
+          if (rowCount) requested.push('analyses:manage')
         }
         const scopes = approvedScopes(allowed.filter(scope => client.scopes.includes(scope)), requested)
         // Consent raises the ceiling only on this account grant. Existing connections keep their approved scopes.

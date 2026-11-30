@@ -328,10 +328,10 @@ public class HumanPlayer extends PlayerImpl {
         ThreadUtils.ensureRunInGameThread();
 
         DecisionLog decisions = game.getOptions() == null ? null : game.getOptions().decisions;
-        if (decisions != null && decisions.isReplay()) {
-            replayResponse(game, decisions);
+        if (decisions != null && decisions.isReplay() && replayResponse(game, decisions)) {
             return;
         }
+        // (a forked game's recorded start ran out: from here this player answers)
 
         if (isExecutingMacro()) {
             pullResponseFromQueue(game);
@@ -356,7 +356,8 @@ public class HumanPlayer extends PlayerImpl {
                 try {
                     // async command can come before open, so make sure it will be processing
                     // it's fix race condition bugs with concede lost (related to test lab, but also for real games with slow watchers)
-                    if (!response.hasAnswer() && !response.hasAsyncCommand()) {
+                    // an abort (the table taken down: a stopped or paused analysis fork) can come before the wait
+                    if (!abort && !response.hasAnswer() && !response.hasAsyncCommand()) {
                         // start waiting a response.notifyAll command from CALL thread (client answer)
                         response.wait();
                     } else {
@@ -445,13 +446,17 @@ public class HumanPlayer extends PlayerImpl {
      * A recorded answer instead of the client's (a decision log replay). When the log runs out or no longer fits the
      * game, the player leaves it, so the game ends and the replay shows where it parted.
      */
-    private void replayResponse(Game game, DecisionLog decisions) {
+    private boolean replayResponse(Game game, DecisionLog decisions) {
         response.resetAnswers();
         DecisionLog.Answer answer = decisions.next(game, getId());
         if (answer == null) {
+            if (decisions.getFailure() == null && !decisions.isReplay()) {
+                // a forked game hands over to its players here
+                return false;
+            }
             logger.warn("Decision replay stops: " + decisions.getFailure());
             quit(game);
-            return;
+            return true;
         }
         response.setUUID(answer.target);
         response.setBoolean(answer.bool);
@@ -459,6 +464,7 @@ public class HumanPlayer extends PlayerImpl {
         response.setString(answer.string);
         response.setManaType(answer.manaType);
         response.setResponseManaPlayerId(answer.manaPlayer);
+        return true;
     }
 
     private void resetAllWantConcedeCommands(Game game) {
@@ -1414,16 +1420,17 @@ public class HumanPlayer extends PlayerImpl {
                 if (controllingUserData.isPassPriorityCast()
                         && getJustActivatedType() == AbilityType.SPELL) {
                     setJustActivatedType(null);
-                    logAutoPass(game);
-                    pass(game);
-                    return false;
-                }
-                if (controllingUserData.isPassPriorityActivation()
+                    if (logAutoPass(game)) {
+                        pass(game);
+                        return false;
+                    }
+                } else if (controllingUserData.isPassPriorityActivation()
                         && getJustActivatedType().isNonManaActivatedAbility()) {
                     setJustActivatedType(null);
-                    logAutoPass(game);
-                    pass(game);
-                    return false;
+                    if (logAutoPass(game)) {
+                        pass(game);
+                        return false;
+                    }
                 }
             }
 
@@ -3158,14 +3165,40 @@ public class HumanPlayer extends PlayerImpl {
 
     /** a pass without asking (skip settings, pass-until actions) */
     private boolean autoPassWithManaPoolCheck(Game game) {
-        logAutoPass(game);
+        if (!logAutoPass(game)) {
+            return false;
+        }
         return passWithManaPoolCheck(game, ReplayDecision.PassKind.AUTOMATIC);
     }
 
-    private void logAutoPass(Game game) {
+    /**
+     * Logs a pass without asking, or, replaying a log that has them, takes it from the log.
+     *
+     * @return false when the player must not pass now after all: a forked game's recorded start ran out here (the
+     * player is asked instead), or the replay parted from the log (the player left the game)
+     */
+    private boolean logAutoPass(Game game) {
         DecisionLog decisions = game.getOptions() == null ? null : game.getOptions().decisions;
-        if (decisions != null && !game.hasEnded()) {
+        if (decisions == null || game.hasEnded()) {
+            return true;
+        }
+        if (!decisions.isReplay()) {
             decisions.autoPass(game, getId());
+            return true;
+        }
+        if (!decisions.logsAutoPasses()) {
+            return true;
+        }
+        switch (decisions.consumeAutoPass(game, getId())) {
+            case PASS:
+                return true;
+            case LIVE:
+            case RECHECK:
+                return false;
+            default:
+                logger.warn("Decision replay stops: " + decisions.getFailure());
+                quit(game);
+                return false;
         }
     }
 

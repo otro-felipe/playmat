@@ -21,6 +21,8 @@ async function buildIndex(records, game, project) {
       seen = new Set()
     let lastBoard = null, lastPublicEvent = null, terminalEvent = false, cause = null
     let offset = 0
+    // Raw record index in the archived replay: the cursor space of analyses and Explorar.
+    let cursor = -1
     async function append(value) {
       const bytes = Buffer.from(JSON.stringify(value))
       const entry = { offset, length: bytes.length }
@@ -39,6 +41,7 @@ async function buildIndex(records, game, project) {
       return JSON.parse(bytes.toString('utf8'))
     }
     for await (const record of records) {
+      cursor++
       const timing = Number.isFinite(record.t) && record.t >= 0 ? {elapsedMs:record.t} : {}
       if (record.kind === 'spectatorEnd') lastPublicEvent = {
         kind:record.terminal === true ? 'game_end' : 'recording_closed', ...timing,
@@ -81,7 +84,7 @@ async function buildIndex(records, game, project) {
       if (Number.isSafeInteger(projection.view?.turn)) lastBoard.turn = projection.view.turn
       if (projection.view?.step) lastBoard.step = projection.view.step
       const board = await append(projection)
-      frames.push({ ...board, lineCount: lines.length })
+      frames.push({ ...board, lineCount: lines.length, cursor })
     }
     if (frames.length) frames.at(-1).lineCount = lines.length
     return {
@@ -91,7 +94,7 @@ async function buildIndex(records, game, project) {
         if (!frame) throw new ProductError(404, 'This tournament broadcast is unavailable')
         const recent = lines.slice(Math.max(0, frame.lineCount - 100), frame.lineCount)
         const [board, notes] = await Promise.all([load(frame), Promise.all(recent.map(load))])
-        return { board, lines: notes }
+        return { board: { ...board, cursor: frame.cursor }, lines: notes }
       },
       close: () => file.close(),
     }

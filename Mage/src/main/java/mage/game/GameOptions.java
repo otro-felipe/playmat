@@ -81,6 +81,12 @@ public class GameOptions implements Serializable, Copyable<GameOptions> {
     public Long seed = null;
 
     /**
+     * The seed was chosen by the server only so the game can be replayed or forked later (admin analyses): the
+     * players aren't told it, since with the decks it gives away the shuffles.
+     */
+    public boolean quietSeed = false;
+
+    /**
      * Start from a saved position instead of from opening hands (a resumed or forked game, see {@link GameSnapshot});
      * null for a normal game
      */
@@ -137,6 +143,7 @@ public class GameOptions implements Serializable, Copyable<GameOptions> {
         this.globalEmblemCards = new HashSet<>(options.globalEmblemCards);
         this.setup = options.setup;
         this.seed = options.seed;
+        this.quietSeed = options.quietSeed;
         this.resumeFrom = options.resumeFrom;
         this.hostedLine = options.hostedLine;
         this.turnSnapshots = options.turnSnapshots;

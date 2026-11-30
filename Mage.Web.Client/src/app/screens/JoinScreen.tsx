@@ -21,7 +21,7 @@ import { Button } from '../ui/Button';
 import { Field } from '../ui/Field';
 import { Zone } from '../ui/Zone';
 import { isSiteToolOrigin, NO_INPUT, useSiteTool } from '../webmcp';
-import { joinTable } from './joinTable';
+import { joinForkSeat, joinTable } from './joinTable';
 import styles from './JoinScreen.module.css';
 
 registerMessages(messages);
@@ -131,7 +131,9 @@ export function JoinScreen() {
   }, [decks]);
 
   const listedTable = tables.find((candidate) => candidate.tableId === tableId);
-  const lookupUnlisted = connected && !!roomId && invitation?.unlisted === true && !listedTable;
+  // unlisted invitations and analysis forks (never in the lobby) are found by the table's ID
+  const lookupUnlisted = connected && !!roomId && (invitation?.unlisted === true || (PRIVATE_PLAYTESTING && !!invitation?.analysisFork))
+    && !listedTable;
   const linkedTable = useQuery({
     queryKey: ['linked-table', roomId, tableId, userName],
     queryFn: () => api.roomGetTableById(roomId!, tableId),
@@ -149,8 +151,9 @@ export function JoinScreen() {
         ? invitation.guestEngineName.toLowerCase() === userName.toLowerCase()
         : invitation.unlisted === true)
     : !table?.passworded;
+  const forkSeat = PRIVATE_PLAYTESTING ? invitation?.analysisFork : undefined;
   const siteToolAvailable = connected && !!userName && (fresh || !!linkedTable.data) && open
-    && !!chosen && !seated && allowedInvite && (!PRIVATE_PLAYTESTING || !invitationFetching)
+    && (!!chosen || !!forkSeat) && !seated && allowedInvite && (!PRIVATE_PLAYTESTING || !invitationFetching)
     && isSiteToolOrigin(serverUrl);
 
   useSiteTool(siteToolAvailable, JOIN_MATCH, (_, signal) => siteToolAvailable
@@ -158,7 +161,7 @@ export function JoinScreen() {
     : { error: 'The invitation has no available seat for this session.' }, `${serverUrl}|${userName}|${tableId}`);
 
   async function join(signal?: AbortSignal) {
-    if (!table || !chosen || !open || seated || joining.current || (PRIVATE_PLAYTESTING && !allowedInvite)) {
+    if (!table || (!chosen && !forkSeat) || !open || seated || joining.current || (PRIVATE_PLAYTESTING && !allowedInvite)) {
       return { error: 'This invitation has no available seat or deck.' };
     }
     joining.current = true;
@@ -166,10 +169,14 @@ export function JoinScreen() {
     setError(null);
     try {
       signal?.throwIfAborted();
-      const tablePassword = PRIVATE_PLAYTESTING ? (await claimPlaytestingInvite(tableId, signal)).password : password;
-      await joinTable(table, chosen.id, tablePassword, signal);
+      const claimed = PRIVATE_PLAYTESTING ? await claimPlaytestingInvite(tableId, signal) : null;
+      const tablePassword = claimed ? claimed.password : password;
+      const seatKey = claimed?.analysisFork?.seatKey ?? forkSeat?.seatKey;
+      if (seatKey) await joinForkSeat(table, tablePassword, seatKey, signal);
+      else if (chosen) await joinTable(table, chosen.id, tablePassword, signal);
+      else throw new Error('Choose a deck first.');
       if (!signal?.aborted) {
-        decks.select(chosen.id);
+        if (chosen && !seatKey) decks.select(chosen.id);
         navigate('/tables');
       }
       return { joined: true, tableId };
@@ -248,19 +255,21 @@ export function JoinScreen() {
               void join();
             }}
           >
-            <label className={styles.select}>
-              <span>Deck</span>
-              <select value={chosen?.id ?? ''} onChange={(event) => setDeckId(event.target.value)} disabled={roster.length === 0}>
-                {roster.map((deck) => <option key={deck.id} value={deck.id}>{deck.name}</option>)}
-              </select>
-            </label>
+            {forkSeat ? <p className={styles.note}>{t('tableInvite.analysisFork')}</p> : (
+              <label className={styles.select}>
+                <span>Deck</span>
+                <select value={chosen?.id ?? ''} onChange={(event) => setDeckId(event.target.value)} disabled={roster.length === 0}>
+                  {roster.map((deck) => <option key={deck.id} value={deck.id}>{deck.name}</option>)}
+                </select>
+              </label>
+            )}
             {!PRIVATE_PLAYTESTING && table.passworded && (
               <Field label="Password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} hint="Ask the host for it." />
             )}
             {error && <p className={styles.error} role="alert">{error}</p>}
             <div className={styles.actions}>
               <Button variant="quiet" onClick={() => navigate('/tables')}>Not now</Button>
-              <Button type="submit" variant="decision" busy={busy} disabled={!chosen || (!PRIVATE_PLAYTESTING && table.passworded && !password)}>Take a seat</Button>
+              <Button type="submit" variant="decision" busy={busy} disabled={(!chosen && !forkSeat) || (!PRIVATE_PLAYTESTING && table.passworded && !password)}>Take a seat</Button>
             </div>
           </form>
         )}

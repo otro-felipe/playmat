@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { ToolError } from './game-seat.mjs';
 
+const analysisOperations = new Set(['list_analyses', 'get_analysis', 'create_analysis', 'delete_analysis', 'set_featured_analysis',
+  'read_analysis_evidence', 'save_analysis_entries', 'mark_trivial_entries', 'save_analysis_game', 'save_analysis_overview',
+  'create_analysis_fork', 'get_analysis_fork', 'stop_analysis_fork', 'resume_analysis_fork', 'save_fork_conclusion', 'join_analysis_fork']);
+
 export function createProductClient(baseUrl, publicUrl) {
   const base = new URL(baseUrl);
   if (!['127.0.0.1', '::1', '[::1]', 'localhost'].includes(base.hostname)) {
@@ -195,6 +199,69 @@ export function createProductClient(baseUrl, publicUrl) {
         path = `${root}/exports`;
         config = { method: 'POST', body: { gameIds: args.gameIds, mode: 'handle' } };
         break;
+      case 'list_analyses':
+        path = `${root}/matches/${encode(args.matchId)}/analyses`;
+        break;
+      case 'create_analysis':
+        path = `${root}/matches/${encode(args.matchId)}/analyses`;
+        config = { method: 'POST', body: { title: args.title, model: args.model } };
+        break;
+      case 'get_analysis':
+        path = `${root}/analyses/${encode(args.analysisId)}`;
+        break;
+      case 'delete_analysis':
+        path = `${root}/analyses/${encode(args.analysisId)}`;
+        config = { method: 'DELETE' };
+        break;
+      case 'set_featured_analysis':
+        path = `${root}/analyses/${encode(args.analysisId)}/featured`;
+        config = { method: 'POST', body: { featured: args.featured } };
+        break;
+      case 'read_analysis_evidence': {
+        const params = new URLSearchParams(Object.entries(args).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]));
+        path = `${root}/analysis-evidence?${params}`;
+        break;
+      }
+      case 'save_analysis_entries':
+        path = `${root}/analyses/${encode(args.analysisId)}/games/${encode(args.gameId)}/entries`;
+        config = { method: 'POST', body: { archiveRevision: args.archiveRevision, entries: args.entries } };
+        break;
+      case 'mark_trivial_entries': {
+        const { analysisId, gameId, ...range } = args;
+        path = `${root}/analyses/${encode(analysisId)}/games/${encode(gameId)}/trivial`;
+        config = { method: 'POST', body: range };
+        break;
+      }
+      case 'save_analysis_game':
+        path = `${root}/analyses/${encode(args.analysisId)}/games/${encode(args.gameId)}`;
+        config = { method: 'PUT', body: { summary: args.summary, ...(args.turningPoint ? { turningPoint: args.turningPoint } : {}) } };
+        break;
+      case 'save_analysis_overview':
+        path = `${root}/analyses/${encode(args.analysisId)}/overview`;
+        config = { method: 'PUT', body: { overview: args.overview } };
+        break;
+      case 'create_analysis_fork': {
+        const { analysisId, ...fork } = args;
+        path = `${root}/analyses/${encode(analysisId)}/forks`;
+        config = { method: 'POST', body: fork };
+        break;
+      }
+      case 'get_analysis_fork':
+        path = `${root}/analysis-forks/${encode(args.forkId)}`;
+        break;
+      case 'stop_analysis_fork':
+      case 'resume_analysis_fork':
+        path = `${root}/analysis-forks/${encode(args.forkId)}/${name === 'stop_analysis_fork' ? 'stop' : 'resume'}`;
+        config = { method: 'POST', body: {} };
+        break;
+      case 'save_fork_conclusion':
+        path = `${root}/analysis-forks/${encode(args.forkId)}/conclusion`;
+        config = { method: 'POST', body: { conclusion: args.conclusion, ...(args.result ? { result: args.result } : {}) } };
+        break;
+      case 'join_analysis_fork':
+        path = `${root}/analysis-forks/join`;
+        config = { method: 'POST', body: { joinToken: args.joinToken, ...(args.model ? { model: args.model } : {}) } };
+        break;
       default:
         throw new ToolError('invalid_operation', 'No such Thoughtseize operation.');
     }
@@ -233,6 +300,14 @@ export function createProductClient(baseUrl, publicUrl) {
         }
         throw new ToolError('review_conflict', 'Read the current archive and annotation revisions before retrying.');
       }
+      if (analysisOperations.has(name)) {
+        const result = await response.json().catch(() => null);
+        if (typeof result?.code === 'string' && /^[a-z_]{3,48}$/.test(result.code)) {
+          throw new ToolError(result.code, result.error ?? 'The analysis operation was refused.');
+        }
+        if (response.status === 409) throw new ToolError('revision_conflict', typeof result?.error === 'string' ? result.error : 'Read the analysis again before retrying.');
+        if (response.status === 400 && typeof result?.error === 'string') throw new ToolError('invalid_input', result.error);
+      }
       if (response.status === 409 && (name === 'evaluate_match' || name === 'score_match_evaluation')) {
         throw new ToolError('replay_not_ready', 'Wait for the completed game to be archived.');
       }
@@ -259,6 +334,10 @@ export function createProductClient(baseUrl, publicUrl) {
       return { ...data, inviteLink: publicUrl ? new URL(`/join/${encode(args.tableId)}`, publicUrl).href : `/join/${encode(args.tableId)}` };
     }
     if (name === 'get_game_invite') return data.invite ?? data;
+    if (['create_analysis_fork', 'get_analysis_fork', 'resume_analysis_fork'].includes(name) && Array.isArray(data.invitations)) {
+      return { ...data, invitations: data.invitations.map(invite => invite.inviteUrl && publicUrl
+        ? { ...invite, inviteUrl: new URL(invite.inviteUrl, publicUrl).href } : invite) };
+    }
     return data;
   }
 

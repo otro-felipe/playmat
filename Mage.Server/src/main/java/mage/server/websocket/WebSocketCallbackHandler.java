@@ -275,7 +275,7 @@ public class WebSocketCallbackHandler implements ClientChannel {
     /**
      * Same as {@link #serialize}, as a tree.
      */
-    static JsonObject serializeTree(ClientCallback clientCallback) {
+    public static JsonObject serializeTree(ClientCallback clientCallback) {
         JsonObject json = JsonCodec.GSON.toJsonTree(clientCallback).getAsJsonObject();
         ClientCallbackMethod method = clientCallback.getMethod();
         if (method == ClientCallbackMethod.GAME_ASK || method == ClientCallbackMethod.GAME_TARGET) {

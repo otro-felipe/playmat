@@ -9,6 +9,7 @@ import type whatsNew from './en/whatsNew';
 import type support from './en/support';
 import type social from './en/social';
 import type replay from './en/replay';
+import type analysis from './en/analysis';
 import type { Message } from './translate';
 
 /** Languages the app is translated into; English is the source and the fallback. */
@@ -27,7 +28,8 @@ export type MessageKey = keyof typeof core | keyof typeof settings | keyof typeo
   | keyof typeof whatsNew
   | keyof typeof support
   | keyof typeof social
-  | keyof typeof replay;
+  | keyof typeof replay
+  | keyof typeof analysis;
 
 /** A translation: every key, so a missing one is a type error (and a failing test). */
 export type Catalog = Record<MessageKey, Message>;

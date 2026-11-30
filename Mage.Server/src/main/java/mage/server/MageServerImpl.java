@@ -378,7 +378,13 @@ public class MageServerImpl implements MageServer {
     public TableView roomGetTableById(UUID roomId, UUID tableId) throws MageException {
         try {
             Optional<GamesRoom> room = managerFactory.gamesRoomManager().getRoom(roomId);
-            return room.flatMap(r -> r.getTable(tableId)).orElse(null);
+            TableView listed = room.flatMap(r -> r.getTable(tableId)).orElse(null);
+            if (listed == null && room.isPresent() && mage.server.analysis.AnalysisForks.get().isForkTable(tableId)) {
+                // an analysis fork's table stays out of the lobby, but its invited human finds it by ID to take the seat
+                Table fork = managerFactory.tableManager().getTable(tableId);
+                return fork == null ? null : new TableView(fork);
+            }
+            return listed;
 
         } catch (Exception ex) {
             handleException(ex);

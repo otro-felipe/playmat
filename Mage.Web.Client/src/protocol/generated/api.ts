@@ -95,8 +95,8 @@ export function createApi(rpc: RpcCaller) {
       rpc.call('roomGetFinishedMatches', roomId),
     roomCreateTable: (roomId: UUID, options: WebMatchOptions) =>
       rpc.call('roomCreateTable', SESSION, roomId, options),
-    roomJoinTable: (roomId: UUID, tableId: UUID, name: string, playerType: string, skill: number, deck: DeckCardLists, password?: string | null) =>
-      rpc.call('roomJoinTable', SESSION, roomId, tableId, name, playerType, skill, deck, password),
+    roomJoinTable: (roomId: UUID, tableId: UUID, name: string, playerType: string, skill: number, deck: DeckCardLists, password?: string | null, forkSeat?: string | null) =>
+      rpc.call('roomJoinTable', SESSION, roomId, tableId, name, playerType, skill, deck, password, forkSeat),
     roomLeaveTableOrTournament: (roomId: UUID, tableId: UUID) =>
       rpc.call('roomLeaveTableOrTournament', SESSION, roomId, tableId),
     roomWatchTable: (roomId: UUID, tableId: UUID) =>

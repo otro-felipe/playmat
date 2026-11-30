@@ -3,7 +3,7 @@ import { canonicalRows, legacyKeptHand, plainReplayText as plainText } from './r
 import { createHash } from 'node:crypto'
 import { projectReplayEvent } from './archive.mjs'
 import { isUuid, normalize, ProductError, transaction } from './decks.mjs'
-import { categories, createReviewAnnotations } from './review-annotations.mjs'
+import { categories, createReviewAnnotations, normalizeReview } from './review-annotations.mjs'
 import { indexReplayPresentation, publicDiscardLinks, publicSourceCard } from './review-presentation.mjs'
 import { genericChoiceKinds, indexCommittedDecisions, structuredChoice } from './review-decisions.mjs'
 import { submittedSideboardDelta } from './sideboard-delta.mjs'
@@ -32,6 +32,12 @@ function archiveManifest(game, access) {
     ...(gameReady(game) && ownsGameQuality(game, access) ? qualityDetails(game, archiveRevision) : {}),
     coverage: { archive: game.archive_state, partial: true },
   }
+}
+
+function staffAccess(game) {
+  const seats = game.players ?? []
+  return { status: game.match_status, fullAvailable: true, viewerSeatId: seats[0]?.seatId ?? null,
+    perspectives: seats.map(seat => ({ seatId: seat.seatId, name: seat.name, owned: true })), reason: null }
 }
 
 function canAccessGame(game, access) {
@@ -556,9 +562,9 @@ export function createPostMatchReview(pool, archive, permissions) {
     return access
   }
 
-  async function loadGame(game, access, readRows = true) {
+  async function loadGame(game, access, readRows = true, records = null) {
     const ready = gameReady(game)
-    const rows = ready && readRows ? canonicalRows(await archive.readReviewArchive(game)) : []
+    const rows = ready && readRows ? canonicalRows(records ?? await archive.readReviewArchive(game)) : []
     const perspectives = gamePerspectives(game, access, rows)
     const typed = game.review_version === 2
     const fullAvailable = canReadTogether(game, access)
@@ -577,6 +583,31 @@ export function createPostMatchReview(pool, archive, permissions) {
       positions.sort((a, b) => a.cursor - b.cursor)
     }
     return { ready, rows, perspectives, typed, fullAvailable, visible, positions, capture, linkedDecisions }
+  }
+
+  async function evidencePage(game, access, query, archiveRevision, records = null) {
+    checkArchiveRevision(query.archiveRevision, archiveRevision)
+    const scope = query.scope ?? 'seat'
+    const purpose = query.purpose ?? 'replay'
+    const includeBefore = query.includeBefore !== 'false'
+    if (!['replay', 'analysis'].includes(purpose) || purpose === 'analysis' && scope === 'full') {
+      throw new ProductError(400, 'Analyze pre-action evidence from one seat; use replay purpose for retrospect')
+    }
+    if (query.includeBefore !== undefined && (!['true', 'false'].includes(query.includeBefore) || scope !== 'public' || purpose !== 'analysis')) {
+      throw new ProductError(400, 'Before-state filtering is available for public analysis')
+    }
+    const options = pageOptions(query)
+    scopedSeat(game, access, gamePerspectives(game, access, []), scope, query.seatId)
+    const data = await loadGame(game, access, true, records)
+    const seat = scopedSeat(game, access, data.perspectives, scope, query.seatId)
+    const positions = new Map(data.positions.map(position => [position.cursor, position]))
+    const presentation = indexReplayPresentation(data.rows, data.positions, data.perspectives, data.capture)
+    const { decisionContext } = decisionContextFor(data)
+    const lines = purpose === 'replay' ? replayLinesByFrame(data.rows, data.perspectives, seat, scope, data.positions, presentation) : null
+    const events = purpose === 'analysis'
+      ? analysisEvidence(data, seat, { ...options, includeBefore }, presentation, decisionContext)
+      : pageRows(data.rows, options, row => projectRow(row, seat, scope, data.perspectives, data.typed, positions.get(row.cursor), presentation, decisionContext, lines.get(row.cursor)))
+    return { gameId: game.id, matchId: game.match_id, archiveRevision, scope, purpose, ...events }
   }
 
   async function gameManifest(game, access, data, rows) {
@@ -667,28 +698,7 @@ export function createPostMatchReview(pool, archive, permissions) {
         checkArchiveRevision(archiveRevision, immutableRevision(retained))
         return { gameId: game.id, matchId: game.match_id, tableId: game.table_id, archiveRevision, scope: 'public', purpose: 'terminal', terminalEvidence }
       }
-      checkArchiveRevision(query.archiveRevision, archiveRevision)
-      const scope = query.scope ?? 'seat'
-      const purpose = query.purpose ?? 'replay'
-      const includeBefore = query.includeBefore !== 'false'
-      if (!['replay', 'analysis'].includes(purpose) || purpose === 'analysis' && scope === 'full') {
-        throw new ProductError(400, 'Analyze pre-action evidence from one seat; use replay purpose for retrospect')
-      }
-      if (query.includeBefore !== undefined && (!['true', 'false'].includes(query.includeBefore) || scope !== 'public' || purpose !== 'analysis')) {
-        throw new ProductError(400, 'Before-state filtering is available for public analysis')
-      }
-      const options = pageOptions(query)
-      scopedSeat(game, access, gamePerspectives(game, access, []), scope, query.seatId)
-      const data = await loadGame(game, access)
-      const seat = scopedSeat(game, access, data.perspectives, scope, query.seatId)
-      const positions = new Map(data.positions.map(position => [position.cursor, position]))
-      const presentation = indexReplayPresentation(data.rows, data.positions, data.perspectives, data.capture)
-      const { decisionContext } = decisionContextFor(data)
-      const lines = purpose === 'replay' ? replayLinesByFrame(data.rows, data.perspectives, seat, scope, data.positions, presentation) : null
-      const events = purpose === 'analysis'
-        ? analysisEvidence(data, seat, { ...options, includeBefore }, presentation, decisionContext)
-        : pageRows(data.rows, options, row => projectRow(row, seat, scope, data.perspectives, data.typed, positions.get(row.cursor), presentation, decisionContext, lines.get(row.cursor)))
-      return { gameId: id, matchId: game.match_id, archiveRevision, scope, purpose, ...events }
+      return evidencePage(game, access, query, archiveRevision)
     },
     async listAnnotations(actor, id, query) {
       const game = await archive.reviewGame(id)
@@ -759,6 +769,40 @@ export function createPostMatchReview(pool, archive, permissions) {
         requireQualityReview(game, await accessGame(actor, game, db), verdict.archiveRevision)
         return storeGameQuality(db, game, verdict, verifiedInterruption)
       })
+    },
+    // Staff analyses read every seat of an archived game, or of a fork recording passed as records.
+    // The caller has already verified the staff role; no participant access is consulted.
+    staff: {
+      async game(id) {
+        const game = await archive.reviewGame(id)
+        requireReady(game)
+        return { game, archiveRevision: immutableRevision(game) }
+      },
+      async evidence(game, query, archiveRevision, records = null) {
+        return evidencePage(game, staffAccess(game), query, archiveRevision, records)
+      },
+      async positions(game, records = null) {
+        const data = await loadGame(game, staffAccess(game), true, records)
+        return data.positions
+      },
+      async entries(game, entries, records = null) {
+        const data = await loadGame(game, staffAccess(game), true, records)
+        const positionMap = new Map(data.positions.map(position => [position.cursor, position]))
+        const displayed = indexReplayPresentation(data.rows, data.positions, data.perspectives, data.capture)
+        const { legacyKeep } = decisionContextFor(data)
+        const validated = entriesWithEvidence(entries, data, new Map(data.rows.map(row => [row.cursor, row])), positionMap, displayed, legacyKeep)
+        const seen = new Set()
+        const normalized = validated.map(entry => {
+          const position = positionMap.get(entry?.cursor)
+          const key = JSON.stringify([entry?.cursor, entry?.seatId])
+          if (!position || seen.has(key) || entry.seatId !== position.seatId) {
+            throw new ProductError(400, 'Supply a valid assessment, confidence, supporting lines and replay event')
+          }
+          seen.add(key)
+          return { ...normalizeReview(entry, position, true), assessment: entry.assessment, trivial: entry.trivial === true }
+        })
+        return { normalized, positions: [...positionMap.values()] }
+      },
     },
     async withHistory(actor, history) {
       const nowArchived = history.matches.filter(match => match.status === 'completed')

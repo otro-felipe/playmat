@@ -71,6 +71,7 @@ export default {
   'hostTable.groupConstructed': "Constructed",
   'hostTable.groupBlock': "Block",
   'tableInvite.guest': 'Invited player',
+  'tableInvite.analysisFork': 'This is a staff analysis fork: you play the seat with the deck from the original game, and it never counts toward statistics, rankings or history.',
   'tableInvite.anyoneWithLink': 'Anyone with the link',
   'tableInvite.shareUnlisted': 'The first player to accept the link gets the seat.',
   'tableInvite.unavailable': 'This invitation is unavailable for your account.',

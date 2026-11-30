@@ -48,7 +48,7 @@ function sourceDate(value) {
   return value
 }
 
-function normalizeReview(entry, position, canSeeRetrospective) {
+export function normalizeReview(entry, position, canSeeRetrospective) {
   const { confidence, assessment, expectedRevision } = entry
   if (!confidenceLevels.has(confidence) || !assessmentCategories.has(assessment)
     || expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) invalid()

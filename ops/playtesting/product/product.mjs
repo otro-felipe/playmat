@@ -35,6 +35,7 @@ import { createMcpEvents } from './mcp-events.mjs'
 import { createOAuth } from './oauth.mjs'
 import { createReviewPermissions } from './review-permissions.mjs'
 import { createPostMatchReview } from './review.mjs'
+import { createAdminAnalyses } from './admin-analysis.mjs'
 import { ProductError, deleteDeck, getDeck, isUuid, listDecks, moveDeckLibrary, normalize, putDeck, transaction } from './decks.mjs'
 
 const maxBody = 300 * 1024
@@ -139,6 +140,7 @@ export async function createProduct({
   databaseUrl, schema = 'playmat_product', replayDirectory, store, insecureCookie = false, enableInternal = true,
   purgeExpiredHistory = false,
   publicUrl, oauthClients = [], oauthClientOptions, eventOptions, signup, turnstile, readSpectatorEngine, validateTournamentDeck = engineDeckCheck,
+  analysisEngine,
 }) {
   if (!databaseUrl || !/^[a-z_][a-z0-9_]{0,60}$/.test(schema)) throw Error('A valid product database configuration is required')
   const challenge = createTurnstile(publicUrl, turnstile)
@@ -157,6 +159,7 @@ export async function createProduct({
     await pool.query(await readFile(resolve(directory, 'tournaments.sql'), 'utf8'))
     await pool.query(await readFile(resolve(directory, 'tournament-table-bridge.sql'), 'utf8'))
     await pool.query(await readFile(resolve(directory, 'history-retention.sql'), 'utf8'))
+    await pool.query(await readFile(resolve(directory, 'admin-analysis.sql'), 'utf8'))
     await migrateDeckLists(pool)
     await refineMigratedDeckLists(pool)
     await pool.query(await readFile(resolve(directory, 'performance-schema.sql'), 'utf8'))
@@ -184,12 +187,14 @@ export async function createProduct({
   const tournaments = createTournamentService(pool, {readDeck:readTournamentDeck, validateDeck:validateTournamentDeck,recordTournamentDeck})
   const tournamentBridge = createTournamentTableBridge(pool, tournaments)
   const broadcast = createTournamentBroadcast(pool,archive,readSpectatorEngine)
+  const review = createPostMatchReview(pool, archive, permissions)
+  const analyses = createAdminAnalyses({ pool, archive, review, ...(analysisEngine ? { engine: analysisEngine } : {}) })
+  archive.setForkArchive(analyses.forkArchive)
   const tournamentRoutes = createTournamentRoutes({
-    pool, tournaments, bridge:tournamentBridge, broadcast,
+    pool, tournaments, bridge:tournamentBridge, broadcast, annotatePairings: analyses.annotatePairings,
     resolveActor:async req=>tournamentActor(pool,await id.resolve(req)), body, send, requireScope,
   })
   const spectators = createSpectators({storage:spectatorStorage(pool, archive),readEngine:readSpectatorEngine})
-  const review = createPostMatchReview(pool, archive, permissions)
   const theory = createTheoryStore(pool, review)
   const events = createMcpEvents(pool, eventOptions)
   const invitations = createInvitations(pool, id, events)
@@ -275,6 +280,7 @@ export async function createProduct({
       if (status >= 500) console.warn('Playmat product request failed', { status, code: typeof error?.code === 'string' ? error.code : undefined })
       send(res, status, {
         error: status === 500 ? 'Product service unavailable' : error.message,
+        ...(typeof error?.analysisCode === 'string' ? { code: error.analysisCode, ...(error.analysisDetail?.seq !== undefined ? { seq: error.analysisDetail.seq } : {}) } : {}),
         ...(error?.rpcCode === -32015 ? { rpcCode: -32015, reason: error.reason } : {}),
       })
     }).finally(() => {
@@ -325,6 +331,11 @@ export async function createProduct({
       }))
     }
     if (await tournamentRoutes.route(req,res,url)) return
+    if (await analyses.route(req, res, url, { resolve: id.resolve, body, send, heavy: key => {
+      const release = heavyWork('analysis:' + key)
+      if (!release) throttleRequest(res, 2)
+      return release
+    } })) return
     if (await spectatorRoute(req,res,path,id.resolve,spectators,send,body)) return
     if (path === '/api/playtesting/signup/config' && req.method === 'GET') {
       return send(res, 200, { turnstileSiteKey: challenge?.siteKey ?? null })
@@ -603,7 +614,7 @@ export async function createProduct({
     if (endpoint === 'matches' && req.method === 'GET') {
       requireScope(actor, 'history')
       const history = await archive.matchList(actor, Object.fromEntries(url.searchParams))
-      return send(res, 200, await review.withHistory(actor, history))
+      return send(res, 200, await analyses.annotateHistory(actor, await review.withHistory(actor, history)))
     }
     if (req.method === 'POST' && (endpoint === 'theory/studies' || endpoint === 'theory/tactics')) {
       requireScope(actor, 'history')
@@ -628,7 +639,7 @@ export async function createProduct({
       const id = endpoint.slice('matches/'.length)
       if (!isUuid(id)) throw new ProductError(404, 'Match not found')
       const history = await archive.matchList(actor, { id, limit: 1 }, { includeVoided: true })
-      const { matches: [match] } = await review.withHistory(actor, history)
+      const { matches: [match] } = await analyses.annotateHistory(actor, await review.withHistory(actor, history))
       return send(res, 200, rejectMissing(match, 'Match not found'))
     }
     const matchReview = /^review\/matches\/([^/]+)$/.exec(endpoint)
@@ -714,6 +725,7 @@ export async function createProduct({
       await stopOpeningDeckBackfill()
       await tournamentRoutes.stop()
       await broadcast.close()
+      analyses.close()
       spectators.close()
       await events.stop()
       return pool.end()

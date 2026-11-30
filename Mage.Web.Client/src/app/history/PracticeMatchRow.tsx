@@ -10,6 +10,7 @@ import { AgentModelLabel } from '../ui/AgentModelLabel';
 import { PlayerLabel } from '../ui/PlayerLabel';
 import { findSeat, matchPerspective, type PracticeGame, type PracticeMatch } from './practiceHistory';
 import { MatchStatisticsExclusion } from './MatchStatisticsExclusion';
+import { AnalysisLink } from '../analysis/AnalysisLinks';
 import styles from './PracticeHistory.module.css';
 
 interface RowProps {
@@ -48,7 +49,8 @@ export function PracticeMatchRow({ match, account, selected, onSelect, initially
     </button>
     <div hidden={!open} id={detailId} className={styles.details}>
       {open && <>
-        <div className={styles.detailMeta}><span>{fullDate}</span><span>{match.format === 'Unknown' ? t('history.unreported') : match.format}</span></div>
+        <div className={styles.detailMeta}><span>{fullDate}</span><span>{match.format === 'Unknown' ? t('history.unreported') : match.format}</span>
+          <AnalysisLink className={styles.analysisLink} matchId={match.id} analysisCount={match.analysisCount} featuredAnalysisId={match.featuredAnalysisId} /></div>
         <MatchStatisticsExclusion match={match} account={account} />
         {match.games.map((game) => <GameDetail key={game.gameId} game={game} selected={selected} onSelect={onSelect} />)}
         {match.status === 'completed' && match.analysis && <HistoryAnalysis match={match} />}
