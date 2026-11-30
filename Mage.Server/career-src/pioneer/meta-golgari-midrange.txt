@@ -2,8 +2,8 @@
 # archetype: midrange
 # season: 2026-10
 # source: https://www.mtgo.com/decklist/pioneer-league-2026-10-0911137 (5-0 league, 2026-10-09) (player SinkholeCAM)
+# 2026-11-30 B&R: Badgermole Cub banned in Pioneer; replaced by Graveyard Trespasser and Deep-Cavern Bat.
 3 Sheoldred, the Apocalypse
-4 Badgermole Cub
 2 Bitter Triumph
 4 Blooming Marsh
 1 Boseiju, Who Endures
@@ -11,7 +11,7 @@
 1 Duress
 1 Urborg, Tomb of Yawgmoth
 4 Thoughtseize
-3 Graveyard Trespasser
+4 Graveyard Trespasser
 4 Llanowar Wastes
 2 Swamp
 4 Overgrown Tomb
@@ -25,6 +25,7 @@
 4 Unholy Annex // Ritual Chamber
 4 Fatal Push
 3 Abrupt Decay
+3 Deep-Cavern Bat
 SB: 2 Cruelclaw's Heist
 SB: 1 Culling Ritual
 SB: 2 Duress

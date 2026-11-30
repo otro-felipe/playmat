@@ -2,12 +2,12 @@
 # archetype: aggro
 # season: 2026-10
 # source: https://www.mtgo.com/decklist/pioneer-challenge-32-2026-10-0112855464 (Pioneer Challenge 32, 2026-10-01, 1st) (player Mateusf34)
-4 Academic Dispute
+# 2026-11-30 B&R: Academic Dispute and Monstrous Rage banned in Pioneer; replaced by Burst Lightning, Reckless Rage, Spell Pierce and Screaming Nemesis.
 3 Boomerang Basics
-3 Burst Lightning
+4 Burst Lightning
 4 Emberheart Challenger
-2 Screaming Nemesis
-3 Reckless Rage
+4 Screaming Nemesis
+4 Reckless Rage
 2 Riverglide Pathway
 2 Mountain
 4 Monastery Swiftspear
@@ -17,9 +17,8 @@
 4 Sleight of Hand
 4 Flow State
 1 Island
-1 Spell Pierce
+2 Spell Pierce
 3 Riverpyre Verge
-1 Monstrous Rage
 4 Spirebluff Canal
 4 Pompous Battlemage
 SB: 1 Accumulate Wisdom

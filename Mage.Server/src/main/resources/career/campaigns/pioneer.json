@@ -887,7 +887,7 @@
             {
               "on": "cast:Thoughtseize",
               "title": "Two life is a lot",
-              "text": "Against red, Thoughtseize's 2 life is close to a burn spell. Take a creature or a Monstrous Rage, never a land."
+              "text": "Against red, Thoughtseize's 2 life is close to a burn spell. Take a creature or a Play with Fire, never a land."
             },
             {
               "on": "life:8",

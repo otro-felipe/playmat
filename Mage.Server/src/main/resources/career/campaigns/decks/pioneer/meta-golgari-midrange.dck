@@ -1,6 +1,5 @@
 NAME:Golgari Midrange
 3 [DMU:107] Sheoldred, the Apocalypse
-4 [TLA:167] Badgermole Cub
 2 [LCI:91] Bitter Triumph
 4 [OTJ:266] Blooming Marsh
 1 [NEO:266] Boseiju, Who Endures
@@ -8,7 +7,7 @@ NAME:Golgari Midrange
 1 [FDN:606] Duress
 1 [M15:248] Urborg, Tomb of Yawgmoth
 4 [THS:107] Thoughtseize
-3 [MID:104] Graveyard Trespasser
+4 [MID:104] Graveyard Trespasser
 4 [BRO:264] Llanowar Wastes
 2 [TRK:321] Swamp
 4 [TRK:289] Overgrown Tomb
@@ -22,6 +21,7 @@ NAME:Golgari Midrange
 4 [DSK:118] Unholy Annex // Ritual Chamber
 4 [AER:57] Fatal Push
 3 [RTR:141] Abrupt Decay
+3 [LCI:102] Deep-Cavern Bat
 SB: 2 [BLB:310] Cruelclaw's Heist
 SB: 1 [STX:172] Culling Ritual
 SB: 2 [FDN:606] Duress
