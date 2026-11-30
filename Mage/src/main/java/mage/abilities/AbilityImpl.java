@@ -490,8 +490,30 @@ public abstract class AbilityImpl implements Ability {
             game.informPlayers(controller.getLogName() + " announces a value of " + xValue + " for " + variableManaCost.getText()
                     + CardUtil.getSourceLogName(game, this));
         }
+        fireFacedDilemma(game);
         activated = true;
         return true;
+    }
+
+    /**
+     * Star Trek: a player faces a dilemma as they choose one or more modes for a spell or ability. Fired once the
+     * spell or ability is announced and paid, so a cancelled cast doesn't count. A random mode isn't a choice.
+     */
+    private void fireFacedDilemma(Game game) {
+        Modes modes = getModes();
+        if (modes.size() <= 1 || modes.isRandom() || modes.getSelectedModes().isEmpty()) {
+            return;
+        }
+        UUID chooserId = getControllerId();
+        if (modes.getChooseController() == TargetController.OPPONENT) {
+            Object chosen = modes.getMode().getEffects().isEmpty() ? null
+                    : modes.getMode().getEffects().get(0).getValue("choosingPlayer");
+            if (chosen instanceof UUID) {
+                chooserId = (UUID) chosen;
+            }
+        }
+        game.fireEvent(new GameEvent(GameEvent.EventType.FACED_DILEMMA, getSourceId(), this, chooserId,
+                modes.getSelectedModes().size(), false));
     }
 
     @Override

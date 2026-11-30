@@ -20,7 +20,8 @@ public class OnceEachTurnCastWatcher extends Watcher {
     private final Map<UUID, Set<MageObjectReference>> usedFrom = new HashMap<>();
 
     /**
-     * For abilities that permit the casting of a spell from not own hand zone once each turn (per player)
+     * For abilities that permit the casting of a spell (or the playing of a card, The Holodeck) from not own hand
+     * zone once each turn (per player)
      */
     public OnceEachTurnCastWatcher() {
         super(WatcherScope.GAME);
@@ -28,7 +29,7 @@ public class OnceEachTurnCastWatcher extends Watcher {
 
     @Override
     public void watch(GameEvent event, Game game) {
-        if (event.getType() == GameEvent.EventType.SPELL_CAST
+        if ((event.getType() == GameEvent.EventType.SPELL_CAST || event.getType() == GameEvent.EventType.LAND_PLAYED)
                 && event.getPlayerId() != null
                 && event.hasApprovingIdentifier(MageIdentifier.OnceEachTurnCastWatcher)) {
             usedFrom.computeIfAbsent(event.getPlayerId(), k -> new HashSet<>())

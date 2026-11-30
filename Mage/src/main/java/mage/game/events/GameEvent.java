@@ -438,6 +438,14 @@ public class GameEvent implements Serializable {
         PAY_LIFE, LIFE_PAID,
         CASCADE_LAND,
         LEARN,
+        /* FACED_DILEMMA
+         701.? (Star Trek) A player faces a dilemma as they choose one or more modes for a spell or ability.
+         targetId    the spell or ability's source
+         sourceId    the spell or ability's source
+         playerId    the player who chose the modes
+         amount      number of modes chosen
+         */
+        FACED_DILEMMA,
         //permanent events
         ENTERS_THE_BATTLEFIELD_SELF, /* 616.1a If any of the replacement and/or prevention effects are self-replacement effects (see rule 614.15),
                                         one of them must be chosen. If not, proceed to rule 616.1b. */

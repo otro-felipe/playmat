@@ -313,6 +313,10 @@ public class Modes extends LinkedHashMap<UUID, Mode> implements Copyable<Modes> 
         this.chooseController = chooseController;
     }
 
+    public boolean isRandom() {
+        return isRandom;
+    }
+
     public TargetController getChooseController() {
         return this.chooseController;
     }
