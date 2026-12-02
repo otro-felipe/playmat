@@ -67,13 +67,13 @@ async function fixture(t) {
     let number = 0
     const pair = async (a, b, winner, matchId = null, reason = 'played') =>
       db.query(`INSERT INTO tournament_pairings(tournament_id,round_number,stage,number,best_of,entry_a,entry_b,winner_entry,
-        match_id,opened_at,completed,result_reason) VALUES($1,1,'swiss',$2,3,$3,$4,$5,$6,0,true,$7)`,
+        match_id,opened_at,completed,result_reason) VALUES($1,1,'swiss',$2,3,$3,$4,$5,$6,0,true,$7) RETURNING id`,
       [id, ++number, entries[a], entries[b], winner ? entries[winner] : null, matchId, reason])
     return { id, entries, pair }
   }
-  async function match(games) {
+  async function match(games, table = randomUUID()) {
     const id = randomUUID()
-    await db.query("INSERT INTO matches(id,table_id,engine_format,started_at,status) VALUES($1,$2,'Pioneer',0,'completed')", [id, randomUUID()])
+    await db.query("INSERT INTO matches(id,table_id,engine_format,started_at,status) VALUES($1,$2,'Pioneer',0,'completed')", [id, table])
     for (const [n, { winner, hands, endCause = null }] of games.entries()) {
       const game = randomUUID()
       await db.query("INSERT INTO games(id,match_id,game_number,started_at,status,archive_state,winner,end_cause) VALUES($1,$2,$3,0,'completed','ready',$4,$5)",
@@ -115,6 +115,12 @@ test('the tournament metagame reads finished cups only and leaves absence out: s
     { winner: 'Bob', endCause: 'inactivity', hands: { Bob: ['Lightning Helix'], Carol: ['Thalia, Guardian of Thraben'] } },
   ])
   await done.pair('Bob', 'Carol', 'Bob', idle)
+  // A match excluded from statistics leaves its series out, even when the pairing names it only through a physical table.
+  const excludedTable = randomUUID()
+  const excluded = await match([{ winner: 'Carol', hands: { Carol: ['Thalia, Guardian of Thraben'], Dan: ['Lightning Bolt'] } }], excludedTable)
+  await db.query("INSERT INTO match_statistics_exclusions(match_id,reason,author) VALUES($1,'fixture','fixture')", [excluded])
+  const restored = (await done.pair('Carol', 'Dan', 'Carol')).rows[0].id
+  await db.query('INSERT INTO tournament_pairing_tables(table_id,pairing_id) VALUES($1,$2)', [excludedTable, restored])
 
   // Neither a voided nor a running cup moves the metagame.
   for (const [status, voided] of [['finished', true], ['playing', false]]) {

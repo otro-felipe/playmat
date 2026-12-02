@@ -9,7 +9,8 @@ const finished = `t.status='finished' AND t.voided_at IS NULL AND t.format=$1`
 const pairingMatches = `SELECT m.id FROM matches m WHERE m.id=p.match_id
   OR m.table_id IN (SELECT physical.table_id FROM tournament_pairing_tables physical WHERE physical.pairing_id=p.id)`
 // A series counts only when both players were present throughout: no attendance forfeit (afk) and no game
-// lost to inactivity or a disconnection, whoever won it.
+// lost to inactivity or a disconnection, whoever won it. A match staff excluded from statistics leaves its whole
+// series out, on whichever physical table it was archived.
 const playedOut = `p.completed AND p.entry_b IS NOT NULL AND p.result_reason='played'
   AND NOT EXISTS (SELECT FROM games g WHERE g.match_id IN (${pairingMatches}) AND g.end_cause IN ('inactivity','disconnect'))`
 
@@ -54,7 +55,7 @@ export async function tournamentMeta(pool, { format = null, minHandShare = 0.02,
     `SELECT p.entry_a AS a,p.entry_b AS b,p.winner_entry AS winner FROM tournament_pairings p
     JOIN tournaments t ON t.id=p.tournament_id
     WHERE ${finished} AND ${playedOut}
-      AND NOT EXISTS (SELECT FROM match_statistics_exclusions x WHERE x.match_id=p.match_id)`,
+      AND NOT EXISTS (SELECT FROM match_statistics_exclusions x WHERE x.match_id IN (${pairingMatches}))`,
     [chosen],
   )
   let counted = 0
