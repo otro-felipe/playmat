@@ -5,6 +5,13 @@ import { ProductError } from './decks.mjs'
 // Rehearsal lists exercise the engine, not the metagame.
 const practice = new Set(['Empty deck', 'Basic Lands Practice', 'Creature Practice'])
 const finished = `t.status='finished' AND t.voided_at IS NULL AND t.format=$1`
+// The archived matches of a pairing: its official match, or every physical table it was played on.
+const pairingMatches = `SELECT m.id FROM matches m WHERE m.id=p.match_id
+  OR m.table_id IN (SELECT physical.table_id FROM tournament_pairing_tables physical WHERE physical.pairing_id=p.id)`
+// A series counts only when both players were present throughout: no attendance forfeit (afk) and no game
+// lost to inactivity or a disconnection, whoever won it.
+const playedOut = `p.completed AND p.entry_b IS NOT NULL AND p.result_reason='played'
+  AND NOT EXISTS (SELECT FROM games g WHERE g.match_id IN (${pairingMatches}) AND g.end_cause IN ('inactivity','disconnect'))`
 
 function archetypeName(format, label) {
   const name = canonicalArchetype(format, label)
@@ -14,7 +21,7 @@ function archetypeName(format, label) {
 /**
  * The tournament metagame of one format, read only from finished, unvoided tournaments, whose
  * lists are public: each archetype's appearances and series record, and the nonland cards whose
- * kept opening hands won most often.
+ * kept opening hands won most often. Series decided by absence (afk, inactivity, disconnection) count nowhere.
  */
 export async function tournamentMeta(pool, { format = null, minHandShare = 0.02, minHands = 10, cardLimit = 10, lands } = {}) {
   if (format != null && (typeof format !== 'string' || format.length > 80)) throw new ProductError(400, 'Unsupported format')
@@ -46,7 +53,7 @@ export async function tournamentMeta(pool, { format = null, minHandShare = 0.02,
   const { rows: series } = await pool.query(
     `SELECT p.entry_a AS a,p.entry_b AS b,p.winner_entry AS winner FROM tournament_pairings p
     JOIN tournaments t ON t.id=p.tournament_id
-    WHERE ${finished} AND p.completed AND p.entry_b IS NOT NULL AND p.result_reason IN ('played','afk')
+    WHERE ${finished} AND ${playedOut}
       AND NOT EXISTS (SELECT FROM match_statistics_exclusions x WHERE x.match_id=p.match_id)`,
     [chosen],
   )
@@ -102,11 +109,11 @@ export async function tournamentMeta(pool, { format = null, minHandShare = 0.02,
   const { rows: hands } = await pool.query(
     `WITH cup_matches AS (
       SELECT m.id FROM tournament_pairings p JOIN tournaments t ON t.id=p.tournament_id
-      JOIN statistically_eligible_matches m ON m.id=p.match_id WHERE ${finished}
+      JOIN statistically_eligible_matches m ON m.id=p.match_id WHERE ${finished} AND ${playedOut}
       UNION
       SELECT m.id FROM tournament_pairings p JOIN tournaments t ON t.id=p.tournament_id
       JOIN tournament_pairing_tables physical ON physical.pairing_id=p.id
-      JOIN statistically_eligible_matches m ON m.table_id=physical.table_id WHERE ${finished}
+      JOIN statistically_eligible_matches m ON m.table_id=physical.table_id WHERE ${finished} AND ${playedOut}
     )
     SELECT g.id,e.engine_key,lower(btrim(g.winner))=e.engine_key AS won,
       ARRAY(SELECT c.card_name FROM game_performance_cards c

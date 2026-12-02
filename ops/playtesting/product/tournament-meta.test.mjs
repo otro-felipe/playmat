@@ -65,19 +65,19 @@ async function fixture(t) {
         await db.query("INSERT INTO tournament_entry_cards(entry_id,zone,position,card_name,amount) VALUES($1,'cards',$2,$3,4)", [entry, i, card])
     }
     let number = 0
-    const pair = async (a, b, winner, matchId = null) =>
+    const pair = async (a, b, winner, matchId = null, reason = 'played') =>
       db.query(`INSERT INTO tournament_pairings(tournament_id,round_number,stage,number,best_of,entry_a,entry_b,winner_entry,
-        match_id,opened_at,completed,result_reason) VALUES($1,1,'swiss',$2,3,$3,$4,$5,$6,0,true,'played')`,
-      [id, ++number, entries[a], entries[b], winner ? entries[winner] : null, matchId])
+        match_id,opened_at,completed,result_reason) VALUES($1,1,'swiss',$2,3,$3,$4,$5,$6,0,true,$7)`,
+      [id, ++number, entries[a], entries[b], winner ? entries[winner] : null, matchId, reason])
     return { id, entries, pair }
   }
   async function match(games) {
     const id = randomUUID()
     await db.query("INSERT INTO matches(id,table_id,engine_format,started_at,status) VALUES($1,$2,'Pioneer',0,'completed')", [id, randomUUID()])
-    for (const [n, { winner, hands }] of games.entries()) {
+    for (const [n, { winner, hands, endCause = null }] of games.entries()) {
       const game = randomUUID()
-      await db.query("INSERT INTO games(id,match_id,game_number,started_at,status,archive_state,winner) VALUES($1,$2,$3,0,'completed','ready',$4)",
-        [game, id, n + 1, winner])
+      await db.query("INSERT INTO games(id,match_id,game_number,started_at,status,archive_state,winner,end_cause) VALUES($1,$2,$3,0,'completed','ready',$4,$5)",
+        [game, id, n + 1, winner, endCause])
       for (const [engine, cards] of Object.entries(hands)) {
         await db.query('INSERT INTO game_players(game_id,engine_key,engine_name,human) VALUES($1,lower($2),$2,false)', [game, engine])
         await db.query('INSERT INTO game_performance_evidence(game_id,engine_key,kept_hand_known,opponent_view_known) VALUES($1,lower($2),true,false)', [game, engine])
@@ -90,7 +90,7 @@ async function fixture(t) {
   return { db, owner, cup, match }
 }
 
-test('the tournament metagame reads finished cups only: series by archetype, champions and opening-hand cards', { skip: !url }, async (t) => {
+test('the tournament metagame reads finished cups only and leaves absence out: series by archetype, champions and opening-hand cards', { skip: !url }, async (t) => {
   const { db, cup, match } = await fixture(t)
   const done = await cup('Finished', 'finished', [
     ['Alice', 'Boros Aggro', ['Sacred Foundry', 'Plains', 'Lightning Helix']],
@@ -107,6 +107,14 @@ test('the tournament metagame reads finished cups only: series by archetype, cha
   await done.pair('Dan', 'Bob', 'Dan')
   await done.pair('Carol', 'Dan', null)
   await db.query('UPDATE tournaments SET champion_id=$2 WHERE id=$1', [done.id, done.entries.Alice])
+  // Absence decides nothing, whoever it favoured: an attendance forfeit, and a played series with a game lost to inactivity.
+  const absent = await match([{ winner: 'Dan', hands: { Dan: ['Lightning Bolt'], Bob: ['Lightning Helix'] } }])
+  await done.pair('Dan', 'Bob', 'Dan', absent, 'afk')
+  const idle = await match([
+    { winner: 'Bob', hands: { Bob: ['Lightning Helix'], Carol: ['Thalia, Guardian of Thraben'] } },
+    { winner: 'Bob', endCause: 'inactivity', hands: { Bob: ['Lightning Helix'], Carol: ['Thalia, Guardian of Thraben'] } },
+  ])
+  await done.pair('Bob', 'Carol', 'Bob', idle)
 
   // Neither a voided nor a running cup moves the metagame.
   for (const [status, voided] of [['finished', true], ['playing', false]]) {

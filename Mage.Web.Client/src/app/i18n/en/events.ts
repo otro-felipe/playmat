@@ -516,7 +516,7 @@ export default {
   "cup.metaSeries": "Matches",
   "cup.metaWinRate": "Win rate",
   "cup.metaRecord": "{wins}-{losses}-{draws} in {series} series, mirrors aside",
-  "cup.metaNote": "Matches: Bo3 series with a result in finished tournaments, leaving out mirrors and matches excluded from statistics. Win rate: matches won out of those.",
+  "cup.metaNote": "Matches: Bo3 series played out in finished tournaments, leaving out mirrors, series decided by inactivity (AFK) and matches excluded from statistics. Win rate: matches won out of those.",
   "cup.metaEmpty": "No finished tournaments yet.",
   "cup.eventsTitle": "Tournaments",
   "cup.eventsAll": "Show all {count}",
@@ -524,6 +524,6 @@ export default {
   "cup.players": { one: "{count} player", other: "{count} players" },
   "cup.cardsTitle": "Top cards in hand",
   "cup.cardHands": { one: "in {count} hand", other: "in {count} hands" },
-  "cup.cardsNote": "Win rate of kept opening hands holding the card, any archetype, lands aside. {hands} hands; a card needs {min}.",
+  "cup.cardsNote": "Win rate of kept opening hands holding the card, any archetype, leaving out lands and AFK series. {hands} hands; a card needs {min}.",
   "cup.cardsEmpty": "Not enough recorded opening hands yet.",
 } as const;
