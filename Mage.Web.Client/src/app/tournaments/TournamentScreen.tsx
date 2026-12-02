@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, ChartColumn, ChevronRight, Clock3, ExternalLink, Layers, ListOrdered, Trophy, UserRound } from 'lucide-react';
+import { ArrowLeft, ChartColumn, Clock3, ExternalLink, Layers, ListOrdered, Trophy, UserRound } from 'lucide-react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { registerMessages, useT } from '../i18n';
 import messages from '../i18n/en/events';
@@ -18,6 +18,7 @@ import {
   tournamentPath,
   useTournament,
   useTournamentOwner,
+  useTournamentMeta,
   type Tournament,
   type TournamentList,
 } from './tournamentApi';
@@ -29,6 +30,8 @@ import { StatisticsPanel } from '../statistics/PublicStatistics';
 import { tournamentTab, visibleTabs, type Tab } from './tournamentTabs';
 import styles from './TournamentScreen.module.css';
 import board from './TournamentBoard.module.css';
+import index from './TournamentIndex.module.css';
+import { MetaBreakdown, TopCards, TournamentEvents } from './TournamentIndex';
 
 registerMessages(messages);
 
@@ -78,6 +81,7 @@ export function TournamentsScreen() {
     queryFn: ({ signal }) => request<TournamentList>(tournamentApi, undefined, signal),
     refetchInterval: 15_000,
   });
+  const meta = useTournamentMeta();
   return (
     <Frame index>
       <Head title={t('cup.title')} />
@@ -97,29 +101,13 @@ export function TournamentsScreen() {
                 </Button>
               </div>
             ))}
-          {list.data.tournaments.length ? (
-            <ul className={styles.list}>
-              {list.data.tournaments.map((cup) => (
-                <li key={cup.id} className={styles.line}>
-                  <Link className={styles.indexLink} to={tournamentPath(cup.id)}>
-                    <span>
-                      <strong>{cup.name}</strong>
-                      <br />
-                      <small>
-                        {cup.format} · {t('cup.count', { count: cup.registeredCount, capacity: cup.capacity })}
-                      </small>
-                    </span>
-                    <span className={styles.row}>
-                      {t(`cup.${cup.status}`)}
-                      <ChevronRight size={16} aria-hidden="true" />
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p>{t('cup.empty')}</p>
-          )}
+          <div className={index.board}>
+            {meta.data ? <MetaBreakdown meta={meta.data} /> : <LoadState error={meta.error} retry={() => void meta.refetch()} />}
+            <div className={index.side}>
+              <TournamentEvents tournaments={list.data.tournaments} />
+              {meta.data && <TopCards meta={meta.data} />}
+            </div>
+          </div>
         </>
       )}
     </Frame>

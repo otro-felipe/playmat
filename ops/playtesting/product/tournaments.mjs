@@ -4,6 +4,8 @@ import { ProductError, getDeck, isUuid, normalizeFormat, transaction } from './d
 import { lockHistoryRetention } from './history-retention.mjs'
 import { sideboardAfterGameSql, tournamentStructure } from './tournament-rules.mjs'
 import { declaredRuntime, readPlayerRuntime } from './player-runtime.mjs'
+import { registeredDecklists } from './tournament-decklists.mjs'
+import { archetypePalette } from './archetype-palette.mjs'
 import {
   minute,
   roundDurationMs,
@@ -86,10 +88,33 @@ export function createTournamentService(
     return transaction(pool, async (db) => view(db, await tournamentRow(db, id, 'FOR SHARE'), actor, clock(), onlineMs))
   }
   async function list() {
-    const { rows } = await pool.query(`SELECT t.*,COUNT(e.id)::integer AS count FROM tournaments t
+    const { rows } = await pool.query(`SELECT t.*,COUNT(e.id)::integer AS count,
+        COUNT(e.id) FILTER (WHERE e.state<>'absent')::integer AS present FROM tournaments t
       LEFT JOIN tournament_entries e ON e.tournament_id=t.id WHERE t.voided_at IS NULL
       GROUP BY t.id ORDER BY t.created_at DESC,t.id`)
-    return rows.map((t) => ({ ...summary(t), registeredCount: t.count }))
+    // A finished tournament names its champion's archetype; its list is already public.
+    const champions = rows.filter((t) => t.status === 'finished' && t.champion_id).map((t) => t.champion_id)
+    const decks = new Map((await registeredDecklists(pool, champions)).map((deck) => [deck.entryId, deck]))
+    const { rows: names } = champions.length
+      ? await pool.query('SELECT id,name FROM tournament_entries WHERE id=ANY($1::uuid[])', [champions])
+      : { rows: [] }
+    const champion = new Map(names.map((row) => [row.id, row.name]))
+    return rows.map((t) => {
+      const deck = t.status === 'finished' ? decks.get(t.champion_id) : null
+      return {
+        ...summary(t),
+        registeredCount: t.count,
+        createdAt: Number(t.created_at),
+        ...(t.status === 'finished' && { playerCount: t.present }),
+        ...(deck && {
+          champion: {
+            name: champion.get(t.champion_id) ?? null,
+            archetype: deck.archetype ?? null,
+            colors: archetypePalette(t.format, deck.archetype, [deck.cards]),
+          },
+        }),
+      }
+    })
   }
   async function create(actor, input) {
     return transaction(pool, async (db) => {

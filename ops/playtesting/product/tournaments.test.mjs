@@ -12,7 +12,7 @@ import { createArchive } from './archive.mjs'
 import { updatePlayer } from './players.mjs'
 import { createProduct } from './product.mjs'
 
-const tournamentSchemas = ['schema.sql', 'oauth-schema.sql', 'player-identities.sql', 'tournaments.sql', 'tournament-table-bridge.sql']
+const tournamentSchemas = ['schema.sql', 'oauth-schema.sql', 'player-identities.sql', 'tournaments.sql', 'tournament-table-bridge.sql', 'tournament-access.sql']
 
 const group = (n) =>
   Array.from({ length: n }, (_, i) => ({ id: String(i + 1), ownerId: i % 2 ? 'A' : 'B', seed: i + 1 }))
@@ -331,6 +331,29 @@ dbTest('[PM-LINE-STRATEGY-1] check-in reads only the requesting seat’s frozen 
   assert.deepEqual((await fixture.service.wait(fixture.id, second)).registeredDeck,
     { name: 'Other pilot list', revision: 1, archetype: null })
   assert.ok((await fixture.service.get(fixture.id)).standings.every(row => !('registeredDeck' in row)))
+})
+
+dbTest('a field of tournament admins’ agents shows archetypes in the tournament view only', async (t) => {
+  const fixture = await scheduledFixture(t, 4, { cut: 'none' })
+  const [first, second, third] = fixture.actors
+  await fixture.pool.query("UPDATE tournament_entries SET opening_archetype='Boros Aggro' WHERE player_id=$1", [first.playerId])
+  await fixture.pool.query("UPDATE tournament_entries SET opening_archetype='Other - Aggro' WHERE player_id=$1", [second.playerId])
+  await fixture.pool.query("UPDATE tournament_entries SET opening_archetype='Other' WHERE player_id=$1", [third.playerId])
+  await fixture.open()
+  const labels = async () => Object.fromEntries((await fixture.service.get(fixture.id)).standings
+    .filter((row) => row.archetype).map((row) => [row.name, row.colors]))
+  assert.deepEqual(await labels(), {})
+  await fixture.pool.query('UPDATE accounts SET tournament_admin=true WHERE id=$1', [fixture.owner.accountId])
+  // An unnamed archetype takes its lands' colors (the fixture list is all Forests).
+  assert.deepEqual(await labels(), { 'Agent 0': ['W', 'R'], 'Agent 1': ['G'] })
+  const cup = await fixture.service.get(fixture.id)
+  assert.deepEqual(cup.deckLists, [])
+  assert.ok(!JSON.stringify(cup).includes('Secret list'))
+  // One human or another owner's agent keeps the publication timing.
+  const stranger = randomUUID()
+  await fixture.pool.query("INSERT INTO accounts(id,username,username_key,password_hash) VALUES($1,'stranger','stranger','fixture')", [stranger])
+  await fixture.pool.query('UPDATE tournament_entries SET owner_id=$2 WHERE player_id=$1', [third.playerId, stranger])
+  assert.deepEqual(await labels(), {})
 })
 
 dbTest('[CUP-AC-003] tournament registration snapshots MCP runtime metadata independently of later profile and deck edits', async t => {

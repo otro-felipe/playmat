@@ -24,7 +24,23 @@ const cup = {
   pairings: [],
   viewer: { username: 'Felipe', isAdmin: true },
 };
+const meta = {
+  formats: ['Pioneer'],
+  format: 'Pioneer',
+  tournaments: 3,
+  series: 40,
+  hands: 120,
+  minHands: 10,
+  archetypes: [
+    { name: 'UW Control', colors: ['W', 'U'], appearances: 9, series: 20, wins: 9, losses: 11, draws: 0, mirrors: 2, winRate: 0.45 },
+    { name: 'Humans', colors: ['W'], appearances: 2, series: 6, wins: 5, losses: 1, draws: 0, mirrors: 0, winRate: 5 / 6 },
+    { name: 'Other - Aggro', colors: ['U', 'R'], appearances: 4, series: 8, wins: 4, losses: 4, draws: 0, mirrors: 0, winRate: 0.5 },
+  ],
+  cards: [{ name: 'Thalia, Guardian of Thraben', games: 12, wins: 9, winRate: 0.75 }],
+};
+let listed: Record<string, unknown>[] = [];
 afterEach(() => {
+  listed = [];
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -35,10 +51,11 @@ function mount(path: string, body: Record<string, unknown>, review?: Record<stri
     if (path.startsWith('/api/playtesting/review/games/')) return Response.json(review ?? {}, { status: review ? 200 : 404 });
     if (path === '/api/playtesting/players') result = { players: [] };
     if (path.startsWith('/api/playtesting/decks?')) result = { decks: [] };
-    if (path === root && init?.method === 'POST') result = { ...cup, id: 'created' };
+    if (path === root + '/meta') result = meta;
+    else if (path === root && init?.method === 'POST') result = { ...cup, id: 'created' };
     else if (path === root)
       result = {
-        tournaments: [],
+        tournaments: listed,
         mayCreate: true,
         viewer: cup.viewer,
         attendanceStructures: [
@@ -403,4 +420,26 @@ test('[PM-REVIEW-API-13] the owner of both entries loads just the focused verdic
   fireEvent.focus(star);
   expect((await view.findAllByText(reason)).some(element => element.tagName === 'LI')).toBe(true);
   expect(reviewCalls()).toEqual(['/api/playtesting/review/games/g1?archiveOnly=true']);
+});
+
+test('the index ranks archetypes by appearances or series win rate, names each champion archetype and the best cards in hand', async () => {
+  listed = [
+    { id: 'done', name: 'Liga del lunes', format: 'Pioneer', status: 'finished', capacity: 16, registeredCount: 16, playerCount: 15,
+      createdAt: Date.UTC(2026, 11, 1), champion: { name: 'Luna', archetype: 'Humans', colors: ['W'] } },
+    { id: 'open', name: 'Liga del martes', format: 'Pioneer', status: 'registration', capacity: 8, registeredCount: 3 },
+  ];
+  const { view } = mount('/tournaments', cup);
+  const table = await view.findByRole('table');
+  const order = () => within(table).getAllByRole('rowheader').map((cell) => cell.textContent);
+  expect(order()).toEqual(['UW Control', 'Other - Aggro', 'Humans']);
+  fireEvent.click(view.getByRole('button', { name: 'Win rate' }));
+  expect(order()).toEqual(['Humans', 'Other - Aggro', 'UW Control']);
+  expect(within(table).getByText('83%')).toBeTruthy();
+  const done = view.getByRole('link', { name: /Liga del lunes/ });
+  expect(done.textContent).toContain('15 players');
+  expect(done.textContent).toContain('Humans');
+  expect(done.textContent).toContain('Luna');
+  expect(view.getByRole('link', { name: /Liga del martes/ }).textContent).toContain('3 of 8 registered');
+  expect(view.getByText('Thalia, Guardian of Thraben')).toBeTruthy();
+  expect(view.getByText('75%')).toBeTruthy();
 });

@@ -1,5 +1,5 @@
 import { excludesQualityByEndCause } from './review-quality.mjs'
-import { archetypeColors } from './deck-performance-identity.mjs'
+import { archetypePalette } from './archetype-palette.mjs'
 import { registeredDecklists } from './tournament-decklists.mjs'
 import { ProductError } from './decks.mjs'
 import { declaredRuntime } from './player-runtime.mjs'
@@ -29,6 +29,15 @@ export async function entrants(db, id) {
     [id],
   )
   return rows.map((p) => ({ ...p, lastSeen: timestamp(p.lastSeen) }))
+}
+/** Whether every entry is an agent owned by a tournament admin. */
+export async function adminAgentsOnly(db, id) {
+  const { rows: [field] } = await db.query(
+    `SELECT count(*)>0 AND bool_and(e.player_id IS NOT NULL AND a.tournament_admin) AS only
+    FROM tournament_entries e JOIN accounts a ON a.id=e.owner_id WHERE e.tournament_id=$1`,
+    [id],
+  )
+  return field?.only === true
 }
 export async function pairings(db, id) {
   const { rows } = await db.query(
@@ -120,10 +129,15 @@ export async function view(db, t, actor, now, onlineMs) {
   const publishedSet = new Set(publishedIds.map((p) => p.entry_id))
   const published = players.filter((p) => publishedSet.has(p.id))
   const deckLists = await registeredDecklists(db, published.map(p => p.id))
-  const archetypes = new Map(deckLists.filter((d) => d.archetype).map((d) => [d.entryId, d.archetype]))
+  // A field made only of tournament admins' agents shows every archetype from registration on.
+  // Only the labels: decklists and statistics keep the publication timing.
+  const labelled = published.length < players.length && await adminAgentsOnly(db, t.id)
+    ? await registeredDecklists(db, players.map((p) => p.id))
+    : deckLists
+  const decks = new Map(labelled.filter((d) => d.archetype).map((d) => [d.entryId, d]))
   for (const entry of standings) {
-    const archetype = archetypes.get(entry.id)
-    if (archetype) Object.assign(entry, { archetype, colors: archetypeColors(archetype) })
+    const deck = decks.get(entry.id)
+    if (deck) Object.assign(entry, { archetype: deck.archetype, colors: archetypePalette(t.format, deck.archetype, [deck.cards]) })
   }
   const sides = new Map(players.map((p) => [p.id, String(p.engineName ?? '').trim().toLowerCase()]))
   const games = await pairingGames(db, t.id)

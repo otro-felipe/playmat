@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AgentModel } from '../ui/agentModel';
+import type { ManaColor } from '../ui/archetypeIdentity';
 
 export const tournamentApi = '/api/playtesting/tournaments';
 export const tournamentPath = (id: string) => '/tournaments/' + encodeURIComponent(id);
@@ -88,6 +89,12 @@ export interface Summary {
   status: TournamentStatus;
   roundNumber: number;
   voidedAt?: number | null;
+  /** list rows only */
+  createdAt?: number;
+  /** players who took part, once finished */
+  playerCount?: number;
+  /** the champion and the archetype that won, once finished */
+  champion?: { name: string | null; archetype: string | null; colors: ManaColor[] | null };
 }
 export interface Tournament extends Summary {
   cut: 'auto' | 'none';
@@ -193,4 +200,41 @@ export function useTournament(id: string) {
     return () => source.close();
   }, [id, client, url]);
   return query;
+}
+
+/** One archetype of the finished tournaments: how often it entered and how its series ended (mirrors aside). */
+export interface MetaArchetype {
+  name: string;
+  colors: ManaColor[] | null;
+  appearances: number;
+  series: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  mirrors: number;
+  winRate: number | null;
+}
+/** A nonland card and how often the kept opening hands holding it won. */
+export interface MetaCard {
+  name: string;
+  games: number;
+  wins: number;
+  winRate: number;
+}
+export interface TournamentMeta {
+  formats: string[];
+  format: string | null;
+  tournaments: number;
+  series: number;
+  hands: number;
+  minHands?: number;
+  archetypes: MetaArchetype[];
+  cards: MetaCard[];
+}
+export function useTournamentMeta() {
+  return useQuery({
+    queryKey: ['tournament-meta'],
+    queryFn: ({ signal }) => request<TournamentMeta>(tournamentApi + '/meta', undefined, signal),
+    staleTime: 60_000,
+  });
 }

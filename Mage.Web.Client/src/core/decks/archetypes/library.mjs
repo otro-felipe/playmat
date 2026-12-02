@@ -85,6 +85,12 @@ const namedPalettes = {
   'the rock (golgari control)': 'BG', 'arclight phoenix': 'UR', 'red deck wins': 'R', '5c legends aggro': 'WUBRG',
   'niv-mizzet reborn': 'WUBRG', 'lotus field': 'G', 'greasefang parhelion': 'WB', winota: 'WR',
   'zur, eternal schemer': 'WUB',
+  // Audited 2026-12-02 against the Thoughtseize tournament lists and MTGTop8 samples.
+  'amalia life': 'WB', humans: 'W', 'retraction helix': 'UB', 'archfiend alteration': 'UB', creativity: 'UR',
+  // Settled shells of the remaining named MTGTop8 Pioneer archetypes. An archetype without a palette
+  // here is drawn in the colors its lists' lands produce.
+  auras: 'WG', copycat: 'WUR', merfolk: 'UG', 'nexus fog': 'UG', 'omnath ramp': 'WURG', 'fires of invention': 'WUR',
+  goblins: 'R', elves: 'G',
 }
 
 /** The archetype's colors in WUBRG order, or null when its name carries none. */

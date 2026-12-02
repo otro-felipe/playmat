@@ -1,4 +1,5 @@
 import { attendanceStructureRanges } from './tournament-preview.mjs'
+import { tournamentMeta } from './tournament-meta.mjs'
 import { isUuid, ProductError } from './decks.mjs'
 import { ownedPlayer } from './tournament-access.mjs'
 import { clientKey, createConcurrencyLimit, createLimits } from './limits.mjs'
@@ -133,6 +134,17 @@ export function createTournamentRoutes({
     interval.unref()
   }
 
+  // The metagame changes only when a tournament finishes; one read a minute serves every visitor.
+  const metaCache = new Map()
+  async function readMeta(format) {
+    const cached = metaCache.get(format)
+    if (cached && Date.now() - cached.at < 60_000) return cached.value
+    const value = await tournamentMeta(pool, { format })
+    if (metaCache.size > 20) metaCache.clear()
+    metaCache.set(format, { at: Date.now(), value })
+    return value
+  }
+
   async function route(req, res, url) {
     if (url.pathname !== base && !url.pathname.startsWith(base + '/')) return false
     const segments = url.pathname.slice(base.length).split('/').filter(Boolean)
@@ -156,6 +168,8 @@ export function createTournamentRoutes({
           ...(actor?.canCreateTournament && { attendanceStructures: attendanceStructureRanges }),
         })
       else send(res, 201, await tournaments.create(actor, await inputObject(req)))
+    } else if (id === 'meta' && segments.length === 1 && read) {
+      send(res, 200, await readMeta(url.searchParams.get('format') || null))
     } else if (id === 'profile' && segments.length === 2 && read && /^[a-z0-9_-]{3,24}$/i.test(operation)) {
       send(res, 200, await tournaments.profile(operation))
     } else if (id === 'table' && segments.length === 2 && isUuid(operation) && read && actor) {
