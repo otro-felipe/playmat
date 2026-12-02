@@ -7,7 +7,7 @@ import { useCardImage } from '../../core/images/useCardImage';
 import { tournamentPath, type MetaArchetype, type MetaCard, type Summary, type TournamentMeta } from './tournamentApi';
 import styles from './TournamentIndex.module.css';
 
-type Order = 'appearances' | 'winRate';
+type Order = 'series' | 'winRate';
 const RECENT_EVENTS = 10;
 
 const percent = (value: number) => formatNumber(value, { style: 'percent', maximumFractionDigits: 0 });
@@ -16,15 +16,15 @@ function sortArchetypes(rows: MetaArchetype[], order: Order) {
   const rate = (row: MetaArchetype) => row.winRate ?? -1;
   return [...rows].sort((a, b) =>
     order === 'winRate'
-      ? rate(b) - rate(a) || b.series - a.series || b.appearances - a.appearances || a.name.localeCompare(b.name)
-      : b.appearances - a.appearances || rate(b) - rate(a) || a.name.localeCompare(b.name),
+      ? rate(b) - rate(a) || b.series - a.series || a.name.localeCompare(b.name)
+      : b.series - a.series || rate(b) - rate(a) || a.name.localeCompare(b.name),
   );
 }
 
-/** Every archetype of the finished tournaments, top to bottom, by appearances or by series win rate. */
+/** Every archetype of the finished tournaments, by its Bo3 series (mirrors aside) or by the share of them it won. */
 export function MetaBreakdown({ meta }: { meta: TournamentMeta }) {
   const t = useT();
-  const [order, setOrder] = useState<Order>('appearances');
+  const [order, setOrder] = useState<Order>('series');
   const rows = useMemo(() => sortArchetypes(meta.archetypes, order), [meta.archetypes, order]);
   return (
     <section className={styles.panel} aria-labelledby="meta-heading">
@@ -36,9 +36,9 @@ export function MetaBreakdown({ meta }: { meta: TournamentMeta }) {
       {rows.length ? (
         <>
           <div className={styles.sorter} role="group" aria-label={t('cup.metaSort')}>
-            {(['appearances', 'winRate'] as const).map((key) => (
+            {(['series', 'winRate'] as const).map((key) => (
               <button key={key} type="button" aria-pressed={order === key} onClick={() => setOrder(key)}>
-                {t(key === 'appearances' ? 'cup.metaAppearances' : 'cup.metaWinRate')}
+                {t(key === 'series' ? 'cup.metaSeries' : 'cup.metaWinRate')}
               </button>
             ))}
           </div>
@@ -46,7 +46,7 @@ export function MetaBreakdown({ meta }: { meta: TournamentMeta }) {
             <thead>
               <tr>
                 <th scope="col">{t('cup.metaArchetype')}</th>
-                <th scope="col" aria-sort={order === 'appearances' ? 'descending' : 'none'}>{t('cup.metaAppearances')}</th>
+                <th scope="col" aria-sort={order === 'series' ? 'descending' : 'none'}>{t('cup.metaSeries')}</th>
                 <th scope="col" aria-sort={order === 'winRate' ? 'descending' : 'none'}>{t('cup.metaWinRate')}</th>
               </tr>
             </thead>
@@ -61,7 +61,7 @@ export function MetaBreakdown({ meta }: { meta: TournamentMeta }) {
                         <span>{row.name}</span>
                       </span>
                     </th>
-                    <td className={styles.count}>{row.appearances}</td>
+                    <td className={styles.count}>{row.series}</td>
                     <td
                       className={styles.rate}
                       title={t('cup.metaRecord', { wins: row.wins, losses: row.losses, draws: row.draws, series: row.series })}

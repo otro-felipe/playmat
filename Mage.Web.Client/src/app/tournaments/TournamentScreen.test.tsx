@@ -422,7 +422,7 @@ test('[PM-REVIEW-API-13] the owner of both entries loads just the focused verdic
   expect(reviewCalls()).toEqual(['/api/playtesting/review/games/g1?archiveOnly=true']);
 });
 
-test('the index ranks archetypes by appearances or series win rate, names each champion archetype and the best cards in hand', async () => {
+test('the index ranks archetypes by Bo3 series or series win rate, names each champion archetype and the best cards in hand', async () => {
   listed = [
     { id: 'done', name: 'Liga del lunes', format: 'Pioneer', status: 'finished', capacity: 16, registeredCount: 16, playerCount: 15,
       createdAt: Date.UTC(2026, 11, 1), champion: { name: 'Luna', archetype: 'Humans', colors: ['W'] } },
@@ -432,6 +432,9 @@ test('the index ranks archetypes by appearances or series win rate, names each c
   const table = await view.findByRole('table');
   const order = () => within(table).getAllByRole('rowheader').map((cell) => cell.textContent);
   expect(order()).toEqual(['UW Control', 'Other - Aggro', 'Humans']);
+  // the count is Bo3 series played (20), not decks registered (9)
+  expect(within(table).getByRole('rowheader', { name: 'UW Control' }).closest('tr')?.textContent).toContain('20');
+  expect(within(table).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['Archetype', 'Matches', 'Win rate']);
   fireEvent.click(view.getByRole('button', { name: 'Win rate' }));
   expect(order()).toEqual(['Humans', 'Other - Aggro', 'UW Control']);
   expect(within(table).getByText('83%')).toBeTruthy();
