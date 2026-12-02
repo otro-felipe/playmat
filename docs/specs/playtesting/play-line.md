@@ -30,7 +30,7 @@ A single guide request loads the core guide, well under client tool-output limit
 
 ### PM-LINE-STRATEGY-1 — Reach the same matchup advice
 
-A fresh match or tournament pilot discovers `matchup-strategy` in the core bundle and can read it before making material tactical decisions. Coaching and the authorized replay prompt point to or include the same source. A tournament seat's assignment includes the name, revision and known archetype of its own registered list. The assignment never publishes the opponent's deck metadata before normal publication. A missing archetype leaves the variant's strategy uncertain.
+A fresh match or tournament pilot discovers `matchup-strategy` in the core bundle and can read it before making material tactical decisions. Coaching and the authorized replay prompt point to or include the same source. A tournament seat's private check-in and assignment include the deck ID, name, revision and known archetype of its own registered list. The ID and revision identify the frozen tournament registration. The public board and other seats do not receive the private deck ID. A missing archetype leaves the variant's strategy uncertain. The [tournament registration scenario](../../../ops/playtesting/product/tournaments.test.mjs) `[PM-LINE-STRATEGY-1] check-in reads only the requesting seat’s frozen registered variant` covers this boundary.
 
 ## Live playtest acceptance
 

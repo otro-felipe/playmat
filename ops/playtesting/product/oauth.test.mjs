@@ -2062,6 +2062,7 @@ test('[CUP-AC-005] an organizer can start exactly the expected connected players
   await db.connect()
   t.after(() => db.end())
   const players = []
+  const deckIds = Array.from({ length: 8 }, () => randomUUID())
   for (let i = 0; i < 8; i++) {
     const name = 'Start Pilot ' + i
     const profile = await post('/api/playtesting/players', owner, { displayName: name, mcpEnabled: true })
@@ -2069,8 +2070,8 @@ test('[CUP-AC-005] an organizer can start exactly the expected connected players
     const { playerId, engineName } = await profile.json()
     players.push(playerId)
     await db.query(`INSERT INTO tournament_entries(tournament_id,owner_id,player_id,name,owner_name,engine_name,deck_id,deck_revision,deck_name,last_seen)
-      VALUES ($1,$2,$3,$4,'StartOrganizer',$5,'fixture-deck',1,'Fixture',$6)`,
-    [tournamentId, ownerId, playerId, name, engineName, i === 7 ? Date.now() - 120_000 : Date.now()])
+      VALUES ($1,$2,$3,$4,'StartOrganizer',$5,$6,1,'Fixture',$7)`,
+    [tournamentId, ownerId, playerId, name, engineName, deckIds[i], i === 7 ? Date.now() - 120_000 : Date.now()])
   }
   const profileGrant = await authorizePilot(f, owner, 'play', players[0])
   const { createMcpServer } = await import('../mcp/src/server.mjs')
@@ -2112,12 +2113,18 @@ test('[CUP-AC-005] an organizer can start exactly the expected connected players
   assert.equal((await start(ownerClient, { ...args, playerId: players[0] })).isError, true)
   assert.equal((await post(root + '/' + tournamentId + '/start', owner, args)).status, 403)
   await denied(await connect(noConsent), 'forbidden')
-  await denied(await connect(profileGrant), 'forbidden')
+  const profileClient = await connect(profileGrant)
+  await denied(profileClient, 'forbidden')
+  const checkIn = await profileClient.callTool({ name: 'wait_for_next_round', arguments: { tournamentId, waitMs: 0 } })
+  assert.equal(checkIn.isError, false)
+  assert.deepEqual(data(checkIn).registeredDeck, { deckId: deckIds[0], name: 'Fixture', revision: 1, archetype: null })
+  assert.ok(deckIds.slice(1).every(id => !JSON.stringify(data(checkIn)).includes(id)))
   await denied(await connect(outsider), 'not_found')
   await denied(ownerClient, 'attendance_changed')
   let board = await (await f.request(root + '/' + tournamentId)).json()
   assert.equal(board.status, 'registration')
   assert.deepEqual(board.pairings, [])
+  assert.ok(deckIds.every(id => !JSON.stringify(board).includes(id)))
   await db.query('UPDATE tournament_entries SET last_seen=$2 WHERE tournament_id=$1', [tournamentId, Date.now()])
   const first = await Promise.all([start(ownerClient), start(ownerClient)])
   for (const result of first) assert.equal(result.isError, false)

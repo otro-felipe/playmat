@@ -319,18 +319,26 @@ dbTest('[CUP-AC-010] explicit cut settings validate and replay without changing 
 dbTest('[PM-LINE-STRATEGY-1] check-in reads only the requesting seat’s frozen registered variant', async (t) => {
   const fixture = await scheduledFixture(t, 4, { cut: 'none' })
   const [first, second] = fixture.actors
+  const firstDeckId = randomUUID(), secondDeckId = randomUUID()
+  await fixture.service.join(fixture.id, first, { deckId: firstDeckId })
+  await fixture.service.join(fixture.id, second, { deckId: secondDeckId })
+  const checkIn = await fixture.service.wait(fixture.id, first)
+  assert.equal(checkIn.state, 'registration')
+  assert.equal(checkIn.registeredDeck.deckId, firstDeckId)
   await fixture.pool.query("UPDATE tournament_entries SET opening_archetype='Mono Green' WHERE player_id=$1", [first.playerId])
   await fixture.pool.query("UPDATE tournament_entries SET deck_name='Other pilot list', opening_archetype='Other' WHERE player_id=$1", [second.playerId])
   fixture.deck.name = 'Later library revision'
   fixture.deck.revision = 2
   await fixture.open()
   const receipt = await fixture.service.wait(fixture.id, first)
-  assert.deepEqual(receipt.registeredDeck, { name: 'Secret list', revision: 1, archetype: 'Mono Green' })
+  assert.deepEqual(receipt.registeredDeck, { deckId: firstDeckId, name: 'Secret list', revision: 1, archetype: 'Mono Green' })
   assert.equal(receipt.opponent?.registeredDeck, undefined)
   assert.ok(!JSON.stringify(receipt).includes('Other pilot list'))
+  assert.ok(!JSON.stringify(receipt).includes(secondDeckId))
   assert.deepEqual((await fixture.service.wait(fixture.id, second)).registeredDeck,
-    { name: 'Other pilot list', revision: 1, archetype: null })
-  assert.ok((await fixture.service.get(fixture.id)).standings.every(row => !('registeredDeck' in row)))
+    { deckId: secondDeckId, name: 'Other pilot list', revision: 1, archetype: null })
+  const publicBoard = JSON.stringify(await fixture.service.get(fixture.id))
+  for (const privateValue of ['registeredDeck', firstDeckId, secondDeckId]) assert.ok(!publicBoard.includes(privateValue))
 })
 
 dbTest('a field of tournament admins’ agents shows archetypes in the tournament view only', async (t) => {
