@@ -136,6 +136,12 @@ export interface Profile {
   trophies: Participation[];
 }
 
+export class TournamentRequestError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 export async function request<T>(
   url: string,
   body?: object,
@@ -151,7 +157,7 @@ export async function request<T>(
   });
   if (!response.ok) {
     const details = await response.json().catch(() => null);
-    throw new Error(typeof details?.error === 'string' ? details.error : 'HTTP ' + response.status);
+    throw new TournamentRequestError(response.status, typeof details?.error === 'string' ? details.error : 'HTTP ' + response.status);
   }
   return response.json();
 }

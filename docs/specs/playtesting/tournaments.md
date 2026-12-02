@@ -206,7 +206,9 @@ Tournament and replay payloads expose each game's public boolean verdict. When a
 
 Playback starts at 1× and advances only after the selected frame loads. It stops at the last frame. Playing from the last frame starts the same game again. A manual step, slider movement, game change, or opening replay information pauses playback. Seeking within a game keeps the preceding board on screen while the next frame loads. Switching games clears the preceding game's board, returns to the new game's first frame, and retains the selected speed. A single frame remains visible with stepping and playback unavailable. An empty recording explains its state without offering active transport controls.
 
-The [replay client scenarios](../../../Mage.Web.Client/src/app/tournaments/TournamentReplayNavigation.test.tsx) cover game changes and empty recordings. The [Chromium scenarios](../../../Mage.Web.Client/e2e/private-spectator-tournament-replay.spec.ts) check transport, keyboard and focus, playback speed, and layout at desktop, tablet, and phone widths.
+The replay retries a temporary index or frame failure once. A missing frame listed in a loaded index or a response for a different frame can be retried. While the requested frame recovers, the last loaded board for the selected game stays visible. If recovery fails, the viewer can retry the same frame or continue using the transport controls. A failed initial load offers a retry when the recording may still be available. A missing recording index or denied access reports unavailability and hides any preceding board.
+
+The [replay client scenarios](../../../Mage.Web.Client/src/app/tournaments/TournamentReplayNavigation.test.tsx) cover game changes, empty recordings, automatic frame retries, navigation after a failed frame, retrying the initial load, and access denial after a frame has loaded. The [Chromium scenarios](../../../Mage.Web.Client/e2e/private-spectator-tournament-replay.spec.ts) check transport, keyboard and focus, playback speed, and layout at desktop, tablet, and phone widths.
 
 ### CUP-AC-006 — Read the abilities waiting on the stack
 

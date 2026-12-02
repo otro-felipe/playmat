@@ -9,7 +9,7 @@ import { SpectatorFrame } from '../spectator/SpectatorFrame';
 import { PublicBroadcast } from '../ui/usePlayerIdentity';
 import { Button, ButtonLink, IconButton } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
-import { request, tournamentApi, tournamentPath, useTournament, type Entry, type Tournament } from './tournamentApi';
+import { request, tournamentApi, tournamentPath, TournamentRequestError, useTournament, type Entry, type Tournament } from './tournamentApi';
 import { entryArchetype, pairingQualityOwner } from './tournamentEntries';
 import { ArchetypeLabel, ArchetypeMark } from '../ui/Archetype';
 import { archetypeIdentity, archetypeStyle } from '../ui/archetypeIdentity';
@@ -66,8 +66,21 @@ type Capture = {
 };
 type ReplayGame = { gameId: string; gameNumber: number; frameCount: number; capture: Capture; goodQuality?: boolean };
 type ReplayIndex = { officialResult: OfficialResult | null; games: ReplayGame[] };
+type ReplayFrame = SpectatorSnapshot & { revision: number };
 const playbackSpeeds = [0.5, 1, 2, 4];
 const frameDelayMs = 1100;
+
+function retryReplay(failureCount: number, error: Error, knownFrame = false) {
+  if (failureCount > 0) return false;
+  if (!(error instanceof TournamentRequestError)) return error instanceof TypeError || error instanceof SyntaxError;
+  return (knownFrame && error.status === 404) || error.status === 408 || error.status === 429 || error.status >= 500;
+}
+
+function replayUnavailable(error: Error | null, knownFrame = false) {
+  return error instanceof TournamentRequestError && (
+    [401, 403, 410].includes(error.status) || (!knownFrame && error.status === 404)
+  );
+}
 
 const markOf = (cup: Tournament, entry: Entry) => {
   const { name, colors } = entryArchetype(cup, entry);
@@ -216,7 +229,7 @@ function Replay({ endpoint, back, cup, qualityOwner }: { endpoint: string; back:
   const [selectedGame, setGame] = useState<string>();
   const [decksOpen, setDecksOpen] = useState(false);
   const decksButton = useRef<HTMLButtonElement>(null);
-  const [requestedFrame, setFrame] = useState(0);
+  const [seek, setSeek] = useState<{ frame: number; previous?: ReplayFrame }>({ frame: 0 });
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -224,42 +237,65 @@ function Replay({ endpoint, back, cup, qualityOwner }: { endpoint: string; back:
   const index = useQuery({
     queryKey: [endpoint],
     queryFn: ({ signal }) => request<ReplayIndex>(endpoint, undefined, signal),
-    retry: false,
+    retry: retryReplay,
   });
-  const games = index.data?.games ?? [];
+  const games = replayUnavailable(index.error) ? [] : index.data?.games ?? [];
   // A table's game rows link here with ?game=N; the viewer's own choice wins once made.
   const game = games.find(({ gameId }) => gameId === selectedGame)
     ?? games.find(({ gameNumber }) => String(gameNumber) === search.get('game')) ?? games[0];
   const count = game?.frameCount ?? 0;
   const last = Math.max(0, count - 1);
-  const frameIndex = Math.min(requestedFrame, last);
-  const frame = useQuery<SpectatorSnapshot>({
+  const frameIndex = Math.min(seek.frame, last);
+  const frame = useQuery<ReplayFrame>({
     queryKey: [endpoint, game?.gameId, frameIndex],
     enabled: !!game?.frameCount,
-    placeholderData: previous => previous?.gameId === game?.gameId ? previous : undefined,
-    queryFn: ({ signal }) =>
-      request<SpectatorSnapshot>(
+    queryFn: async ({ signal }) => {
+      const snapshot = await request<ReplayFrame>(
         endpoint + '?gameId=' + encodeURIComponent(game!.gameId) + '&frame=' + frameIndex,
         undefined,
         signal,
-      ),
-    retry: false,
+      );
+      if (!snapshot?.view || snapshot.gameId !== game!.gameId || snapshot.revision !== frameIndex) {
+        throw new TournamentRequestError(502, 'Replay frame does not match its request');
+      }
+      return snapshot;
+    },
+    retry: (failureCount, error) => retryReplay(failureCount, error, true),
     gcTime: 5000,
   });
+  const loaded = frame.data;
+  const requestState = count ? frame : index;
+  const unavailable = replayUnavailable(requestState.error, Boolean(count));
+  const current = unavailable ? undefined : loaded ?? (seek.previous?.gameId === game?.gameId ? seek.previous : undefined);
   useEffect(() => {
-    if (!playing || !frame.data?.view || frame.isPlaceholderData || frameIndex >= last) return;
+    if (!playing || !loaded || frame.isError || frameIndex >= last) return;
     const timer = window.setTimeout(() => {
       const next = frameIndex + 1;
-      setFrame(next);
+      setSeek({ frame: next, previous: loaded });
       if (next === last) setPlaying(false);
     }, frameDelayMs / speed);
     return () => window.clearTimeout(timer);
-  }, [frame.data, frame.isPlaceholderData, frameIndex, last, playing, speed]);
-  const current = frame.data;
+  }, [loaded, frame.isError, frameIndex, last, playing, speed]);
   const official = index.data?.officialResult;
   const position = count ? frameIndex + 1 : 0;
   const canPlay = count > 1;
-  const isPlaying = playing && frameIndex < last;
+  const isPlaying = playing && frameIndex < last && !frame.isError;
+  const retryableFailure = requestState.isError && !unavailable;
+  const retrying = requestState.isFetching && requestState.failureCount > 0;
+  const status = retryableFailure
+    ? t(count ? 'cup.replayFrameFailed' : 'cup.replayLoadFailed', { position })
+    : retrying ? t(count ? 'cup.replayFrameRetrying' : 'cup.replayLoadRetrying', { position })
+      : current ? null : t(requestState.isPending || requestState.isFetching ? 'cup.loading' : 'cup.noFrames');
+  const retryNotice = status && (
+    <div className={current ? replayStyles.notice : styles.inner}>
+      <span role="status">{status}{current && !loaded &&
+        <> {t('cup.replayFrameShown', { position: current.revision + 1 })}</>}</span>
+      {retryableFailure && <Button size="sm" variant="quiet" className={replayStyles.retry} onClick={() => {
+        setPlaying(false);
+        void requestState.refetch();
+      }}>{t('cup.retry')}</Button>}
+    </div>
+  );
   const canShowInfo = Boolean(official || game?.capture || current?.facts?.length);
   const seats = seatsOf(cup, official);
   const accents = cup && official ? Object.fromEntries((['a', 'b'] as const).flatMap((side) => {
@@ -271,11 +307,16 @@ function Replay({ endpoint, back, cup, qualityOwner }: { endpoint: string; back:
   const title = t('cup.replayTitle');
   function seekTo(next: number) {
     setPlaying(false);
-    setFrame(next);
+    setSeek({ frame: next, previous: current });
+  }
+  function chooseGame(gameId: string) {
+    setGame(gameId);
+    setPlaying(false);
+    setSeek({ frame: 0 });
   }
   function togglePlayback() {
     if (frameIndex === last) {
-      setFrame(0);
+      setSeek({ frame: 0, previous: current });
       setPlaying(true);
     } else {
       setPlaying(!isPlaying);
@@ -300,7 +341,7 @@ function Replay({ endpoint, back, cup, qualityOwner }: { endpoint: string; back:
               </h1>
             ) : <h1 className={replayStyles.replayTitle}>{title}</h1>}
             <select className={replayStyles.select} aria-label={t('cup.replayGame')} value={game?.gameId ?? ''}
-              disabled={!game} onChange={event => { setGame(event.target.value); seekTo(0); }}>
+              disabled={!game} onChange={event => chooseGame(event.target.value)}>
               {!game && <option value="">{t('cup.replayGame')}</option>}
               {games.map((item, i) => <option key={item.gameId} value={item.gameId}>{t('cup.game', { n: item.gameNumber ?? i + 1 })}</option>)}
             </select>
@@ -316,7 +357,7 @@ function Replay({ endpoint, back, cup, qualityOwner }: { endpoint: string; back:
               <IconButton label={t('cup.replayPrevious')} icon={<StepBack size={18} />} className={replayStyles.icon}
                 disabled={frameIndex <= 0} onClick={() => seekTo(frameIndex - 1)} />
               <IconButton label={t(isPlaying ? 'cup.stopReplay' : 'cup.playReplay')} icon={isPlaying ? <Pause size={18} /> : <Play size={18} />}
-                className={`${replayStyles.icon} ${replayStyles.play}`} disabled={!canPlay} onClick={togglePlayback} />
+                className={`${replayStyles.icon} ${replayStyles.play}`} disabled={!canPlay || frame.isError} onClick={togglePlayback} />
               <IconButton label={t('cup.replayNext')} icon={<StepForward size={18} />} className={replayStyles.icon}
                 disabled={frameIndex >= last} onClick={() => seekTo(frameIndex + 1)} />
             </div>
@@ -330,21 +371,18 @@ function Replay({ endpoint, back, cup, qualityOwner }: { endpoint: string; back:
               {playbackSpeeds.map(rate => <option key={rate} value={rate}>{t('cup.replayRate', { rate })}</option>)}
             </select>
           </div>
+          {current && retryNotice}
         </div> }}
       >
         {current?.view && current.gameId ? (
           <SeatAccents.Provider value={accents}>
             <ProjectedBoard frame={current} gameId={current.gameId} />
           </SeatAccents.Provider>
-        ) : (
-          <p role="status" className={styles.inner}>
-            {t(index.isPending || (game && frame.isFetching) ? 'cup.loading' : 'cup.noFrames')}
-          </p>
-        )}
+        ) : retryNotice}
       </SpectatorFrame>
       <Dialog open={infoOpen} onOpenChange={setInfoOpen} title={t('cup.replayClosing')} returnFocusRef={infoButton} width="lg">
         <ReplayInfo official={official} games={games} current={game} cup={cup} qualityOwner={infoOpen ? qualityOwner : undefined}
-          choose={(gameId) => { setGame(gameId); seekTo(0); setInfoOpen(false); }} />
+          choose={(gameId) => { chooseGame(gameId); setInfoOpen(false); }} />
         {current?.view && <TournamentFrameEvidence facts={current.facts} />}
       </Dialog>
       <Dialog open={decksOpen} onOpenChange={setDecksOpen} title={t('cup.replayDecks')} returnFocusRef={decksButton} width="xl">

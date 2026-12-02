@@ -126,6 +126,20 @@
   white-space: nowrap;
 }
 
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
+.retry {
+  min-height: var(--replay-control, 44px);
+  justify-self: start;
+}
+
 @media (max-width: 650px) {
   .controls { --replay-control: 44px; }
   .context, .playback, .pairing { gap: var(--space-1); }
