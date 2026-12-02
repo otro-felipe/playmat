@@ -31,17 +31,22 @@ function validId(id) {
   if (!isUuid(id)) throw new ProductError(404, 'Tournament not found')
 }
 
-function structureSettings(input, format) {
+function structureSettings(input, format, capacity) {
+  const topCut = input.topCut ?? null
+  if (topCut != null && (![0, 2, 4, 8, 16].includes(topCut) || topCut > capacity))
+    throw new ProductError(400, 'Choose a supported top cut within the tournament capacity')
+  if (topCut != null && input.cut != null)
+    throw new ProductError(400, 'Choose an exact top cut or an attendance cut')
   const template = input.template ?? 'attendance',
-    cut = input.cut ?? 'auto'
+    cut = input.cut ?? (topCut === 0 ? 'none' : 'auto')
   if (!['attendance', 'worlds'].includes(template) || !['auto', 'none'].includes(cut))
     throw new ProductError(400, 'Choose a tournament structure')
-  if (template === 'worlds' && (format !== 'Standard' || cut !== 'auto'))
+  if (template === 'worlds' && (format !== 'Standard' || cut !== 'auto' || topCut != null))
     throw new ProductError(400, 'Worlds uses Standard and a Top 8')
   const rounds = input.swissRounds == null ? null : integral(input.swissRounds, 1, 14, 'number of Swiss rounds')
-  if (rounds != null && (template === 'worlds' || cut !== 'none'))
-    throw new ProductError(400, 'Custom rounds are available for rounds-only events')
-  return { template, cut, rounds }
+  if (rounds != null && (template === 'worlds' || (cut === 'auto' && topCut == null)))
+    throw new ProductError(400, 'Custom rounds require rounds only or an exact top cut')
+  return { template, cut, rounds, topCut }
 }
 
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -51,16 +56,19 @@ function creationSettings(input) {
     format = normalizeFormat(input.format)
   if (!name || name.length > 100 || !format)
     throw new ProductError(400, 'Choose a tournament name and Constructed format')
-  const { template, cut, rounds } = structureSettings(input, format)
-  if (template === 'worlds' && input.coaching === true) throw new ProductError(400, 'Worlds requires autonomous play')
   const capacity = integral(input.capacity ?? 32, 2, 512, 'capacity')
+  const { template, cut, rounds, topCut } = structureSettings(input, format, capacity)
+  if (template === 'worlds' && input.coaching === true) throw new ProductError(400, 'Worlds requires autonomous play')
   const swiss = input.swissBestOf ?? 3,
     playoff = input.playoffBestOf ?? (template === 'worlds' ? 5 : 3)
   if (![3, 5].includes(swiss) || ![3, 5].includes(playoff))
     throw new ProductError(400, 'Choose best of three or five')
   const maxAgents = integral(input.maxAgentsPerOwner ?? capacity, 1, capacity, 'maximum agents per owner')
   const rest = integral(input.breakMinutes ?? 5, 0, 1440, 'round break')
-  return [name, format, template, cut, capacity, rounds, swiss, playoff, maxAgents, input.coaching === true, rest]
+  return {
+    settings: [name, format, template, cut, capacity, rounds, swiss, playoff, maxAgents, input.coaching === true, rest],
+    topCut,
+  }
 }
 
 export function createTournamentService(
@@ -90,15 +98,17 @@ export function createTournamentService(
       if ((requestId !== undefined || actor.agent) && !(typeof requestId === 'string' && uuidV4.test(requestId))) {
         throw new ProductError(400, 'Provide a UUID version 4 creation request ID')
       }
-      const settings = creationSettings(input)
+      const { settings, topCut } = creationSettings(input)
       // Fingerprint the initial, normalized settings; organizers can edit the structure after creation.
-      const hash = requestId ? createHash('sha256').update(JSON.stringify(settings)).digest('hex') : null
+      // Preserve the original fingerprint for requests created before exact cuts were added.
+      const creation = topCut == null ? settings : [...settings, topCut]
+      const hash = requestId ? createHash('sha256').update(JSON.stringify(creation)).digest('hex') : null
       const { rows: [created] } = await db.query(
         `INSERT INTO tournaments(organizer_id,creation_request_id,creation_request_hash,created_at,
-          name,format,template,cut,capacity,requested_rounds,swiss_best_of,playoff_best_of,max_agents_per_owner,coaching,break_minutes)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+          name,format,template,cut,capacity,requested_rounds,swiss_best_of,playoff_best_of,max_agents_per_owner,coaching,break_minutes,requested_cut_size)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
          ON CONFLICT (organizer_id,creation_request_id) WHERE creation_request_id IS NOT NULL DO NOTHING RETURNING *`,
-        [actor.accountId, requestId ?? null, hash, clock(), ...settings],
+        [actor.accountId, requestId ?? null, hash, clock(), ...settings, topCut],
       )
       if (created) return view(db, created, actor, clock(), onlineMs)
       const { rows: [previous] } = await db.query(
@@ -245,8 +255,10 @@ export function createTournamentService(
       throw new ProductError(409, 'The connected player count changed')
     if (present.length < 2 || (t.template === 'worlds' && present.length <= 8))
       throw new ProductError(409, 'Too few connected players for this structure')
+    if (present.length < (t.requested_cut_size ?? 0))
+      throw new ProductError(409, 'The exact top cut needs more connected players')
     const { swissRounds, cutSize } = tournamentStructure(
-      { template: t.template, cut: t.cut, swissRounds: t.requested_rounds },
+      { template: t.template, cut: t.cut, swissRounds: t.requested_rounds, topCut: t.requested_cut_size },
       present.length,
     )
     await db.query("UPDATE tournament_entries SET state='absent' WHERE tournament_id=$1", [t.id])
@@ -373,10 +385,13 @@ export function createTournamentService(
       if (input.action === 'start' && t.status === 'registration') {
         await startWithAttendance(db, t, now)
       } else if (input.action === 'structure' && t.status === 'registration') {
-        const { template, cut, rounds } = structureSettings(input, t.format)
+        if (t.requested_cut_size != null && !Object.hasOwn(input, 'topCut'))
+          throw new ProductError(409, 'Include the exact top cut when editing this structure, or clear it explicitly')
+        const { template, cut, rounds, topCut } = structureSettings(input, t.format, t.capacity)
         const changingTemplate = template !== t.template
         await db.query(
-          `UPDATE tournaments SET template=$2,cut=$3,requested_rounds=$4,swiss_best_of=$5,playoff_best_of=$6 WHERE id=$1`,
+          `UPDATE tournaments SET template=$2,cut=$3,requested_rounds=$4,swiss_best_of=$5,playoff_best_of=$6,
+            requested_cut_size=$7 WHERE id=$1`,
           [
             id,
             template,
@@ -384,6 +399,7 @@ export function createTournamentService(
             rounds,
             changingTemplate ? 3 : t.swiss_best_of,
             changingTemplate ? (template === 'worlds' ? 5 : 3) : t.playoff_best_of,
+            topCut,
           ],
         )
       } else if (input.action === 'extend' && t.status === 'break') {

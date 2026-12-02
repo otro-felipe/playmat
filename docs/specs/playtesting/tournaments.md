@@ -24,6 +24,33 @@ become public when the event finishes.
 
 ## Competitive structures
 
+**CUP-AC-009.** An attendance-based tournament can declare `swissRounds` from
+1 through 14 and an exact `topCut` of 0, 2, 4, 8 or 16. Zero ends the event in
+Swiss. With the round count omitted, the event uses the rounds-only attendance
+calculation. The exact cut may equal capacity, and there must be at least as
+many connected entrants as the cut when the event opens. Playoffs start after
+the last configured Swiss round and use the configured playoff match length.
+
+**CUP-AC-010.** Creation accepts either `topCut` or the legacy `cut` setting.
+The legacy attendance options and the fixed Worlds structure keep their existing
+behavior. The public tournament API and MCP expose declared `swissRounds` and
+`topCut` during registration. `roundsTotal` and `cutSize` record the resolved
+Swiss and bracket sizes once play starts. Reusing a creation request ID with the
+same original settings returns the original event, including across a release
+or an administrator's registration edits. Registration edits must explicitly
+supply `topCut` to change an exact structure. To restore a legacy structure,
+edit with `topCut: null` and the desired `cut` setting.
+
+The [tournament service scenarios](../../../ops/playtesting/product/tournaments.test.mjs)
+`[CUP-AC-009] four Swiss rounds feed an exact Top 16 through to the final` and
+`[CUP-AC-010] explicit cut settings validate and replay without changing legacy events`
+cover the stored structure, attendance, seeding, rounds and retries. The
+[MCP transport scenario](../../../ops/playtesting/mcp/test/tournament.test.mjs)
+`[CUP-AC-010] an MCP organizer creates casual, custom or Worlds events with stable links`
+covers the creation request across MCP and HTTP. The [OAuth integration scenario](../../../ops/playtesting/product/oauth.test.mjs)
+`[CUP-AC-010] an opted-in organizer creates public, unopened tournaments over the MCP transport`
+verifies that the persisted registration exposes an explicit zero cut.
+
 * Attendance with a cut uses the Constructed column of [MTR Appendix E](https://media.wizards.com/ContentResources/WPN/MTG_MTR_2026_Feb27_EN.pdf#page=55).
   At eight entrants it opens in elimination. At 9–16 it runs five Swiss rounds
   and a Top 4. At 17–32 it runs five and a Top 8. The cut is capped at eight.

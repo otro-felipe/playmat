@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -224,6 +224,97 @@ async function scheduledFixture(t, count, config = {}) {
 }
 
 const dbTest = (title, run) => test(title, { skip: !process.env.PLAYMAT_TEST_DATABASE_URL }, run)
+
+dbTest('[CUP-AC-009] four Swiss rounds feed an exact Top 16 through to the final', async (t) => {
+  const fixture = await scheduledFixture(t, 16, { swissRounds: 4, topCut: 16, playoffBestOf: 5, breakMinutes: 0 })
+  const { service, id } = fixture
+  const registration = await service.get(id)
+  assert.equal(registration.status, 'registration')
+  assert.equal(registration.swissRounds, 4)
+  assert.equal(registration.topCut, 16)
+  assert.equal(registration.roundsTotal, 0)
+  assert.equal(registration.cutSize, 0)
+  assert.equal((await service.list()).find((event) => event.id === id).topCut, 16)
+  const lateSeat = fixture.actors.at(-1)
+  await fixture.pool.query('UPDATE tournament_entries SET last_seen=NULL WHERE player_id=$1', [lateSeat.playerId])
+  await assert.rejects(fixture.open(), { status: 409 })
+  assert.equal((await service.get(id)).status, 'registration')
+  assert.equal((await service.get(id)).pairings.length, 0)
+  await service.wait(id, lateSeat)
+  await fixture.open()
+  let finalists
+  let swissSeeds
+  for (const [index, tablesExpected] of [8, 8, 8, 8, 8, 4, 2, 1].entries()) {
+    const number = index + 1
+    const stage = number <= 4 ? 'swiss' : 'playoffs'
+    const view = await service.get(id)
+    assert.equal(view.roundNumber, number)
+    assert.equal(view.stage, stage)
+    assert.equal(view.roundsTotal, 4)
+    assert.equal(view.cutSize, 16)
+    const currentPairs = view.pairings.filter((pair) => pair.roundNumber === number)
+    assert.equal(currentPairs.length, tablesExpected)
+    if (number === 5) {
+      assert.deepEqual(currentPairs.map(({ a, b }) => [swissSeeds.get(a), swissSeeds.get(b)]), [
+        [1, 16], [8, 9], [4, 13], [5, 12], [2, 15], [7, 10], [3, 14], [6, 11],
+      ])
+    }
+    const tables = await service.pendingTables()
+    assert.equal(tables.length, tablesExpected)
+    finalists = currentPairs[0]
+    for (const table of tables) {
+      const tableId = randomUUID()
+      const bestOf = stage === 'swiss' ? 3 : 5
+      assert.equal(table.bestOf, bestOf)
+      await service.bindTable(id, table.pairingId, tableId)
+      await service.report(id, table.pairingId, { tableId, winsA: Math.ceil(bestOf / 2), winsB: 0, draws: 0 })
+    }
+    if (number === 4) {
+      const closedSwiss = await service.get(id)
+      swissSeeds = new Map(closedSwiss.standings.map(({ id, rank }) => [id, rank]))
+    }
+    await service.tick()
+  }
+  const finished = await service.get(id)
+  assert.equal(finished.status, 'finished')
+  assert.equal(finished.championId, finalists.a)
+  assert.equal(finished.pairings.length, 47)
+})
+
+dbTest('[CUP-AC-010] explicit cut settings validate and replay without changing legacy events', async (t) => {
+  const { service, owner, pool } = await scheduledFixture(t, 2, { cut: 'auto' })
+  const legacy = { requestId: randomUUID(), name: 'Legacy retry', format: 'Standard', capacity: 8, cut: 'none' }
+  const { id } = await service.create(owner, { ...legacy, requestId: undefined })
+  const oldSettings = [legacy.name, 'Standard', 'attendance', 'none', 8, null, 3, 3, 8, false, 5]
+  await pool.query('UPDATE tournaments SET creation_request_id=$2,creation_request_hash=$3 WHERE id=$1', [
+    id, legacy.requestId, createHash('sha256').update(JSON.stringify(oldSettings)).digest('hex'),
+  ])
+  assert.equal((await service.create(owner, legacy)).id, id)
+  assert.equal((await service.get(id)).topCut, null)
+
+  const explicit = { requestId: randomUUID(), name: 'Exact bracket', format: 'Pioneer', capacity: 16, swissRounds: 4, topCut: 8 }
+  for (const invalid of [
+    { topCut: 3 }, { topCut: 32 }, { topCut: 2.5 }, { capacity: 4 }, { cut: 'auto' }, { swissRounds: 0 }, { swissRounds: 15 },
+    { template: 'worlds', format: 'Standard' },
+  ]) await assert.rejects(service.create(owner, { ...explicit, ...invalid }), { status: 400 })
+  const created = await service.create(owner, explicit)
+  assert.equal(created.topCut, 8)
+  assert.equal(created.swissRounds, 4)
+  assert.equal((await service.create(owner, explicit)).id, created.id)
+  await assert.rejects(service.create(owner, { ...explicit, topCut: 4 }), { status: 409 })
+  const edited = await service.action(created.id, owner, { action: 'structure', topCut: 0, swissRounds: 3 })
+  assert.equal(edited.topCut, 0)
+  assert.equal(edited.cut, 'none')
+  assert.equal(edited.swissRounds, 3)
+  assert.equal((await service.create(owner, explicit)).id, created.id)
+  await assert.rejects(service.action(created.id, owner, { action: 'structure', cut: 'none', swissRounds: 5 }), { status: 409 })
+  assert.equal((await service.get(created.id)).swissRounds, 3)
+  assert.equal((await service.get(created.id)).topCut, 0)
+  const restoredLegacy = await service.action(created.id, owner, { action: 'structure', cut: 'auto', topCut: null })
+  assert.equal(restoredLegacy.topCut, null)
+  const resolved = tournamentStructure({ template: 'attendance', cut: 'auto', topCut: 4 }, 16)
+  assert.deepEqual(resolved, { swissRounds: 4, cutSize: 4 })
+})
 
 dbTest('[PM-LINE-STRATEGY-1] check-in reads only the requesting seat’s frozen registered variant', async (t) => {
   const fixture = await scheduledFixture(t, 4, { cut: 'none' })

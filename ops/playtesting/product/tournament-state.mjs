@@ -63,6 +63,8 @@ export function summary(t) {
     stage: t.stage,
     status: t.status,
     roundNumber: t.round_number,
+    swissRounds: t.requested_rounds,
+    topCut: t.requested_cut_size,
     roundsTotal: t.rounds_total,
     cutSize: t.cut_size,
     championId: t.champion_id,

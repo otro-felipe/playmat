@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { createMcpServer } from '../src/server.mjs'
 
-test('an organizer creates a casual or Worlds event from the MCP account connection and gets stable links', async t => {
+test('[CUP-AC-010] an MCP organizer creates casual, custom or Worlds events with stable links', async t => {
   const tournamentId = randomUUID(), connectionId = randomUUID()
   const owner = { accountId: randomUUID(), engineName: 'Organizer', connectionId, accountAgent: true, scopes: ['tournaments:manage'] }
   let actor = owner
@@ -67,13 +67,17 @@ test('an organizer creates a casual or Worlds event from the MCP account connect
     coaching: true, capacity: 16 }
   assert.equal((await call(custom)).isError, false)
   assert.deepEqual(calls.at(-1).body, custom)
-  for (const bad of [{ name: 'Missing key' }, { ...request, playerId: randomUUID() }, { ...request, capacity: 513 }])
+  const explicit = { requestId: randomUUID(), name: 'Exact bracket', capacity: 16, swissRounds: 4, topCut: 8 }
+  assert.equal((await call(explicit)).isError, false)
+  assert.deepEqual(calls.at(-1).body, { ...explicit, format: 'Standard', template: 'attendance' })
+  for (const bad of [{ name: 'Missing key' }, { ...request, playerId: randomUUID() }, { ...request, capacity: 513 },
+    { ...explicit, topCut: 3 }])
     assert.ok((await call(bad)).isError)
   for (actor of [{ ...owner, scopes: ['play'] }, { ...owner, playerId: randomUUID() }, { ...owner, connectionId: undefined },
     { ...owner, accountAgent: false }]) {
     assert.ok((await call(request)).isError)
   }
-  assert.equal(calls.length, 5, 'schema and authorization failures never reached product')
+  assert.equal(calls.length, 6, 'schema and authorization failures never reached product')
 })
 
 test('selected tournament seat survives join, resumed waits and library operations on the product boundary', async t => {
@@ -103,7 +107,8 @@ test('selected tournament seat survives join, resumed waits and library operatio
 test('public MCP tournament reads page standings, select a round and follow deck publication', async t => {
   const tournamentId = randomUUID(), entryId = randomUUID()
   const event = {
-    name: 'Practice', status: 'running', roundNumber: 2, standings: [{id: randomUUID()}, {id: entryId}],
+    name: 'Practice', status: 'playing', roundNumber: 2, swissRounds: 4, topCut: 8, roundsTotal: 4, cutSize: 8,
+    standings: [{id: randomUUID()}, {id: entryId}],
     pairings: [{roundNumber: 1}, {roundNumber: 2}], deckLists: [],
   }
   const server = createMcpServer({
@@ -128,6 +133,8 @@ test('public MCP tournament reads page standings, select a round and follow deck
   }
   const page = await read({offset: 1, limit: 1})
   assert.equal(page.total, 2)
+  assert.equal(page.swissRounds, 4)
+  assert.equal(page.topCut, 8)
   assert.deepEqual(page.standings, [{id: entryId}])
   assert.deepEqual((await read({section: 'pairings'})).pairings, [event.pairings[1]])
   assert.deepEqual((await read({section: 'pairings', roundNumber: 1})).pairings, [event.pairings[0]])

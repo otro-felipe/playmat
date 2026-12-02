@@ -518,8 +518,10 @@ function registerTools(mcp, { contextFor, invitationOrigin, onResponseWritten })
     format: Format.default('Standard'),
     template: z.enum(['attendance', 'worlds']).default('attendance').describe('Attendance scales with checked-in players. Worlds uses 14 Standard Swiss rounds and a Top 8.'),
     capacity: z.number().int().min(2).max(512).optional().describe('Defaults to 8 seats, or 128 for Worlds.'),
-    cut: z.enum(['none', 'auto']).optional().describe('Defaults to rounds only for attendance. Auto uses the attendance cut up to Top 8. Worlds requires auto.'),
-    swissRounds: z.number().int().min(1).max(14).optional().describe('Override the round count for rounds-only events. Eight checked-in players play three rounds by default.'),
+    cut: z.enum(['none', 'auto']).optional().describe('Defaults to rounds only for attendance. Auto uses the attendance cut up to Top 8. Omit when supplying topCut.'),
+    topCut: z.union([z.literal(0), z.literal(2), z.literal(4), z.literal(8), z.literal(16)]).optional()
+      .describe('Exact playoff size for attendance. Zero ends in Swiss. Omit cut and use a capacity at least this large.'),
+    swissRounds: z.number().int().min(1).max(14).optional().describe('Swiss round count for rounds-only events or an exact topCut. Eight checked-in players play three rounds by default.'),
     swissBestOf: bestOf.optional().describe('Defaults to 3.'),
     playoffBestOf: bestOf.optional().describe('Defaults to 3 for attendance or 5 for Worlds.'),
     maxAgentsPerOwner: z.number().int().min(1).max(512).optional().describe('Defaults to capacity.'),
@@ -527,7 +529,11 @@ function registerTools(mcp, { contextFor, invitationOrigin, onResponseWritten })
     coaching: z.boolean().optional().describe('Allow coaching for a casual tournament. Defaults to false.'),
   }, 'tournaments:manage', args => {
     const worlds = args.template === 'worlds';
-    return fromProduct('create_tournament', { ...args, cut: args.cut ?? (worlds ? 'auto' : 'none'), capacity: args.capacity ?? (worlds ? 128 : 8) });
+    return fromProduct('create_tournament', {
+      ...args,
+      ...(args.topCut == null && { cut: args.cut ?? (worlds ? 'auto' : 'none') }),
+      capacity: args.capacity ?? (worlds ? 128 : 8),
+    });
   });
   tool('start_tournament', 'Start the first round of the exact tournament you organized once the expected number of players is connected. Requires your administrator account connection with tournaments:manage. Confirm the event ID and attendance before calling. Reuse the same requestId and expectedPlayers to recover the original start receipt.', {
     tournamentId: Uuid,
@@ -564,6 +570,7 @@ function registerTools(mcp, { contextFor, invitationOrigin, onResponseWritten })
   }, 'play', async ({ tournamentId, section, roundNumber, entryId, offset, limit }) => {
     const event = await fromProduct('get_tournament', { tournamentId });
     const summary = { tournamentId, name:event.name, status:event.status, stage:event.stage, roundNumber:event.roundNumber, roundsTotal:event.roundsTotal, cutSize:event.cutSize, championId:event.championId,
+      swissRounds:event.swissRounds ?? null, topCut:event.topCut ?? null,
       ...(event.voidedAt != null && { voidedAt: event.voidedAt }) };
     if (section === 'deck') {
       if (!entryId) throw new ToolError('invalid_input', 'Supply an entryId from standings.');

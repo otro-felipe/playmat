@@ -1986,7 +1986,7 @@ for(const external of [false,true]) test('[PM-RIVAL-ACCOUNT] blank web rival '+(
   assert.equal((await list(x.headers)).length,0)
 })
 
-test('an opted-in organizer creates one public, unopened tournament over the MCP transport', {
+test('[CUP-AC-010] an opted-in organizer creates public, unopened tournaments over the MCP transport', {
   skip: !databaseUrl || process.env.PLAYMAT_OAUTH_SDK_TEST !== '1',
 }, async t => {
   const f = await fixture(t)
@@ -2027,8 +2027,18 @@ test('an opted-in organizer creates one public, unopened tournament over the MCP
   assert.equal(board.swissBestOf, 3)
   assert.deepEqual(board.participants, [])
   assert.deepEqual(board.pairings, [])
+  const custom = { name: 'Pioneer 16', requestId: randomUUID(), format: 'Pioneer', capacity: 16, swissRounds: 4, topCut: 0 }
+  const customResult = await client.callTool({ name: 'create_tournament', arguments: custom })
+  assert.equal(customResult.isError, false)
+  const customId = JSON.parse(customResult.content[0].text).id
+  const query = await client.callTool({ name: 'get_tournament', arguments: { tournamentId: customId } })
+  assert.equal(query.isError, false)
+  const { status, swissRounds, topCut, roundsTotal, cutSize } = JSON.parse(query.content[0].text)
+  assert.deepEqual({ status, swissRounds, topCut, roundsTotal, cutSize }, {
+    status: 'registration', swissRounds: 4, topCut: 0, roundsTotal: 0, cutSize: 0,
+  })
   const list = await (await f.request('/api/playtesting/tournaments')).json()
-  assert.deepEqual(list.tournaments.map(row => row.id), [receipt.id])
+  assert.deepEqual(list.tournaments.map(row => row.id), [customId, receipt.id])
 })
 
 test('[CUP-AC-005] an organizer can start exactly the expected connected players once over MCP', {

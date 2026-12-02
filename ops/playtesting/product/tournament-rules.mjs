@@ -5,9 +5,11 @@ export function sideboardAfterGameSql(template, stage, bestOf) {
 }
 
 /** Appendix E for a Constructed event; rounds-only events keep everyone playing. */
-export function tournamentStructure({ template, cut, swissRounds }, count) {
+export function tournamentStructure({ template, cut, swissRounds, topCut }, count) {
   if (template === 'worlds') return { swissRounds: 14, cutSize: 8 }
-  if (cut === 'none') return { swissRounds: swissRounds ?? Math.ceil(Math.log2(count)), cutSize: 0 }
+  if (topCut != null || cut === 'none') {
+    return { swissRounds: swissRounds ?? Math.ceil(Math.log2(count)), cutSize: topCut ?? 0 }
+  }
   if (count <= 8) return { swissRounds: 0, cutSize: 2 ** Math.ceil(Math.log2(count)) }
   const limits = [32, 64, 128, 226, 409]
   const index = limits.findIndex((limit) => count <= limit)

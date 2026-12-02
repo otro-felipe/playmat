@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS tournaments (
 );
 ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS creation_request_id uuid;
 ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS creation_request_hash text;
+ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS requested_cut_size integer CHECK (requested_cut_size IN (0,2,4,8,16));
 ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS start_request_id uuid;
 ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS start_player_count integer;
 ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS start_requested_at bigint;
