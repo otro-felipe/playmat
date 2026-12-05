@@ -72,3 +72,11 @@ During combat, battlefield observations and legally offered battlefield options 
 For example, `"battlefield": {"attacking": true, "defender": {"type": "player", "player": "self"}}` selects an offered attacker aimed directly at the choosing seat. Set `"type": "permanent"` and use `"permanent": {"card": "Karn, Scion of Urza"}` to match a particular kind of defended permanent. `blocking` and `blocked_by` take filters over `permanent_id`, `card` and relative `controller`.
 
 The cases `a_ruleset_can_distinguish_combat_targets_and_track_blockers` and `a_public_combat_reference_survives_other_removals_and_changes_on_reentry` in `rust/crates/playmat-solving-engine/src/tests.rs` use the same name on both attackers, a tapped nonattacker, multiple blocking relations and an anonymous permanent. R1 game `9184747b-5539-48e2-8ade-08e8c42bb2dd-g1`, decision 278, motivated the feature.
+
+## BOT-OBS-AC-006 — Assign combat damage among visible recipients
+
+For a `multi_amount` combat damage prompt, each option gives the dealing permanent in `combat_damage.source` and the ordered list of `combat_damage.recipients`. List entries contain a public permanent reference and its assigned `amount`, including zero. For a two-recipient prompt, a rule can propose `"then": {"type": "choose", "value": [0, 3]}` to assign all three damage to the second recipient. The same vector works with `"when": {"has_option": {"value": [0, 3]}}` and for a decision override.
+
+The engine checks each proposed vector against the current prompt. The default remains the first option with its legacy text value. Rules add only the distinct legal alternatives they request. A vector that relies on an unresolved simultaneous assignment from another attacker to the same blocker is unavailable as a ruleset option. Trample uses the marked damage and effective deathtouch to determine lethal damage. [Foundations combat damage rules update](https://magic.wizards.com/en/news/announcements/foundations-update-bulletin)
+
+The original case was `r6-c3-m14-g1`, decision 490. `authored_combat_damage_can_kill_either_of_two_blockers` verifies a reduced position, an invalid alternative, a decision override, and replay parity. `combat_trample_requires_lethal_on_each_blocker_before_excess` verifies rejection of an underlethal allocation before excess damage can be assigned.

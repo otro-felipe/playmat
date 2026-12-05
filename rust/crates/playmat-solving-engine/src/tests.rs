@@ -1905,6 +1905,94 @@ fn the_repeat_guard_allows_distinct_blockers_to_choose_the_same_attacker() {
     assert_eq!(guard_response(&mut repeats, &game, 0, &target, &choose, &options), alternate);
 }
 
+#[test]
+fn authored_combat_damage_can_kill_either_of_two_blockers() {
+    let source = "Serrated Scorpion";
+    let first = "Llanowar Elves";
+    let second = "Elvish Mystic";
+    let keep = rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"}));
+    let pass = rule("pass", "priority", 1, json!({}), json!({"type":"pass"}));
+    let done_attacking = rule("done-attack", "attackers", 1, json!({}), json!({"type":"done"}));
+    let has = |name, controller| json!({"battlefield_count":{
+        "filter":{"card":name,"controller":controller},"at_least":1
+    }});
+    let main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true});
+    let choose = |name| json!({"type":"choose","card":name,"pick":"first"});
+    let cast = |name| json!({"type":"choose","card":name,"zone":"hand","pick":"first"});
+    let mut request = game_request(vec![
+        keep.clone(),
+        rule("swamp", "priority", 100, main.clone(), cast("Swamp")),
+        rule("cast-scorpion", "priority", 90, json!({"all":[main.clone(),{"not":has(source,"self")}]}), cast(source)),
+        pass.clone(),
+        rule("attack", "attackers", 100, json!({"all":[has(first,"opponent"),has(second,"opponent"),
+            {"not":{"battlefield_count":{"filter":{"card":source,"attacking":true},"at_least":1}}}
+        ]}), choose(source)),
+        done_attacking.clone(),
+    ]);
+    request["turn_cap"] = json!(10);
+    request["decks"][0]["main"] = json!({"Swamp":45,(source):15});
+    request["decks"][1]["main"] = json!({"Forest":30,(first):15,(second):15});
+    request["rulesets"][1]["rules"] = json!([
+        keep,
+        rule("forest", "priority", 100, main.clone(), cast("Forest")),
+        rule("cast-elves", "priority", 90, json!({"all":[main.clone(),{"not":has(first,"self")}]}), cast(first)),
+        rule("cast-mystic", "priority", 80, json!({"all":[main,{"not":has(second,"self")}]}), cast(second)),
+        pass,
+        done_attacking,
+        rule("block-first", "blockers", 100, json!({}), choose(first)),
+        rule("block-second", "blockers", 90, json!({}), choose(second)),
+    ]);
+    let baseline = simulate(request.clone());
+    let baseline_rows = baseline["decisions"].as_array().unwrap();
+    let index = baseline_rows.iter().position(|d| d["decision"] == "multi_amount")
+        .expect("two blockers offer combat damage assignment");
+    let default = &baseline_rows[index]["chosen"];
+    assert_eq!(default["id"], "option-1");
+    assert_eq!(default["value"], "1 0");
+    assert_eq!(baseline_rows[index]["options"].as_array().unwrap().len(), 1);
+    let mut fork = request.clone();
+
+    request["rulesets"][0]["rules"].as_array_mut().unwrap().extend([
+        rule("impossible-damage", "multi_amount", 110, json!({}), json!({"type":"choose","value":[0,2]})),
+        rule("kill-mystic", "multi_amount", 100, json!({"source_card":source,"has_option":{"value":[0,1]}}),
+             json!({"type":"choose","value":[0,1]})),
+    ]);
+    let changed = simulate(request.clone());
+    let changed_rows = changed["decisions"].as_array().unwrap();
+    let choice = &changed_rows[index];
+    assert_eq!(choice["rule_id"], "kill-mystic");
+    assert_eq!(choice["chosen"]["value"], "0 1");
+    assert_eq!(choice["options"].as_array().unwrap().len(), 2);
+    let damage = &choice["chosen"]["combat_damage"];
+    assert_eq!(damage["source"]["card"], source);
+    let recipients = damage["recipients"].as_array().unwrap();
+    assert_eq!(recipients[0]["permanent"]["card"], first);
+    assert_eq!(recipients[0]["amount"], 0);
+    assert_eq!(recipients[1]["permanent"]["card"], second);
+    assert_eq!(recipients[1]["amount"], 1);
+    let dies_after_damage = |rows: &[serde_json::Value], name| {
+        rows[index + 1]["observation"]["graveyard"].as_array().unwrap()
+            .iter().any(|card| card["card"] == name)
+    };
+    assert!(dies_after_damage(baseline_rows, first) && !dies_after_damage(baseline_rows, second));
+    assert!(dies_after_damage(changed_rows, second) && !dies_after_damage(changed_rows, first));
+
+    fork["override"] = json!({
+        "decision_id":baseline_rows[index]["id"],"then":{"type":"choose","value":[0,1]}
+    });
+    let forked = simulate(fork);
+    let forked_rows = forked["decisions"].as_array().unwrap();
+    assert_eq!(forked_rows[index]["overridden"], true);
+    assert_eq!(forked_rows[index]["chosen"], choice["chosen"]);
+    assert!(dies_after_damage(forked_rows, second) && !dies_after_damage(forked_rows, first));
+
+    request["native_replay"] = json!(true);
+    let mut captured = simulate(request);
+    assert!(!captured.as_object_mut().unwrap().remove("native_replay").unwrap()["frames"]
+        .as_array().unwrap().is_empty());
+    assert_eq!(captured, changed);
+}
+
 fn collective_brutality_fixture(mode_count: usize) -> serde_json::Value {
     let brutality = "Collective Brutality";
     let creature = "Serrated Scorpion";

@@ -13,7 +13,10 @@ mod stack_mana_tests;
 mod tests;
 
 use native_replay::{Capture, NativeReplay};
-use observation::{hand_names, visible_name, CombatReferences, Observation, OptionView, PublicCard};
+use observation::{
+    hand_names, visible_name, CombatDamageRecipient, CombatDamageView, CombatReferences, Observation,
+    OptionView, PublicCard,
+};
 use playmat_ai::duel::{new_duel, Deck};
 use playmat_ai::{
     mulligan,
@@ -355,6 +358,57 @@ impl GamePlayer<'_> {
         }
     }
 
+    fn offer_combat_damage(
+        &self, game: &Game, seat: Seat, id: usize, query: &Query, view: &Observation,
+        options: &mut Vec<OptionView>,
+    ) {
+        let Query::MultiAmount { source: Some(source), items, defaults, .. } = query else { return };
+        if items.is_empty() {
+            return;
+        }
+        let Some(source) = self.combat_references.permanent(game, seat, *source) else { return };
+        let Some(recipients) = items.iter()
+            .map(|&item| self.combat_references.permanent(game, seat, item)).collect::<Option<Vec<_>>>()
+        else { return };
+        let assignment = |amounts: &[i32]| CombatDamageView {
+            source: source.clone(),
+            recipients: recipients.iter().cloned().zip(amounts.iter().copied())
+                .map(|(permanent, amount)| CombatDamageRecipient { permanent, amount }).collect(),
+        };
+        if let Some(default) = options.first_mut() {
+            default.combat_damage = Some(assignment(defaults));
+        }
+        if seat == 0 && self.human.is_some() {
+            return;
+        }
+        let make_option = |response: &Response, options: &[OptionView]| {
+            let amounts = response.requested_combat_damage()?;
+            if rules::multi_amount_legality(game, query, &amounts) != Some(true) {
+                return None;
+            }
+            let answer = Answer::Text(amounts.iter().map(i32::to_string).collect::<Vec<_>>().join(" "));
+            if options.iter().any(|option| option.answer == answer) {
+                return None;
+            }
+            let mut option = OptionView::new(game, seat, "multi_amount", options.len(), answer, None);
+            option.combat_damage = Some(assignment(&amounts));
+            Some(option)
+        };
+        for rule in self.rulesets[seat].rules.iter().filter(|rule| rule.decision == "multi_amount") {
+            if let Some(option) = make_option(&rule.response, options) {
+                options.push(option);
+                if !rule.when.matches(view, options) {
+                    options.pop();
+                }
+            }
+        }
+        if let Some(replacement) = self.decision_override.as_ref().filter(|replacement| replacement.decision_id == id) {
+            if let Some(option) = make_option(&replacement.response, options) {
+                options.push(option);
+            }
+        }
+    }
+
     fn choose(
         &mut self,
         game: &Game,
@@ -396,6 +450,9 @@ impl GamePlayer<'_> {
             if choices.is_empty() {
                 self.offer_card_names(game, seat, message, &view, &mut options);
             }
+        }
+        if let Some(query @ Query::MultiAmount { .. }) = query {
+            self.offer_combat_damage(game, seat, id, query, &view, &mut options);
         }
         if let Some(human) = self.human.as_mut().filter(|_| seat == 0) {
             // The human client already opens the ability picker for a card click.

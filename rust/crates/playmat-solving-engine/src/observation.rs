@@ -110,7 +110,7 @@ impl CombatReferences {
         self.seen.get(&(id, object.zcc)).copied()
     }
 
-    fn permanent(&self, game: &Game, seat: Seat, id: ObjId) -> Option<CombatPermanent> {
+    pub fn permanent(&self, game: &Game, seat: Seat, id: ObjId) -> Option<CombatPermanent> {
         Some(CombatPermanent {
             permanent_id: self.id(game, id)?,
             card: visible_name(game, seat, id).map(str::to_string),
@@ -168,6 +168,18 @@ pub struct CombatPermanent {
     pub controller: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loyalty: Option<i32>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CombatDamageView {
+    pub source: CombatPermanent,
+    pub recipients: Vec<CombatDamageRecipient>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CombatDamageRecipient {
+    pub permanent: CombatPermanent,
+    pub amount: i32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -487,6 +499,9 @@ impl Observation {
             Some(Query::ChooseAbility { source, .. }) => {
                 visible_name(game, seat, *source).map(str::to_string)
             }
+            Some(Query::MultiAmount { source: Some(source), items, .. }) if !items.is_empty() => {
+                visible_name(game, seat, *source).map(str::to_string)
+            }
             Some(Query::Priority { .. }) | None => None,
             _ => game
                 .resolving_item
@@ -663,6 +678,8 @@ pub struct OptionView {
     pub choice_cost: Option<ResourceCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ability_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combat_damage: Option<CombatDamageView>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub hand: Option<HandCardView>,
     #[serde(skip)]
@@ -670,6 +687,14 @@ pub struct OptionView {
 }
 
 impl OptionView {
+    pub fn matches_value(&self, value: &serde_json::Value) -> bool {
+        self.value.as_ref() == Some(value)
+            || self.combat_damage.as_ref().zip(value.as_array()).is_some_and(|(damage, amounts)| {
+                damage.recipients.iter().map(|to| Some(i64::from(to.amount)))
+                    .eq(amounts.iter().map(serde_json::Value::as_i64))
+            })
+    }
+
     pub fn new(
         game: &Game,
         seat: Seat,
@@ -696,6 +721,7 @@ impl OptionView {
             additional_costs: Vec::new(),
             choice_cost: None,
             ability_text: None,
+            combat_damage: None,
             hand: None,
             answer,
         };

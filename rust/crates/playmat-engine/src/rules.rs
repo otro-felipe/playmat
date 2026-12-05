@@ -26077,6 +26077,48 @@ pub(crate) fn java_hash_order(keys: Vec<String>) -> Vec<String> {
     keyed.into_iter().map(|(_, _, k)| k).collect()
 }
 
+/// Checks the bounds and total of a split assignment. For trample (702.19b), an unresolved assignment from
+/// another attacker to a shared blocker leaves the exact lethal damage requirement undetermined.
+pub fn multi_amount_legality(game: &Game, query: &Query, values: &[i32]) -> Option<bool> {
+    let Query::MultiAmount { ranges, min, max, source, items, .. } = query else { return Some(false) };
+    if values.len() != ranges.len()
+        || !values.iter().zip(ranges).all(|(amount, (low, high))| amount >= low && amount <= high)
+    {
+        return Some(false);
+    }
+    let Some(total) = values.iter().try_fold(0i32, |sum, amount| sum.checked_add(*amount)) else {
+        return Some(false);
+    };
+    if total < *min || total > *max {
+        return Some(false);
+    }
+    if total == *max || items.is_empty() {
+        return Some(true);
+    }
+    let Some(attacker) = source.filter(|id| game.has_ability(*id, &AbilityDef::TrampleAbility)) else {
+        return Some(true);
+    };
+    if items.len() != values.len() {
+        return Some(false);
+    }
+    let mut legality = Some(true);
+    for (&blocker, &amount) in items.iter().zip(values) {
+        if amount >= lethal_damage(game, blocker, attacker) {
+            continue;
+        }
+        let shared = game.obj(blocker).blocking.iter().copied().any(|other| {
+            let creature = game.obj(other);
+            other != attacker && creature.zone == Zone::Battlefield
+                && creature.attacking.is_some() && creature.blocked_by.contains(&blocker)
+        });
+        if !shared {
+            return Some(false);
+        }
+        legality = None;
+    }
+    legality
+}
+
 /// `HumanPlayer.getMultiAmountWithIndividualConstraints`: asked unless there's nothing to choose; only a string of
 /// good values ends it.
 fn multi_amount(
@@ -26093,18 +26135,14 @@ fn multi_amount(
         return Some(defaults);
     }
     let (source, items) = about;
-    let q = Query::MultiAmount { defaults, ranges: ranges.clone(), min, max, source, items };
+    let q = Query::MultiAmount { defaults, ranges, min, max, source, items };
     loop {
         match ask(game, d, seat, &q) {
             Answer::Text(s) => {
-                let values: Vec<i32> = s.split_whitespace().map(|v| v.parse().unwrap_or(0)).collect();
-                let sum: i32 = values.iter().sum();
-                if values.len() == n
-                    && values.iter().zip(ranges.iter()).all(|(v, (lo, hi))| v >= lo && v <= hi)
-                    && sum >= min
-                    && sum <= max
-                {
-                    return Some(values);
+                if let Ok(values) = s.split_whitespace().map(str::parse).collect::<Result<Vec<i32>, _>>() {
+                    if multi_amount_legality(game, &q, &values) != Some(false) {
+                        return Some(values);
+                    }
                 }
             }
             Answer::Stop => return None,
@@ -27618,6 +27656,76 @@ mod tests {
         game.turn = 3;
         game.step = Some(Step::PrecombatMain);
         game
+    }
+
+    #[test]
+    fn combat_trample_requires_lethal_on_each_blocker_before_excess() {
+        struct AssignDamage(usize);
+
+        impl Decider for AssignDamage {
+            fn answer(&mut self, _: &Game, _: Seat, query: &Query) -> Answer {
+                assert!(matches!(query, Query::MultiAmount { .. }));
+                self.0 += 1;
+                Answer::Text(match self.0 {
+                    1 => "2 0",
+                    2 => "1 1",
+                    _ => panic!("the legal trample assignment should end the prompt"),
+                }.into())
+            }
+        }
+
+        let db = crate::cards();
+        let mut game = Game::new(2, 0);
+        game.step = Some(Step::CombatDamage);
+        let attacker = on_battlefield(&mut game, &db, "Colossal Dreadmaw", 0);
+        let first = on_battlefield(&mut game, &db, "Llanowar Elves", 1);
+        let second = on_battlefield(&mut game, &db, "Elvish Mystic", 1);
+        let creature = game.obj_mut(attacker);
+        creature.attacking = Some(1);
+        creature.blocked = true;
+        creature.blocked_by = vec![first, second];
+        for id in [first, second] {
+            let blocker = game.obj_mut(id);
+            blocker.blocking = vec![attacker];
+            blocker.blocks = 1;
+        }
+
+        let mut choice = AssignDamage(0);
+        combat_damage(&mut game, &mut choice, false);
+
+        assert_eq!(choice.0, 2, "four damage can go through after both 1/1 blockers are assigned one");
+        assert_eq!(game.player(1).life, 16);
+        assert_eq!((game.obj(first).damage, game.obj(second).damage), (1, 1));
+    }
+
+    #[test]
+    fn trample_split_counts_marked_damage_and_deathtouch_and_defers_shared_damage() {
+        let db = crate::cards();
+        let mut game = Game::new(2, 0);
+        let attacker = on_battlefield(&mut game, &db, "Colossal Dreadmaw", 0);
+        let other = on_battlefield(&mut game, &db, "Serrated Scorpion", 0);
+        let first = on_battlefield(&mut game, &db, "Bear Cub", 1);
+        let second = on_battlefield(&mut game, &db, "Elvish Mystic", 1);
+        // A total of three reaches the minimum, but the distribution still needs to be lethal per creature.
+        let query = Query::MultiAmount {
+            defaults: vec![2, 1], ranges: vec![(0, 6); 2], min: 3, max: 6,
+            source: Some(attacker), items: vec![first, second],
+        };
+        let split = &[1, 2];
+        assert_eq!(multi_amount_legality(&game, &query, split), Some(false));
+        assert_eq!(multi_amount_legality(&game, &query, &[0, 6]), Some(true));
+
+        game.obj_mut(first).damage = 1;
+        assert_eq!(multi_amount_legality(&game, &query, split), Some(true));
+        game.obj_mut(first).damage = 0;
+        game.obj_mut(attacker).add_counters("deathtouch", 1);
+        assert_eq!(multi_amount_legality(&game, &query, split), Some(true));
+        game.obj_mut(attacker).add_counters("deathtouch", -1);
+
+        game.obj_mut(other).attacking = Some(1);
+        game.obj_mut(other).blocked_by.push(first);
+        game.obj_mut(first).blocking.push(other);
+        assert_eq!(multi_amount_legality(&game, &query, split), None);
     }
 
     fn mana_card_in_hand(game: &mut Game, db: &crate::card::CardDb, name: &str) -> ObjId {

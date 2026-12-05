@@ -765,7 +765,7 @@ impl Selector {
             && self
                 .value
                 .as_ref()
-                .is_none_or(|value| Some(value) == option.value.as_ref())
+                .is_none_or(|value| option.matches_value(value))
     }
 }
 
@@ -803,6 +803,15 @@ impl Response {
             return None;
         }
         self.value.as_ref().and_then(serde_json::Value::as_str).or(self.card.as_deref())
+    }
+
+    pub fn requested_combat_damage(&self) -> Option<Vec<i32>> {
+        if !matches!(self.kind.as_str(), "choose" | "select" | "prefer") {
+            return None;
+        }
+        self.value.as_ref()?.as_array()?.iter()
+            .map(|amount| amount.as_u64().and_then(|n| i32::try_from(n).ok()))
+            .collect()
     }
 
     pub fn validate(&self) -> Result<(), String> {
