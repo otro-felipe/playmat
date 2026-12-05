@@ -67,6 +67,7 @@ COPY Mage.Server/src/main/resources/career /opt/xmage/career-content
 COPY ops/web/server-entrypoint.sh /usr/local/bin/xmage-server
 COPY ops/web/log4j-docker.properties /opt/xmage/config/log4j-docker.properties
 COPY ops/playtesting/entrypoint.sh /usr/local/bin/playtesting
+COPY ops/playtesting/predeploy-window.mjs /opt/playtesting/predeploy-window.mjs
 COPY ops/playtesting/recovery-backup.py /opt/playtesting/recovery-backup.py
 COPY ops/playtesting/Caddyfile /etc/caddy/Caddyfile
 ARG PLAYMAT_COMMIT
