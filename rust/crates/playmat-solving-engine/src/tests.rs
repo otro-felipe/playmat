@@ -1883,6 +1883,24 @@ fn the_repeat_guard_still_handles_equal_retries_within_one_target_selection() {
     assert_eq!(guard_response(&mut repeats, &game, 0, &target, &choose, &options), choose);
 }
 
+#[test]
+fn the_repeat_guard_allows_distinct_blockers_to_choose_the_same_attacker() {
+    let mut game = Game::new(2, 0);
+    let mut repeats = Repeats::default();
+    let menace = ObjId(1);
+    let other = ObjId(2);
+    let target = Query::BlockTarget { attackers: vec![menace, other] };
+    let choose = Answer::Obj(menace);
+    let alternate = Answer::Obj(other);
+    let options = [choose.clone(), alternate.clone()];
+
+    game.target_choice_scope = Some(3);
+    assert_eq!(guard_response(&mut repeats, &game, 0, &target, &choose, &options), choose);
+    game.target_choice_scope = Some(4);
+    assert_eq!(guard_response(&mut repeats, &game, 0, &target, &choose, &options), choose);
+    assert_eq!(guard_response(&mut repeats, &game, 0, &target, &choose, &options), alternate);
+}
+
 fn collective_brutality_fixture(mode_count: usize) -> serde_json::Value {
     let brutality = "Collective Brutality";
     let creature = "Serrated Scorpion";

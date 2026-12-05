@@ -249,6 +249,11 @@ impl Policy {
 
     /// Blocks that kill the attacker or survive it, and chump blocks when the attack is lethal.
     fn block(&mut self, game: &Game, seat: Seat, creatures: &[ObjId]) -> Answer {
+        if let Some((blocker, attacker)) = rules::complete_partial_block(game, seat, creatures) {
+            self.tried_blockers.push(blocker);
+            self.blocker = Some(attacker);
+            return Answer::Obj(blocker);
+        }
         let attackers = rules::attackers(game);
         let unblocked: Vec<ObjId> = attackers.iter().copied().filter(|a| !game.obj(*a).blocked).collect();
         let incoming: i32 = unblocked.iter().map(|a| game.power_toughness(*a).0.max(0)).sum();
@@ -1000,6 +1005,46 @@ fn loyalty_ability(game: &Game, seat: Seat, source: ObjId, abilities: &[usize]) 
 mod tests {
     use super::*;
     use crate::duel::{new_duel, Deck};
+
+    #[test]
+    fn the_ai_can_skip_a_menace_block_but_completes_one_in_progress() {
+        let db = playmat_engine::cards();
+        let mut game = Game::new(2, 0);
+        game.step = Some(Step::DeclareBlockers);
+        game.active = Some(1);
+        let add = |game: &mut Game, name, owner| {
+            let id = game.create_obj(db.get(name).unwrap(), owner, Zone::Hand);
+            game.move_to(id, Zone::Battlefield);
+            id
+        };
+        let menace = add(&mut game, "Valentin, Dean of the Vein", 1);
+        game.obj_mut(menace).attacking = Some(0);
+        game.obj_mut(menace).add_counters("+1/+1", 2);
+        let other_attacker = add(&mut game, "Sheoldred, the Apocalypse", 1);
+        game.obj_mut(other_attacker).attacking = Some(0);
+        let first = add(&mut game, "Llanowar Elves", 0);
+        let partner = add(&mut game, "Llanowar Elves", 0);
+        let mut policy = Policy::version(2);
+
+        let initial = Query::Blockers { creatures: vec![first, partner] };
+        assert_eq!(policy.answer(&game, 0, &initial), Answer::Bool(true));
+
+        game.obj_mut(first).blocking.push(menace);
+        game.obj_mut(first).blocks = 1;
+        game.obj_mut(menace).blocked = true;
+        game.obj_mut(menace).blocked_by.push(first);
+        let partial = Query::Blockers { creatures: vec![partner] };
+        game.obj_mut(partner).tapped = true;
+        assert_eq!(policy.answer(&game, 0, &partial), Answer::Bool(true));
+        game.obj_mut(partner).tapped = false;
+        assert_eq!(policy.answer(&game, 0, &partial), Answer::Obj(partner));
+        let target = Query::BlockTarget { attackers: vec![other_attacker, menace] };
+        assert_eq!(policy.answer(&game, 0, &target), Answer::Obj(menace));
+
+        let archangel = add(&mut game, "Archangel of Tithes", 1);
+        game.obj_mut(archangel).attacking = Some(0);
+        assert_eq!(policy.answer(&game, 0, &partial), Answer::Bool(true));
+    }
 
     /// A card name goes to the opponent's card with an activated ability, never one of the seat's own
     #[test]

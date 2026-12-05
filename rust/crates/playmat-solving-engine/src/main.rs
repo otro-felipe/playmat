@@ -640,6 +640,11 @@ impl Decider for GamePlayer<'_> {
         };
         let decision = decision_name(query);
         let mut candidates = legal_answers(game, query);
+        if let Query::Blockers { creatures } = query {
+            if automated && rules::complete_partial_block(game, seat, creatures).is_some() {
+                candidates.retain(|answer| *answer != Answer::Bool(true));
+            }
+        }
         let fallback = scoped_fallback(
             self.db,
             &mut self.policies[seat],
@@ -785,7 +790,7 @@ fn guard_response(
         return chosen.clone();
     }
     let scope = match query {
-        Query::Target { .. } => game.target_choice_scope,
+        Query::Target { .. } | Query::BlockTarget { .. } => game.target_choice_scope,
         _ => None,
     };
     repeats.guard_in_scope(seat, query, scope, chosen.clone(), options)

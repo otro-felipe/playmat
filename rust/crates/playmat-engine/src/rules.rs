@@ -25793,6 +25793,46 @@ fn can_block_more(game: &Game, id: ObjId) -> bool {
     max == 0 || game.obj(id).blocks < max
 }
 
+/// The first available addition to a partially declared group whose minimum can still be met.
+/// An untouched attacker and a block that still needs payment can be left alone.
+pub fn complete_partial_block(game: &Game, seat: Seat, creatures: &[ObjId]) -> Option<(ObjId, ObjId)> {
+    if creatures.is_empty() {
+        return None;
+    }
+    for attacker in game.battlefield.iter().copied() {
+        let attacking = game.obj(attacker);
+        if attacking.attacking != Some(seat) || !attacking.blocked {
+            continue;
+        }
+        let minimum = min_blocked_by(game, attacker);
+        if minimum < 2 {
+            continue;
+        }
+        let assigned = live_blockers(game, attacker).len();
+        if assigned == 0 || assigned >= minimum || max_blocked_by_one(game, attacker) {
+            continue;
+        }
+
+        let needed = minimum - assigned;
+        let mut eligible = creatures.iter().copied().filter(|blocker| {
+            let creature = game.obj(*blocker);
+            creature.controller == seat
+                && creature.zone == Zone::Battlefield
+                && !creature.tapped
+                && creature.is(CardType::Creature)
+                && !creature.blocking.contains(&attacker)
+                && can_block_more(game, *blocker)
+                && can_block(game, *blocker, attacker)
+        });
+        if let Some(first) = eligible.next() {
+            if eligible.take(needed - 1).count() == needed - 1 && block_taxes(game).is_empty() {
+                return Some((first, attacker));
+            }
+        }
+    }
+    None
+}
+
 /// `Combat.removeBlocker`: out of every group it blocks
 fn remove_blocker(game: &mut Game, b: ObjId) {
     for a in std::mem::take(&mut game.obj_mut(b).blocking) {
@@ -25867,7 +25907,10 @@ fn select_blockers(game: &mut Game, d: &mut dyn Decider, seat: Seat) {
         let chosen = if options.len() == 1 {
             Some(options[0])
         } else {
-            match ask(game, d, seat, &Query::BlockTarget { attackers: options.clone() }) {
+            let previous_scope = game.target_choice_scope.replace(u64::from(blocker.0));
+            let answer = ask(game, d, seat, &Query::BlockTarget { attackers: options.clone() });
+            game.target_choice_scope = previous_scope;
+            match answer {
                 Answer::Obj(a) if options.contains(&a) => Some(a),
                 _ => None,
             }

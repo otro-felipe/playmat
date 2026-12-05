@@ -1377,7 +1377,7 @@ pub struct Game {
     pub mana_ability_payment: Option<ManaCost>,
     /// The spell and its mana cost before adding its modes, while its mode choice is open.
     pub spell_mode_payment: Option<(ObjId, ManaCost)>,
-    /// Independent target selections may ask identical questions for different effects or modes.
+    /// Distinguishes identical target prompts for different effects, modes, or blockers.
     pub target_choice_scope: Option<u64>,
     pub(crate) next_target_choice_scope: u64,
     /// The mana bounds visible to the spell's controller while announcing X.
