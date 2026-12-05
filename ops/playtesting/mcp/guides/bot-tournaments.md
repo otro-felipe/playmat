@@ -95,6 +95,26 @@ node ops/playtesting/mcp/scripts/download-bot-replays.mjs \
 
 A page may include both hands and the original decisions. Use that view for review after the game. The bot's rule ran with its own seat's information.
 
+## Review rule activations and fallback decisions
+
+Run the local analyzer over a folder created by the downloader. Use Node.js 22.18 or newer. It never fetches pages itself. For round-wide coverage, download the round from the beginning after it closes. For a faster first pass, analyze a sample and report the resulting coverage.
+
+```sh
+node ops/playtesting/mcp/scripts/analyze-bot-rules.ts \
+  --input ./pilot-round-1 --tournament 33333333-3333-4333-8333-333333333333 \
+  --round 1 --bot 44444444-4444-4444-8444-444444444444 --alternative-examples
+```
+
+The report counts prompts, distinct games and distinct series involving the requested bot and its frozen version. A series is one BO3 in the pilot. A sample may contain only some games of that series. Rows rank by games with more than one offered option and then by the number of those prompts. `coverageByDecision` supplies the priority, mana and other prompt totals. Multiple priority prompts in one game can repeat the same veto.
+
+- `chosen` credits the rule recorded as selecting the accepted option. `excluded` credits each rule recorded as removing at least one option. A veto can accompany a chosen rule or fallback at the same prompt. `fallback` uses the engine's recorded fallback flag. `guarded` counts fallback prompts where the engine's repeated-answer guard changed the answer.
+- `withAlternatives` counts prompts with more than one engine-offered option before ruleset exclusions. `--alternative-examples` restricts the examples to those prompts and retains the full counts. `gameOutcomes` counts each game with an activation once from the selected bot's seat. Those outcomes describe where the rule appeared. Use paired trials to test whether a different choice would improve results.
+- Filter with `--rule RULE_ID`, `--kind chosen|excluded|fallback` or `--opponent BOT_ID`. Use `--examples` and pass the row's `nextExampleOffset` to `--example-offset` for more examples under the same filters. Every example gives a game ID, decision ID and zero-based page number. With full replay pages exported without `--decisions-only`, captured decisions also have a replay link to the matching frame.
+
+Compare the offered options and chosen action in the cited page before changing the rule. Confirm the effect after the action resolves in the replay, especially for mana payments, combat and graveyard interactions.
+
+Add `--profiles` to review when each seat first inferred its opponent's archetype in game one. The report cites the turn, page and decision where the engine recorded its inference and the public cards that supported it. A declared archetype is excluded from this count. `no_public_inference` means the trace contains profile fields with no qualifying inference. `profile_trace_missing` means the seat has no usable profile fields. `--limit` also caps the number of game-one records returned. Pass `nextProfileOffset` to `--profile-offset` for the next batch under the same filters.
+
 ## Reproduce a decision locally
 
 When a round finishes, call `get_bot_tournament_game_reproduction` with its official game ID.
