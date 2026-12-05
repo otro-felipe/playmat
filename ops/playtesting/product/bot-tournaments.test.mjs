@@ -200,3 +200,90 @@ testWithDb('[BOT-AC-001, BOT-AC-003] permits a replacement pilot after a termina
   assert.equal(replacement.status,'draft')
   assert.equal((await service.listTournaments(null)).tournaments[0].id,tournament.id)
 })
+
+testWithDb('[BOT-AC-007] reports game counts, series totals, public rosters and filtered replay indexes', async ({ service, pool, admin }) => {
+  const bots = []
+  for (const [name, archetype] of [['Red','Burn'],['Blue','Control'],['Green','Ramp']]) {
+    const bot = await service.createBot(admin, { name, archetype })
+    await service.publishVersion(admin, bot.id, version(archetype))
+    bots.push(bot.id)
+  }
+  const [red, blue, green] = bots
+  const tournament = await service.createTournament(admin, { name: 'Counts', bestOf: 3, capacity: 3, matchesPerPair: 1 })
+  const summary = async () => (await service.listTournaments(admin)).tournaments.find(item => item.id === tournament.id)
+  assert.equal('entries' in await summary(), false, 'a draft roster stays sealed in the list')
+  for (const botId of bots) await service.enterTournament(admin, tournament.id, { botId })
+  await service.openTournament(admin, tournament.id)
+  const roster = [{ botId:red,name:'Red',archetype:'Burn' },{ botId:blue,name:'Blue',archetype:'Control' },{ botId:green,name:'Green',archetype:'Ramp' }]
+  assert.deepEqual((await summary()).entries, roster)
+  assert.deepEqual((await summary()).winners, [])
+
+  // Seat winners per game for each pairing (red-blue, red-green, blue-green), including a drawn game.
+  const scripts = { [red + blue]: [0, null, 0], [red + green]: [1, 0, 1], [blue + green]: [1, 1] }
+  const sha256 = 'a'.repeat(64)
+  async function playRound() {
+    let job
+    while ((job = await service.claimBotTournamentJob('counts', 60, 'abc123'))) {
+      for (const [index, winner] of scripts[job.bots[0].id + job.bots[1].id].entries()) {
+        const gameNumber = index + 1
+        await service.publishBotTournamentPage(job.jobId, job.leaseToken, { gameNumber, pageNumber: 0, artifact: {
+          key: ['bot-tournaments', job.tournamentId, job.roundNumber, job.jobId, gameNumber, '0-' + sha256 + '.zst'].join('/'),
+          sha256, bytes: 1, rawBytes: 1, firstCursor: 0, frameCount: 1, encoding: 'zstd',
+        } })
+        await service.checkpointBotTournamentGame(job.jobId, job.leaseToken, { gameNumber, result: { winner, turns: 5 }, artifact: {
+          gameId: job.jobId + '-g' + gameNumber, encoding: 'zstd', pageCount: 1, frameCount: 1, decisionCount: 1, basePolicy: 'test',
+        } })
+      }
+    }
+  }
+  await playRound()
+  for (let round = 2; round <= 3; round++) {
+    await pool.query("UPDATE bot_sim_tournaments SET preparation_ends_at=NOW()-interval '1 microsecond' WHERE id=$1", [tournament.id])
+    assert.equal(await service.tickBotTournaments(), 1)
+    await playRound()
+  }
+  const finished = await service.getTournament(tournament.id, null)
+  assert.equal(finished.status, 'finished')
+
+  const tally = (wins, losses, draws) => ({ wins, losses, draws })
+  const final = await service.getRound(tournament.id, 3, null, { view: 'summary' })
+  assert.deepEqual(final.pairings.map(({ a, b, aWins, bWins, draws, games }) => ({ a, b, aWins, bWins, draws, games })), [
+    { a: red, b: blue, aWins: 1, bWins: 0, draws: 0, games: { aWins: 2, bWins: 0, draws: 1 } },
+    { a: red, b: green, aWins: 0, bWins: 1, draws: 0, games: { aWins: 1, bWins: 2, draws: 0 } },
+    { a: blue, b: green, aWins: 0, bWins: 1, draws: 0, games: { aWins: 0, bWins: 2, draws: 0 } },
+  ])
+  assert.deepEqual(finished.standings.map(({ botId, rank, wins, losses, draws, series, games }) => ({ botId, rank, wins, losses, draws, series, games })), [
+    { botId: green, rank: 1, wins: 2, losses: 0, draws: 0, series: tally(2, 0, 0), games: tally(4, 1, 0) },
+    { botId: red, rank: 2, wins: 1, losses: 1, draws: 0, series: tally(1, 1, 0), games: tally(3, 2, 1) },
+    { botId: blue, rank: 3, wins: 0, losses: 2, draws: 0, series: tally(0, 2, 0), games: tally(0, 4, 1) },
+  ])
+  const listed = await summary()
+  assert.deepEqual(listed.entries, roster)
+  assert.deepEqual(listed.winners, [{ botId: green, name: 'Green', archetype: 'Ramp', series: tally(2, 0, 0), games: tally(4, 1, 0) }])
+
+  const all = (await service.getRoundGames(tournament.id, 3, null, { limit: 100 })).games
+  assert.equal(all.length, 8)
+  assert.deepEqual(all.map(game => game.winnerBotId), [red, null, red, green, red, green, green, green])
+  async function pages(filter, limit) {
+    const ids = []
+    let after
+    do {
+      const page = await service.getRoundGames(tournament.id, 3, null, { ...filter, after, limit })
+      assert.equal(page.cursorMode, 'stable')
+      assert.ok(page.games.length <= limit)
+      ids.push(...page.games.map(game => game.id))
+      after = page.nextCursor ?? undefined
+    } while (after)
+    return ids
+  }
+  const involving = (...ids) => all.filter(game => ids.every(id => game.bots.some(bot => bot.id === id))).map(game => game.id)
+  assert.equal(involving(red).length, 6)
+  assert.deepEqual(await pages({ botId: red }, 4), involving(red))
+  assert.deepEqual(await pages({ botId: green, opponentBotId: blue }, 1), involving(blue, green))
+  assert.deepEqual(await pages({ botId: blue, opponentBotId: green }, 5), involving(blue, green))
+  assert.deepEqual(await pages({ opponentBotId: green }, 3), involving(green))
+  for (const filter of [{ botId: 'unknown' }, { botId: red, opponentBotId: red }, { opponentBotId: '' }]) {
+    await assert.rejects(service.getRoundGames(tournament.id, 3, null, filter), { status: 400 })
+  }
+  assert.equal((await service.getGame(tournament.id, all[1].id, null)).winnerBotId, null)
+})

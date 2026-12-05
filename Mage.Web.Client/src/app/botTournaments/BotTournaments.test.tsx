@@ -72,7 +72,7 @@ test('[BOT-WEB-02] observers can open frozen rules and replays without enrollmen
   });
   await view.findByText('Save Push');
   expect(fetcher.mock.calls.some(([url]) => url.includes('/games?'))).toBe(false);
-  fireEvent.click(view.getByRole('button', { name: 'Game replays' }));
+  fireEvent.click(view.getByRole('button', { name: 'Show replays' }));
   expect((await view.findByRole('link', { name: /Luna.*Red/i })).getAttribute('href')).toBe('/tournaments/bots/pilot/replay/g1');
   expect(view.queryByRole('button', { name: 'Open registration' })).toBeNull();
   expect(view.queryByRole('button', { name: 'Enroll bot' })).toBeNull();
@@ -104,12 +104,14 @@ test('[BOT-WEB-07] an imported tournament shows local pairings and replay availa
     };
     return imported;
   });
-  fireEvent.click(await view.findByRole('link', { name: 'Local Pioneer' }));
+  fireEvent.click(await view.findByRole('link', { name: /Local Pioneer/ }));
   await view.findByRole('heading', { name: imported.name });
   expect(view.getByText('Run locally')).toBeTruthy();
-  const pairing = await view.findByRole('row', { name: /Luna.*Red/ });
-  expect(within(pairing).getByText('68%')).toBeTruthy();
-  fireEvent.click(view.getByRole('button', { name: 'Game replays' }));
+  expect(await view.findByRole('button', { name: /^Luna against Red: 68% \(17–8\)/ })).toBeTruthy();
+  expect(view.getByRole('button', { name: /^Red against Luna: 32% \(8–17\)/ })).toBeTruthy();
+  // no per-game results in this round: the count offers BO3 series only
+  expect(view.queryByRole('option', { name: 'Games' })).toBeNull();
+  fireEvent.click(view.getByRole('button', { name: 'Show replays' }));
   expect((await view.findByRole('link', { name: /Luna.*Game 1/i })).getAttribute('href')).toBe('/tournaments/bots/local/replay/g1');
   expect(view.getByText('Replay awaiting upload')).toBeTruthy();
   expect(view.queryByRole('link', { name: /Game 2/i })).toBeNull();
@@ -125,8 +127,10 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
   ];
   const rounds = Array.from({ length: 6 }, (_, index) => ({ number: index + 1,
     kind: index === 5 ? 'final' : 'practice', status: 'finished', completedJobs: 75, totalJobs: 75 }));
+  const sample = (wins: number, losses: number, draws = 0) => ({ wins, losses, draws });
   const finished = { ...draft, source: 'local', status: 'finished', viewer: null, roundNumber: 6,
-    winners: [entries[0]], entries, rounds, standings: entries.map((item, rank) => ({ ...item, rank: rank + 1, wins: 2 - rank, losses: rank, draws: 0 })) };
+    winners: [{ ...entries[0], series: sample(35, 14, 1), games: sample(60, 40) }], entries, rounds,
+    standings: entries.map((item, rank) => ({ ...item, rank: rank + 1, wins: 2 - rank, losses: rank, draws: 0 })) };
   const version = (number: number) => ({ ...entries[0], versionId: `v${number}`, versionNumber: number,
     deck: { main: { Swamp: number === 6 ? 24 : 23 }, sideboard: { Duress: number === 6 ? 2 : 3 } },
     ruleset: { id: 'black', version: `v${number}`, rules: [
@@ -134,18 +138,20 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
     ] },
   });
   const game = (id: number, replayAvailable: boolean) => ({ id: `g${id}`, roundNumber: 6, gameNumber: id, matchNumber: 1,
-    status: 'finished', replayAvailable, bots: entries.slice(0, 2).map(({ botId, name }) => ({ id: botId, name })) });
-  const sample = (wins: number, losses: number, draws = 0) => ({ wins, losses, draws });
+    status: 'finished', replayAvailable, winnerBotId: 'red', bots: entries.slice(0, 2).map(({ botId, name }) => ({ id: botId, name })) });
+  const cardScopes: (string | null)[][] = [];
   const { view, fetcher } = mount('/tournaments/bots', (path) => {
     if (path === root) return { tournaments: [finished], viewer: null };
     if (path.endsWith('/rounds/5')) return { ...rounds[4], versions: [version(5)], pairings: [] };
     if (path.endsWith('/rounds/6')) return { ...rounds[5], versions: [version(6)], cardWinratesAvailable: true, pairings: [
-      { a: 'black', b: 'red', aWins: 15, bWins: 9, draws: 1, completed: 25, total: 25, games: { aWins: 30, bWins: 24, draws: 6 } },
-      { a: 'black', b: 'green', aWins: 20, bWins: 5, draws: 0, completed: 25, total: 25 },
+      { a: 'black', b: 'red', aWins: 15, bWins: 9, draws: 1, completed: 25, total: 25, winner: 'black', games: { aWins: 30, bWins: 24, draws: 6 } },
+      { a: 'black', b: 'green', aWins: 20, bWins: 5, draws: 0, completed: 25, total: 25, winner: 'black', games: { aWins: 42, bWins: 15, draws: 0 } },
+      { a: 'red', b: 'green', aWins: 13, bWins: 12, draws: 0, completed: 25, total: 25, winner: 'red', games: { aWins: 30, bWins: 29, draws: 0 } },
     ] };
     if (path.includes('/card-winrates?')) {
       const { searchParams } = new URL(path, 'https://example.test');
       expect(searchParams.get('exposure')).toBe('opening');
+      if (!searchParams.get('after')) cardScopes.push([searchParams.get('botId'), searchParams.get('opponentBotId')]);
       if (searchParams.get('opponentBotId') === 'green') return { cards: [], nextCursor: null };
       if (searchParams.get('after') === 'cards+next') return { cards: [{ name: 'Duress', with: sample(0, 0), without: sample(8, 20) }], nextCursor: null };
       return { cards: [{ name: 'Fatal Push', with: sample(10, 6, 4), without: sample(10, 30), unknown: sample(0, 2) }], nextCursor: 'cards+next' };
@@ -155,19 +161,31 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
       : { games: [game(1, true), game(2, false)], nextCursor: 'next+cursor' };
     return finished;
   });
-  const entry = await view.findByRole('link', { name: /Pioneer pilot.*Winner.*Luna/ });
-  expect(entry).toBeTruthy();
-  expect(within(entry).queryByText(/BO3|Finished|Run locally|%/)).toBeNull();
+  // the index names the champion with its series and game win rates
+  const entry = await view.findByRole('link', { name: /Pioneer pilot.*Champion.*Luna/ });
+  expect(within(entry).getByText('70%')).toBeTruthy();
+  expect(within(entry).getByText('60%')).toBeTruthy();
   fireEvent.click(entry);
   expect(await view.findByRole('link', { name: 'Round 5' })).toBeTruthy();
   expect(view.getByRole('link', { name: 'Final' }).getAttribute('aria-current')).toBe('page');
-  expect(view.getByRole('link', { name: 'Play against Luna' }).getAttribute('href')).toBe('/tournaments/bots/play/black?versionId=black-v6');
+  const challenges = view.getAllByRole('link', { name: 'Play against Luna' });
+  expect(challenges.length).toBeGreaterThan(0);
+  for (const link of challenges) expect(link.getAttribute('href')).toBe('/tournaments/bots/play/black?versionId=black-v6');
   expect(view.queryByRole('link', { name: 'Play against Red' })).toBeNull();
-  const pair = await view.findByRole('row', { name: /Luna.*Red/ });
-  expect(within(pair).getByText('15/25')).toBeTruthy();
-  expect(within(pair).getByText('30/60')).toBeTruthy();
-  expect(within(pair).getByText('60%')).toBeTruthy();
-  expect(within(pair).getByText('50%')).toBeTruthy();
+
+  // standings: series and games side by side, computed from the final round
+  const standings = await view.findByRole('region', { name: /Final standings/ });
+  const luna = within(standings).getByRole('row', { name: /Luna/ });
+  expect(within(luna).getByText('70%')).toBeTruthy();
+  expect(within(luna).getByText('35–14–1')).toBeTruthy();
+  expect(within(luna).getByText('61.5%')).toBeTruthy();
+  expect(within(luna).getByText('72–39–6')).toBeTruthy();
+
+  // the matrix counts BO3 series by default and games on request
+  expect(view.getByRole('button', { name: /^Luna against Red: 60% \(15–9–1\)/ })).toBeTruthy();
+  fireEvent.change(view.getByRole('combobox', { name: 'Count' }), { target: { value: 'games' } });
+  expect(view.getByRole('button', { name: /^Luna against Red: 50% \(30–24–6\)/ })).toBeTruthy();
+  expect(view.getByRole('button', { name: /^The Rock against Red: 49\.2% \(29–30\)/ })).toBeTruthy();
 
   const changes = await view.findByText('Changes from the previous round');
   fireEvent.click(changes);
@@ -177,29 +195,38 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
   expect(delta.getByText('+1').getAttribute('data-change')).toBe('added');
   expect(delta.getByText('−1').getAttribute('data-change')).toBe('removed');
 
+  // card stats start global, read every page of the scope, and hide cards below the hand minimum
   const winrates = await view.findByRole('region', { name: 'Card win rates' });
   const card = await within(winrates).findByRole('row', { name: /Fatal Push/ });
+  expect(cardScopes[0]).toEqual([null, null]);
   expect(within(card).getByText('10/20')).toBeTruthy();
   expect(within(card).getByText('10/40')).toBeTruthy();
   expect(within(card).getByText('+25 pp')).toBeTruthy();
-  fireEvent.click(within(winrates).getByRole('button', { name: 'More cards' }));
-  expect(await within(winrates).findByRole('row', { name: /Duress/ })).toBeTruthy();
+  expect(within(winrates).queryByRole('row', { name: /Duress/ })).toBeNull();
+  expect(within(winrates).getByText('1 of 2 cards shown')).toBeTruthy();
+  fireEvent.change(within(winrates).getByRole('combobox', { name: 'Archetype' }), { target: { value: 'black' } });
+  await within(winrates).findByRole('row', { name: /Fatal Push/ });
+  expect(cardScopes.at(-1)).toEqual(['black', null]);
   fireEvent.change(within(winrates).getByRole('combobox', { name: 'Opponent' }), { target: { value: 'green' } });
-  expect(await within(winrates).findByText('No opening-hand samples for this pairing.')).toBeTruthy();
-  expect(within(winrates).queryByRole('row', { name: /Fatal Push/ })).toBeNull();
+  expect(await within(winrates).findByText('No opening-hand samples for this selection.')).toBeTruthy();
+  expect(cardScopes.at(-1)).toEqual(['black', 'green']);
 
+  // replays load on demand, and a matrix cell filters them to its matchup
   expect(fetcher.mock.calls.some(([path]) => path.includes('/games?'))).toBe(false);
-  const history = view.getByRole('button', { name: 'Game replays' });
-  fireEvent.click(history);
-  const modal = await view.findByRole('dialog', { name: 'Game replays' });
-  expect((await within(modal).findByRole('link', { name: /Game 1/ })).getAttribute('href')).toBe('/tournaments/bots/pilot/replay/g1');
-  expect(within(modal).queryByRole('link', { name: /Game 2/ })).toBeNull();
-  fireEvent.click(within(modal).getByRole('button', { name: 'More games' }));
-  expect(await within(modal).findByRole('link', { name: /Game 3/ })).toBeTruthy();
-  expect(within(modal).getAllByRole('link', { name: /Game 1/ })).toHaveLength(1);
-  fireEvent.keyDown(modal, { key: 'Escape' });
-  await waitFor(() => expect(view.queryByRole('dialog')).toBeNull());
-  expect(document.activeElement).toBe(history);
+  fireEvent.click(view.getByRole('button', { name: 'Show replays' }));
+  const replays = view.getByRole('region', { name: 'Replays' });
+  expect((await within(replays).findByRole('link', { name: /Game 1/ })).getAttribute('href')).toBe('/tournaments/bots/pilot/replay/g1');
+  expect(within(replays).getAllByRole('img', { name: 'Won' }).length).toBeGreaterThan(0);
+  expect(within(replays).queryByRole('link', { name: /Game 2/ })).toBeNull();
+  expect(within(replays).getByText('Replay awaiting upload')).toBeTruthy();
+  fireEvent.click(within(replays).getByRole('button', { name: 'More games' }));
+  expect(await within(replays).findByRole('link', { name: /Game 3/ })).toBeTruthy();
+  expect(within(replays).getAllByRole('link', { name: /Game 1/ })).toHaveLength(1);
+  fireEvent.click(view.getByRole('button', { name: /^Luna against Red/ }));
+  await waitFor(() => expect(fetcher.mock.calls.some(([path]) => path.includes('/games?')
+    && path.includes('botId=black') && path.includes('opponentBotId=red'))).toBe(true));
+  expect((within(replays).getByRole('combobox', { name: 'Bot' }) as HTMLSelectElement).value).toBe('black');
+  expect((within(replays).getByRole('combobox', { name: 'Opponent' }) as HTMLSelectElement).value).toBe('red');
 });
 
 test('[BOT-WEB-09] registered bot names keep the catalog archetype and its explicit variant colors in the roster and standings', async () => {

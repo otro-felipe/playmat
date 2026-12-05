@@ -148,10 +148,14 @@ test('[BOT-LOCAL-AC-003] a catalog grant can read card exposure and replay index
   assert.equal((await call(viewer,'get_bot_tournament_card_winrates',{
     ...input,botId,opponentBotId:versionId,limit:4,after:'sample-cursor',
   })).error,false);
+  assert.equal((await call(viewer,'get_bot_tournament_card_winrates',{...input,limit:500})).error,false);
+  assert.equal((await call(viewer,'get_bot_tournament_card_winrates',{...input,opponentBotId:versionId})).error,false);
   const root = '/api/playtesting/bot-tournaments/'+tournamentId+'/rounds/6';
   assert.deepEqual(calls.map(item=>item.url),[
     root+'?view=summary',root+'/games?limit=5',
     root+'/card-winrates?botId='+botId+'&exposure=opening&limit=4&opponentBotId='+versionId+'&after=sample-cursor',
+    root+'/card-winrates?exposure=opening&limit=500',
+    root+'/card-winrates?exposure=opening&limit=30&opponentBotId='+versionId,
   ]);
 });
 

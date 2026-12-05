@@ -8,6 +8,7 @@ import { IconButton } from '../ui/Button';
 import type { BotDecision, FrozenVersion, Rule, Ruleset } from './botTournamentApi';
 import { reductionReceipt, replayDecisionText, resourceChoiceText, resourceCostText } from './botDecisionText';
 import styles from './BotTournaments.module.css';
+import { BotIdentity } from './BotArchetype';
 
 const humanize = (key: string) => key.replaceAll('_', ' ').replace(/^./, (first) => first.toUpperCase());
 const label = (item: Rule) => item.title ?? item.archetype ?? item.id ?? (item.decision ? humanize(item.decision) : '');
@@ -174,7 +175,7 @@ export function FrozenVersions({ versions, previous }: { versions: FrozenVersion
         sideboard: version.deck.sideboard.map(({ name, count }) => ({ name, amount: count })),
       };
       return <article className={styles.version} key={version.botId}>
-        <header><h3>{version.name}</h3><p>{version.archetype} · {t('botCup.version', { number: version.number })}</p></header>
+        <header><h3><BotIdentity bot={version} size="md" /></h3><p>{t('botCup.version', { number: version.number })}</p></header>
         {prior && <VersionDelta current={version} previous={prior} />}
         <details>
           <summary>{t('botCup.mainAndSideboard')}</summary>

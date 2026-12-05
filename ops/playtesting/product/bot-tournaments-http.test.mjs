@@ -388,9 +388,124 @@ test('[BOT-LOCAL-AC-003] six local rounds preserve frozen decks, final winners a
   assert.equal((await f.request(base+'/rounds/1/card-winrates?botId='+black.botId+
     '&after='+encodeURIComponent(page.nextCursor))).status,400)
   const listing=await (await f.request(tournaments)).json()
-  assert.deepEqual(listing.tournaments[0].winners,[{botId:black.botId,name:'Waste Not',archetype:'Black'}])
+  assert.deepEqual(listing.tournaments[0].winners,[{botId:black.botId,name:'Waste Not',archetype:'Black',
+    series:{wins:1,losses:0,draws:0},games:{wins:2,losses:0,draws:0}}])
   assert.equal((await f.request(tournaments+'/import',f.staff,input)).status,200)
   assert.equal(await createBotTournamentService(f.db).claimBotTournamentJob('local-import',60,'local-sha'),null)
+})
+
+test('[BOT-LOCAL-AC-009] local game counts, series totals, filtered replay indexes and global card win rates', {skip:!databaseUrl}, async t=>{
+  const f=await fixture(t)
+  const game=(winner,startSeat)=>({winner,turns:6,startSeat})
+  const cohort=(wins,losses,draws)=>({wins,losses,draws})
+  const matches=[
+    // Seat order is red, black, green; reversed series are normalized to that order.
+    {a:'black',b:'red',winner:1,games:[game(1,0),game(null,0),game(1,0)]},
+    {a:'red',b:'black',winner:1,games:[game(0,0),game(1,1),game(1,0)]},
+    {a:'red',b:'green',winner:0,games:[game(0,0),game(0,1)]},
+    {a:'green',b:'red',winner:0,games:[game(0,1),game(0,1)]},
+    {a:'black',b:'green',winner:0,games:[game(0,0),game(0,1)]},
+    {a:'green',b:'black',winner:1,games:[game(1,0),game(1,0)]},
+  ].map(match=>({id:randomUUID(),...match}))
+  const input={version:2,localId:randomUUID(),name:'Three bots',format:'Pioneer',bestOf:3,matchesPerPair:2,engineRevision:'local-sha',
+    bots:[{id:'red',name:'Mono Red',archetype:'Burn'},{id:'black',name:'Waste Not',archetype:'Black'},{id:'green',name:'Ramp',archetype:'Green'}],
+    rounds:[{number:1,matches,cardWinrates:[
+      {botId:'red',opponentBotId:'black',name:'Shock',with:cohort(1,0,0),without:cohort(0,1,0)},
+      {botId:'black',opponentBotId:'red',name:'shock',with:cohort(1,0,0),without:cohort(0,0,0)},
+      {botId:'green',opponentBotId:'black',name:'Mountain',with:cohort(0,1,0),without:cohort(0,0,0)},
+      {botId:'red',opponentBotId:'green',name:'Mountain',with:cohort(1,1,0),without:cohort(0,0,0)},
+    ]}]}
+  const imported=await f.request(tournaments+'/import',f.staff,input)
+  assert.equal(imported.status,201)
+  const {tournamentId}=await imported.json()
+  const base=tournaments+'/'+tournamentId
+  const detail=await (await f.request(base)).json()
+  const [red,black,green]=detail.entries.map(entry=>entry.botId)
+
+  const round=await (await f.request(base+'/rounds/1?view=summary')).json()
+  assert.deepEqual(round.pairings.map(({a,b,aWins,bWins,draws,games})=>({a,b,aWins,bWins,draws,games})),[
+    {a:red,b:black,aWins:1,bWins:1,draws:0,games:{aWins:3,bWins:2,draws:1}},
+    {a:red,b:green,aWins:1,bWins:1,draws:0,games:{aWins:2,bWins:2,draws:0}},
+    {a:black,b:green,aWins:2,bWins:0,draws:0,games:{aWins:4,bWins:0,draws:0}},
+  ])
+  const totals=Object.fromEntries(detail.standings.map(({botId,wins,losses,draws,series,games})=>[botId,{wins,losses,draws,series,games}]))
+  assert.deepEqual(totals,{
+    [red]:{wins:0,losses:0,draws:2,series:cohort(2,2,0),games:cohort(5,4,1)},
+    [black]:{wins:1,losses:0,draws:1,series:cohort(3,1,0),games:cohort(6,3,1)},
+    [green]:{wins:0,losses:1,draws:1,series:cohort(1,3,0),games:cohort(2,6,0)},
+  })
+  assert.equal(detail.standings[0].botId,black)
+  assert.equal(detail.standings[0].rank,1)
+
+  const summary=(await (await f.request(tournaments)).json()).tournaments.find(item=>item.id===tournamentId)
+  assert.deepEqual(summary.winners,[{botId:black,name:'Waste Not',archetype:'Black',series:cohort(3,1,0),games:cohort(6,3,1)}])
+  assert.deepEqual(summary.entries,[{botId:red,name:'Mono Red',archetype:'Burn'},{botId:black,name:'Waste Not',archetype:'Black'},
+    {botId:green,name:'Ramp',archetype:'Green'}])
+
+  const gamesUrl=base+'/rounds/1/games'
+  const all=(await (await f.request(gamesUrl+'?limit=100')).json()).games
+  assert.equal(all.length,14)
+  assert.deepEqual(all.slice(0,3).map(item=>item.winnerBotId),[red,null,red])
+  assert.deepEqual(all.slice(3,6).map(item=>item.winnerBotId),[red,black,black])
+  async function pages(query,limit) {
+    const ids=[]
+    let after=null
+    do {
+      const response=await f.request(gamesUrl+'?'+query+'&limit='+limit+(after?'&after='+after:''))
+      assert.equal(response.status,200)
+      const page=await response.json()
+      assert.ok(page.games.length<=limit)
+      ids.push(...page.games.map(item=>item.id))
+      after=page.nextCursor
+    } while (after)
+    return ids
+  }
+  const between=(item,...bots)=>bots.every(bot=>item.bots.some(entry=>entry.id===bot))
+  const pair=all.filter(item=>between(item,red,black)).map(item=>item.id)
+  assert.equal(pair.length,6)
+  assert.deepEqual(await pages(`botId=${red}&opponentBotId=${black}`,4),pair)
+  assert.deepEqual(await pages(`botId=${black}&opponentBotId=${red}`,5),pair)
+  const withGreen=all.filter(item=>between(item,green)).map(item=>item.id)
+  assert.equal(withGreen.length,8)
+  assert.deepEqual(await pages(`botId=${green}`,3),withGreen)
+  assert.deepEqual(await pages(`opponentBotId=${green}`,8),withGreen)
+  assert.deepEqual((await (await f.request(gamesUrl+`?botId=${randomUUID()}`)).json()).games,[])
+  for (const query of ['botId=unknown',`botId=${red}&opponentBotId=${red}`,`opponentBotId=`])
+    assert.equal((await f.request(gamesUrl+'?'+query)).status,400,query)
+  const manifest=await (await f.request(base+'/games/'+all[1].id)).json()
+  assert.equal(manifest.winnerBotId,null)
+
+  const stats=base+'/rounds/1/card-winrates'
+  const read=async query=>{
+    const response=await f.request(stats+query)
+    assert.equal(response.status,200,query)
+    return response.json()
+  }
+  const lowerNames=cards=>cards.map(card=>({...card,name:card.name.toLowerCase()}))
+  const global=await read('')
+  assert.deepEqual(lowerNames(global.cards),[
+    {name:'mountain',with:cohort(1,2,0),without:cohort(0,0,0),unknown:cohort(1,4,0)},
+    {name:'shock',with:cohort(2,0,0),without:cohort(0,1,0),unknown:cohort(3,4,2)},
+  ])
+  assert.equal(global.nextCursor,null)
+  assert.deepEqual(lowerNames((await read('?opponentBotId='+black)).cards),[
+    {name:'mountain',with:cohort(0,1,0),without:cohort(0,0,0),unknown:cohort(0,3,0)},
+    {name:'shock',with:cohort(1,0,0),without:cohort(0,1,0),unknown:cohort(2,1,1)},
+  ])
+  assert.deepEqual((await read('?botId='+red)).cards.map(card=>card.name),['Mountain','Shock'])
+  const first=await read('?limit=1')
+  assert.equal(first.cards[0].name.toLowerCase(),'mountain')
+  const cursor='&after='+encodeURIComponent(first.nextCursor)
+  assert.equal((await read('?limit=1'+cursor)).cards[0].name.toLowerCase(),'shock')
+  for (const scope of ['?botId='+red,'?opponentBotId='+black,`?botId=${red}&opponentBotId=${black}`])
+    assert.equal((await f.request(stats+scope+cursor)).status,400,scope)
+  const scoped=await read('?opponentBotId='+black+'&limit=1')
+  assert.equal((await f.request(stats+'?limit=1&after='+encodeURIComponent(scoped.nextCursor))).status,400)
+  assert.equal((await read('?opponentBotId='+black+'&limit=1&after='+encodeURIComponent(scoped.nextCursor))).cards[0].name,'Shock')
+  assert.equal((await read('?limit=500')).cards.length,2)
+  for (const query of ['?limit=501','?botId=unknown',`?botId=${red}&opponentBotId=${red}`,'?opponentBotId=bad'])
+    assert.equal((await f.request(stats+query)).status,400,query)
+  assert.equal((await f.request(stats+'?opponentBotId='+randomUUID())).status,404)
 })
 
 test('[BOT-CHALLENGE-AC-001] a public frozen bot plays against a pasted deck in an isolated ephemeral session', {skip:!databaseUrl}, async t=>{

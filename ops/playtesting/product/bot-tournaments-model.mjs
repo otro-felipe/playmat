@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { ProductError } from './decks.mjs'
+import { isUuid, ProductError } from './decks.mjs'
 import { canonicalAccountScope } from './players.mjs'
 
 export const pilotFormat = 'Pioneer'
@@ -17,6 +17,16 @@ export function decodeGameId(gameId) {
   const match = /^([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})-g([1-9]|1[0-2])$/i.exec(gameId)
   if (!match) throw notFound('Game')
   return { jobId: match[1], gameNumber: Number(match[2]) }
+}
+
+// Game winners are seat indexes into the series bots (0 = bot_a, 1 = bot_b).
+export const winnerBotId = row => row.winner===0 ? row.a_id : row.winner===1 ? row.b_id : null
+
+// Optional replay-index filters: series involving botId, and opponentBotId when both are given.
+export function seriesFilter({botId,opponentBotId}) {
+  if ((botId!==undefined && !isUuid(botId)) || (opponentBotId!==undefined && !isUuid(opponentBotId))
+    || (botId!==undefined && botId===opponentBotId)) throw invalid('Choose a valid bot and a different valid opponent')
+  return [botId ?? null,opponentBotId ?? null]
 }
 
 export function requirePilotActor(actor, scope) {
@@ -134,11 +144,29 @@ export function confrontation(row) {
     winner = row.a_wins > row.b_wins ? row.bot_a : row.bot_b
   }
   return { a:row.bot_a,b:row.bot_b,aWins:row.a_wins,bWins:row.b_wins,
-    draws:row.draws,completed:row.completed,total:row.total,winner }
+    draws:row.draws,completed:row.completed,total:row.total,winner,
+    games:{aWins:row.a_games ?? 0,bWins:row.b_games ?? 0,draws:row.game_draws ?? 0} }
 }
 
+const tally = () => ({wins:0,losses:0,draws:0})
+function addResults(target, wins, losses, draws) {
+  target.wins += wins
+  target.losses += losses
+  target.draws += draws
+}
+
+// Series and game totals per bot, from each pairing's a/b perspective.
 export function rankFinal(entries, pairings) {
-  const score = new Map(entries.map(({botId,name,archetype})=>[botId,{botId,name,archetype,wins:0,losses:0,draws:0,tiebreakWins:0}]))
+  const score = new Map(entries.map(({botId,name,archetype})=>[botId,
+    {botId,name,archetype,wins:0,losses:0,draws:0,tiebreakWins:0,series:tally(),games:tally()}]))
+  for (const {a,b,aWins,bWins,draws,games} of pairings) {
+    const left = score.get(a), right = score.get(b)
+    addResults(left.series,aWins,bWins,draws)
+    addResults(right.series,bWins,aWins,draws)
+    const played = games ?? {aWins:0,bWins:0,draws:0}
+    addResults(left.games,played.aWins,played.bWins,played.draws)
+    addResults(right.games,played.bWins,played.aWins,played.draws)
+  }
   for (const {a,b,winner} of pairings) {
     if (winner === null) { score.get(a).draws++; score.get(b).draws++; continue }
     score.get(winner).wins++
@@ -156,5 +184,5 @@ export function rankFinal(entries, pairings) {
 }
 
 export function winnerHeaders(standings) {
-  return standings.filter(entry=>entry.rank===1).map(({botId,name,archetype})=>({botId,name,archetype}))
+  return standings.filter(entry=>entry.rank===1).map(({botId,name,archetype,series,games})=>({botId,name,archetype,series,games}))
 }

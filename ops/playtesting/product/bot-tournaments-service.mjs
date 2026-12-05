@@ -42,8 +42,13 @@ async function pairingRows(db, ids, round) {
     COUNT(*) FILTER (WHERE status='finished')::int AS completed,
     COUNT(*) FILTER (WHERE status='finished' AND winner=0)::int AS a_wins,
     COUNT(*) FILTER (WHERE status='finished' AND winner=1)::int AS b_wins,
-    COUNT(*) FILTER (WHERE status='finished' AND winner IS NULL)::int AS draws
-    FROM bot_sim_jobs WHERE tournament_id=ANY($1::uuid[]) AND round_number=$2
+    COUNT(*) FILTER (WHERE status='finished' AND winner IS NULL)::int AS draws,
+    coalesce(sum(g.a_games),0)::int AS a_games,coalesce(sum(g.b_games),0)::int AS b_games,
+    coalesce(sum(g.game_draws),0)::int AS game_draws
+    FROM bot_sim_jobs j CROSS JOIN LATERAL (SELECT COUNT(*) FILTER (WHERE winner=0) AS a_games,
+      COUNT(*) FILTER (WHERE winner=1) AS b_games,COUNT(*) FILTER (WHERE winner IS NULL) AS game_draws
+      FROM bot_sim_games g WHERE g.job_id=j.id) g
+    WHERE tournament_id=ANY($1::uuid[]) AND round_number=$2
     GROUP BY tournament_id,bot_a,bot_b ORDER BY min(ordinal)`, [ids,round])
   return rows
 }
@@ -163,21 +168,20 @@ export function createBotTournamentService(pool, {validateVersion = async()=>{ t
   async function listTournaments(actor) {
     const {rows} = await pool.query(`SELECT t.*,(SELECT count(*)::int FROM bot_sim_entries e WHERE e.tournament_id=t.id) AS entry_count
       FROM bot_sim_tournaments t WHERE t.status<>'draft' OR $1 ORDER BY t.created_at DESC LIMIT 100`,[mayReadDraft(actor)])
+    // Rosters are public once round one has frozen them; winners need the finished final round.
+    const started = rows.filter(row=>row.round_number>0).map(row=>row.id)
     const finished = rows.filter(row=>row.status==='finished').map(row=>row.id)
-    let entrants = [], outcomes = []
-    if (finished.length) {
-      const [entries,results] = await Promise.all([
-        pool.query(`SELECT e.tournament_id,b.id AS "botId",b.name,b.archetype FROM bot_sim_entries e
-          JOIN ruleset_bots b ON b.id=e.bot_id WHERE e.tournament_id=ANY($1::uuid[])`,[finished]),
-        pairingRows(pool,finished,finals),
-      ])
-      entrants = entries.rows
-      outcomes = results
-    }
-    const tournaments = rows.map(row=>({...tournamentMeta(row),winners:winnerHeaders(rankFinal(
-      entrants.filter(entry=>entry.tournament_id===row.id),
-      outcomes.filter(pair=>pair.tournament_id===row.id).map(confrontation),
-    ))}))
+    const [entrants,outcomes] = await Promise.all([
+      started.length ? pool.query(`SELECT e.tournament_id,b.id AS "botId",b.name,b.archetype FROM bot_sim_entries e
+        JOIN ruleset_bots b ON b.id=e.bot_id WHERE e.tournament_id=ANY($1::uuid[]) ORDER BY e.seat`,[started]).then(result=>result.rows) : [],
+      finished.length ? pairingRows(pool,finished,finals) : [],
+    ])
+    const tournaments = rows.map(row=>{
+      const roster = entrants.filter(entry=>entry.tournament_id===row.id).map(({botId,name,archetype})=>({botId,name,archetype}))
+      const winners = row.status==='finished'
+        ? winnerHeaders(rankFinal(roster,outcomes.filter(pair=>pair.tournament_id===row.id).map(confrontation))) : []
+      return {...tournamentMeta(row),winners,...(row.round_number>0 && {entries:roster})}
+    })
     return {tournaments,viewer:actorView(actor)}
   }
 

@@ -27,23 +27,32 @@ function afterCard(token,scope) {
   }
 }
 
+export const maxCardWinrateLimit = 500
+
+// Without botId the rows of every bot in the round are pooled by card name (the global view),
+// optionally restricted to games against opponentBotId.
 export async function getLocalCardWinrates(db,tournament,round,{botId,opponentBotId,after=null,limit=30,exposure='opening'}={}) {
   if (!integer(round,1,tournament.round_count)) throw notFound('Round')
-  if (!isUuid(botId) || (opponentBotId!==undefined && (!isUuid(opponentBotId) || botId===opponentBotId)))
-    throw invalid('Choose a bot and a different valid opponent')
+  botId ??= undefined
+  opponentBotId ??= undefined
+  if ((botId!==undefined && !isUuid(botId)) || (opponentBotId!==undefined && (!isUuid(opponentBotId) || botId===opponentBotId)))
+    throw invalid('Choose a valid bot and a different valid opponent')
   if (exposure!=='opening') throw invalid('Choose opening-hand evidence')
-  if (!integer(limit,1,100)) throw invalid('Provide a card-stat limit between 1 and 100')
-  const bots = opponentBotId?[botId,opponentBotId]:[botId]
-  const participants = await db.query('SELECT bot_id FROM bot_local_entries WHERE tournament_id=$1 AND bot_id=ANY($2::uuid[])',
-    [tournament.id,bots])
-  if (participants.rowCount!==bots.length) throw notFound('Bot')
-  const scope = replayDigest(JSON.stringify([tournament.id,round,botId,opponentBotId,exposure]))
+  if (!integer(limit,1,maxCardWinrateLimit)) throw invalid(`Provide a card-stat limit between 1 and ${maxCardWinrateLimit}`)
+  const bots = [botId,opponentBotId].filter(id=>id!==undefined)
+  if (bots.length) {
+    const participants = await db.query('SELECT bot_id FROM bot_local_entries WHERE tournament_id=$1 AND bot_id=ANY($2::uuid[])',
+      [tournament.id,bots])
+    if (participants.rowCount!==bots.length) throw notFound('Bot')
+  }
+  // Absent IDs serialize as null, so each bot/opponent shape has its own cursor scope.
+  const scope = replayDigest(JSON.stringify([tournament.id,round,botId??null,opponentBotId??null,exposure]))
   const sums = countColumns.map(column=>'SUM('+column+')::int AS '+column).join(',')
   const {rows} = await db.query(`SELECT MIN(card_name) AS name,${sums}
-    FROM bot_local_card_winrates WHERE tournament_id=$1 AND round_number=$2 AND bot_id=$3
-    AND ($4::uuid IS NULL OR opponent_bot_id=$4) AND lower(card_name)>lower($5)
+    FROM bot_local_card_winrates WHERE tournament_id=$1 AND round_number=$2 AND ($3::uuid IS NULL OR bot_id=$3::uuid)
+    AND ($4::uuid IS NULL OR opponent_bot_id=$4::uuid) AND lower(card_name)>lower($5)
     GROUP BY lower(card_name) ORDER BY lower(card_name) LIMIT $6`,
-    [tournament.id,round,botId,opponentBotId??null,afterCard(after,scope),limit+1])
+    [tournament.id,round,botId??null,opponentBotId??null,afterCard(after,scope),limit+1])
   const cards = rows.slice(0,limit).map(row=>({name:row.name,...Object.fromEntries(cohorts.map(cohort=>
     [cohort,Object.fromEntries(cardOutcomes.map(outcome=>[outcome,row[cohort+'_'+outcome]]))]))}))
   const nextCursor = rows.length>limit?Buffer.from(JSON.stringify({scope,name:cards.at(-1).name})).toString('base64url'):null

@@ -1,9 +1,8 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowUpRight, Bot, Clock3, Trophy } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, ArrowUpRight, Bot, Clock3, Swords, Trophy } from 'lucide-react';
 import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { archetypeColors, canonicalArchetype } from '../../core/decks/archetypes/library.mjs';
-import { formatDate, registerMessages, useT } from '../i18n';
+import { formatDate, formatNumber, registerMessages, useT } from '../i18n';
 import messages from '../i18n/en/botTournaments';
 import tournamentMessages from '../i18n/en/events';
 import { request } from '../tournaments/tournamentApi';
@@ -11,12 +10,16 @@ import { ArchetypeMark } from '../ui/Archetype';
 import { Button } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
 import {
-  botChallengeUrl, botGameUrl, botTournamentApi, botTournamentPath, normalizeRound, ownedBotsApi, publishedRoundPath, roundEndpoint,
-  tournamentEndpoint, tournamentUrl, type Entry, type FrozenRoundResponse, type GameSummary, type OwnedBot, type RoundSummary,
-  type TournamentDetail, type TournamentSummary, type Viewer,
+  botTournamentApi, botTournamentPath, normalizeRound, ownedBotsApi, publishedRoundPath, roundEndpoint,
+  tournamentEndpoint, tournamentUrl, type FrozenRoundResponse, type OwnedBot, type RoundSummary,
+  type Standing, type TournamentDetail, type TournamentSummary, type Viewer,
 } from './botTournamentApi';
+import { BotIdentity, ChallengeLink } from './BotArchetype';
+import { archetypeLabel, archetypeMarkName, archetypeTint, modeLabel, noOutcomes, roundLines, winRate, type BotLine } from './botStats';
 import { FrozenVersions } from './BotTournamentRules';
-import { CardWinrates, RoundPairings } from './BotRoundStatistics';
+import {
+  CardWinrates, MatchupMatrix, RateMeter, RoundLeaderboard, RoundReplays, type ReplayFilter,
+} from './BotRoundStatistics';
 import { BotPublisher } from './BotPublisher';
 import styles from './BotTournaments.module.css';
 
@@ -55,15 +58,6 @@ function TournamentStatus({ cup }: { cup: TournamentSummary }) {
     <span className={styles.status} data-status={cup.status}>{t(`botCup.status.${cup.status}`)}</span>
     {cup.source === 'local' && <span className={styles.status}>{t('botCup.source.local')}</span>}
   </>;
-}
-
-function BotIdentity({ bot }: { bot: Pick<Entry, 'name' | 'archetype'> }) {
-  const archetype = canonicalArchetype('Pioneer', bot.archetype);
-  const mark = archetypeColors(bot.archetype) === null ? archetype : bot.archetype;
-  return <span className={styles.botIdentity}>
-    <ArchetypeMark name={mark} size="sm" />
-    <span><strong>{bot.name}</strong>{archetype !== bot.name && <small>{archetype}</small>}</span>
-  </span>;
 }
 
 function CreateDraft({ close }: { close(): void }) {
@@ -109,24 +103,59 @@ export function BotTournamentsScreen() {
     refetchInterval: 15_000,
   });
   return <Frame>
-    <header className={styles.head}><Bot aria-hidden="true" /><h1>{t('botCup.title')}</h1></header>
+    <header className={styles.head}>
+      <Bot aria-hidden="true" /><h1>{t('botCup.title')}</h1>
+      <p className={styles.lede}>{t('botCup.listIntro')}</p>
+    </header>
     {!list.data ? <LoadState error={list.error} retry={() => void list.refetch()} /> : <>
       {list.data.viewer?.isAdmin && (create ? <CreateDraft close={() => setCreate(false)} /> :
         <div><Button variant="decision" onClick={() => setCreate(true)}>{t('botCup.createDraft')}</Button></div>)}
       {list.data.tournaments.length ? <ul className={styles.catalog}>
-        {list.data.tournaments.map((cup) => <li key={cup.id}>
-          <Link className={styles.tournamentLink} to={tournamentUrl(cup.id)}>
-            <div><strong>{cup.name}</strong>{!!cup.winners?.length && <p className={styles.catalogWinner}>
-              <Trophy size={15} aria-hidden="true" />
-              {t(cup.winners.length === 1 ? 'botCup.winner' : 'botCup.winners', { names: cup.winners.map(({ name }) => name).join(', ') })}
-            </p>}</div>
-            <ArrowUpRight aria-hidden="true" size={18} />
-          </Link>
-        </li>)}
+        {list.data.tournaments.map((cup) => <li key={cup.id}><TournamentCard cup={cup} /></li>)}
       </ul> : <p>{t('botCup.empty')}</p>}
     </>}
   </Frame>;
 }
+
+/** One tournament in the index: its field of archetypes and who won, with the champion's win rates. */
+function TournamentCard({ cup }: { cup: TournamentSummary }) {
+  const t = useT();
+  const winner = cup.winners?.[0];
+  const when = cup.finishedAt ?? cup.createdAt;
+  const series = winRate(winner?.series), games = winRate(winner?.games);
+  return <Link className={styles.tournamentCard} to={tournamentUrl(cup.id)} style={winner ? archetypeTint(winner.archetype) : undefined}
+    data-winner={winner ? '' : undefined}>
+    <div className={styles.cardMain}>
+      <p className={styles.cardMeta}>
+        <span className={styles.status} data-status={cup.status}>{t(`botCup.status.${cup.status}`)}</span>
+        {when && <time dateTime={new Date(when).toISOString()}>{formatDate(new Date(when), { dateStyle: 'medium' })}</time>}
+      </p>
+      <strong className={styles.cardName}>{cup.name}</strong>
+      <p className={styles.facts}><span><Format cup={cup} /></span><span>{t('botCup.botCount', { count: cup.entryCount })}</span></p>
+      {!!cup.entries?.length && <span className={styles.field}>
+        {cup.entries.map((entry) => <span key={entry.botId} title={entry.name}>
+          <ArchetypeMark name={archetypeMarkName(entry.archetype)} size="sm" />
+        </span>)}
+      </span>}
+    </div>
+    {winner ? <div className={styles.cardWinner}>
+      <span className={styles.eyebrow}><Trophy size={14} aria-hidden="true" />
+        {cup.winners!.length === 1 ? t('botCup.champion')
+          : t('botCup.winners', { names: cup.winners!.map(({ name }) => name).join(', ') })}
+      </span>
+      <span className={styles.winnerName}>
+        <ArchetypeMark name={archetypeMarkName(winner.archetype)} size="md" />
+        <span><strong>{winner.name}</strong>{archetypeLabel(winner.archetype) !== winner.name && <small>{archetypeLabel(winner.archetype)}</small>}</span>
+      </span>
+      {series !== null && <span className={styles.cardRates}>
+        <span data-mode="series"><strong>{percentage(series)}</strong>{t(cup.bestOf === 3 ? 'botCup.mode.series' : 'botCup.mode.matches')}</span>
+        {games !== null && <span data-mode="games"><strong>{percentage(games)}</strong>{t('botCup.mode.games')}</span>}
+      </span>}
+    </div> : <ArrowUpRight aria-hidden="true" size={18} className={styles.cardArrow} />}
+  </Link>;
+}
+
+const percentage = (rate: number) => formatNumber(rate, { style: 'percent', maximumFractionDigits: 1 });
 
 function ManageRegistration({ cup }: { cup: TournamentDetail }) {
   const t = useT();
@@ -179,7 +208,7 @@ function ManageRegistration({ cup }: { cup: TournamentDetail }) {
         <label>{t('botCup.yourBot')}<select value={selected?.id ?? ''} onChange={(event) => setBotId(event.target.value)} required>
           <option value="">{t('botCup.chooseBot')}</option>
           {available.map((bot) => <option key={bot.id} value={bot.id}>
-            {bot.name} · {canonicalArchetype('Pioneer', bot.archetype)} · {t('botCup.version', { number: bot.latestVersionNumber ?? 1 })}
+            {bot.name} · {archetypeLabel(bot.archetype)} · {t('botCup.version', { number: bot.latestVersionNumber ?? 1 })}
           </option>)}
         </select></label>
         <Button type="submit" busy={change.isPending} disabled={!selected}>{t('botCup.enroll')}</Button>
@@ -196,81 +225,57 @@ function ManageRegistration({ cup }: { cup: TournamentDetail }) {
   </section>;
 }
 
-function FinalStandings({ standings, playable = [] }: { standings: TournamentDetail['standings']; playable?: Entry[] }) {
+/** The champion, in its archetype's colors, with its final win rates and a way to play it. */
+function Champion({ cup, versions }: { cup: TournamentDetail; versions: ReadonlyMap<string, string> }) {
   const t = useT();
-  const versions = new Map(playable.map(({ botId, versionId }) => [botId, versionId]));
-  return <section className={styles.panel}>
-    <h2><Trophy aria-hidden="true" size={20} /> {t('botCup.standings')}</h2>
-    <table className={styles.results}>
-      <thead><tr><th scope="col">{t('botCup.rank')}</th><th scope="col">{t('botCup.bot')}</th><th scope="col">{t('botCup.record')}</th></tr></thead>
-      <tbody>{standings.map((seat) => {
-        const version = versions.get(seat.botId);
-        return <tr key={seat.botId}>
-          <td>{seat.rank}</td>
-          <th scope="row"><BotIdentity bot={seat} />
-            {version && <Link className={styles.challengeLink} to={botChallengeUrl(seat.botId, version)}>
-              {t('botChallenge.title', { name: seat.name })}
-            </Link>}
-          </th>
-          <td>{seat.wins}–{seat.losses}–{seat.draws}</td>
-        </tr>;
-      })}</tbody>
-    </table>
+  const champions = cup.standings.filter(({ rank }) => rank === 1);
+  if (!champions.length) return null;
+  return <section className={styles.champion} aria-labelledby="bot-champion" style={archetypeTint(champions[0].archetype)}>
+    <span className={styles.eyebrow} id="bot-champion"><Trophy size={16} aria-hidden="true" />{t(champions.length === 1 ? 'botCup.champion' : 'botCup.champions')}</span>
+    {champions.map((seat) => {
+      const version = versions.get(seat.botId);
+      return <div key={seat.botId} className={styles.championRow}>
+        <BotIdentity bot={seat} size="lg" />
+        <dl className={styles.championRates}>
+          <div data-mode="series"><dt>{t(modeLabel('series', cup.bestOf))}</dt><dd><RateMeter outcomes={seat.series ?? null} mode="series" /></dd></div>
+          {seat.games && <div data-mode="games"><dt>{t('botCup.mode.games')}</dt><dd><RateMeter outcomes={seat.games} mode="games" /></dd></div>}
+          <div><dt>{t('botCup.record')}</dt><dd className={styles.record}>{seat.wins}–{seat.losses}–{seat.draws}</dd></div>
+        </dl>
+        {version && <ChallengeLink bot={seat} versionId={version} size="lg" />}
+      </div>;
+    })}
   </section>;
 }
 
-function RoundGames({ cup, round }: { cup: TournamentDetail; round: RoundSummary }) {
+/** Every bot with a playable final version, as a tile in its archetype's colors. */
+function ChallengeBots({ bots, versions }: { bots: Standing[]; versions: ReadonlyMap<string, string> }) {
   const t = useT();
-  const endpoint = roundEndpoint(cup.id, round.number) + '/games';
-  const games = useInfiniteQuery({
-    queryKey: ['bot-round-games', cup.id, round.number],
-    queryFn: ({ pageParam, signal }) => request<{ games: GameSummary[]; nextCursor: string | null }>(
-      endpoint + '?limit=30' + (pageParam ? '&after=' + encodeURIComponent(pageParam) : ''), undefined, signal),
-    initialPageParam: '',
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
-    refetchInterval: ({ state }) => round.status === 'running'
-      || state.data?.pages.some((page) => page.games.some((game) => game.replayAvailable === false)) ? 5000 : false,
-  });
-  const entries = [...new Map<string, GameSummary>(
-    (games.data?.pages ?? []).flatMap((page) => page.games.map((item) => [item.id, item])),
-  ).values()];
-  return <div className={styles.replayHistory}>
-    {!games.data ? <LoadState error={games.error} retry={() => void games.refetch()} /> : <>
-      {entries.length ? <ul className={styles.games}>{entries.map((game) => {
-        const gameLabel = <>
-          <strong>{game.bots.map((bot) => bot.name).join(' vs ')}</strong>
-          <span>{t('botCup.game', { match: game.matchNumber, game: game.gameNumber })}</span>
-        </>;
-        return <li key={game.id}>
-          {game.replayAvailable === false ? <div className={styles.pendingGame}>
-            {gameLabel}<span>{t('botCup.replayPendingUpload')}</span>
-          </div> : <Link to={botGameUrl(cup.id, game.id)}>
-            {gameLabel}
-            {game.status === 'running' && <span className={styles.live}>{t('botCup.live')}</span>}
-            <ArrowUpRight size={16} aria-hidden="true" />
-          </Link>}
-        </li>;
-      })}</ul> : <p className={styles.muted}>{t('botCup.gamePending')}</p>}
-      {games.hasNextPage && <div><Button busy={games.isFetchingNextPage} onClick={() => void games.fetchNextPage()}>{t('botCup.moreGames')}</Button></div>}
-      {games.isFetchNextPageError && <p role="alert">{games.error?.message}</p>}
-    </>}
-  </div>;
+  const playable = bots.filter(({ botId }) => versions.has(botId));
+  if (!playable.length) return null;
+  return <section className={styles.panel} aria-labelledby="bot-challenges">
+    <div className={styles.sectionHead}>
+      <h2 id="bot-challenges"><Swords aria-hidden="true" size={20} /> {t('botCup.challengeTitle')}</h2>
+      <p className={styles.muted}>{t('botCup.challengeHint')}</p>
+    </div>
+    <ul className={styles.challenges}>{playable.map((bot) => <li key={bot.botId} style={archetypeTint(bot.archetype)}>
+      <BotIdentity bot={bot} size="md" />
+      {bot.series && <RateMeter outcomes={bot.series} mode="series" />}
+      <ChallengeLink bot={bot} versionId={versions.get(bot.botId)!} />
+    </li>)}</ul>
+  </section>;
 }
 
-function RoundGameHistory({ cup, round }: { cup: TournamentDetail; round: RoundSummary }) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
-  const history = useRef<HTMLButtonElement>(null);
-  return <>
-    <Button ref={history} onClick={() => setOpen(true)}>{t('botCup.games')}</Button>
-    <Dialog open={open} onOpenChange={setOpen} title={t('botCup.games')} width="lg" returnFocusRef={history}>
-      {open && <RoundGames cup={cup} round={round} />}
-    </Dialog>
-  </>;
+/** Standings with no round to show (a finished tournament whose rounds are not public). */
+function standingLines(standings: Standing[]): BotLine[] {
+  return standings.map(({ botId, name, archetype, rank, wins, losses, draws, series, games }) => ({
+    botId, name, archetype, rank, pairings: { wins, losses, draws }, series: series ?? noOutcomes(), games: games ?? null,
+  }));
 }
 
 function TournamentRound({ cup, round }: { cup: TournamentDetail; round: RoundSummary }) {
   const t = useT();
+  const [filter, setFilter] = useState<ReplayFilter>({ bot: '', opponent: '' });
+  const [replays, setReplays] = useState(false);
   const data = useQuery({
     queryKey: ['bot-round', cup.id, round.number],
     queryFn: async ({ signal }) => normalizeRound(await request<FrozenRoundResponse>(roundEndpoint(cup.id, round.number), undefined, signal)),
@@ -282,21 +287,29 @@ function TournamentRound({ cup, round }: { cup: TournamentDetail; round: RoundSu
     enabled: cup.rounds.some(({ number }) => number === round.number - 1) && (cup.source !== 'local' || !!data.data?.versions.length),
   });
   if (!data.data) return <LoadState error={data.error} retry={() => void data.refetch()} />;
-  const versions = data.data.versions;
-  const names = new Map([...cup.entries, ...versions].map(({ botId, name }) => [botId, name]));
+  const frozen = data.data.versions;
+  const { pairings } = data.data;
+  const bots = cup.entries.length ? cup.entries : frozen;
+  const final = round.kind === 'final' && cup.status === 'finished' && cup.standings.length > 0;
+  const lines = roundLines(pairings, bots, final ? new Map(cup.standings.map(({ botId, rank }) => [botId, rank])) : undefined);
+  function pick(bot: string, opponent: string) {
+    setFilter({ bot, opponent });
+    setReplays(true);
+    requestAnimationFrame(() => document.getElementById('bot-replays')?.scrollIntoView({ block: 'start' }));
+  }
   return <>
-    <div className={styles.sectionHead}>
-      <div className={styles.roundMeter}>
-        <progress max={Math.max(1, round.totalJobs)} value={round.completedJobs}
-          aria-label={t('botCup.progress', { count: round.completedJobs, total: round.totalJobs })} />
-        <span>{t('botCup.progress', { count: round.completedJobs, total: round.totalJobs })}</span>
-      </div>
-      <RoundGameHistory cup={cup} round={round} />
+    <div className={styles.roundMeter}>
+      <progress max={Math.max(1, round.totalJobs)} value={round.completedJobs}
+        aria-label={t('botCup.progress', { count: round.completedJobs, total: round.totalJobs })} />
+      <span>{t('botCup.progress', { count: round.completedJobs, total: round.totalJobs })}</span>
     </div>
-    {!!data.data.pairings.length && <RoundPairings bestOf={cup.bestOf} pairings={data.data.pairings} names={names} />}
-    {!!data.data.pairings.length && (data.data.cardWinratesAvailable ?? (cup.source === 'local' && versions.length > 0)) &&
-      <CardWinrates tournamentId={cup.id} roundNumber={round.number} pairings={data.data.pairings} names={names} />}
-    {(versions.length > 0 || cup.source !== 'local') && <FrozenVersions versions={versions} previous={previous.data?.versions} />}
+    {!!pairings.length && <RoundLeaderboard lines={lines} bestOf={cup.bestOf} final={final} />}
+    {!!pairings.length && <MatchupMatrix lines={lines} pairings={pairings} bestOf={cup.bestOf} pick={pick} />}
+    {!!pairings.length && (data.data.cardWinratesAvailable ?? (cup.source === 'local' && frozen.length > 0)) &&
+      <CardWinrates tournamentId={cup.id} roundNumber={round.number} lines={lines} />}
+    <RoundReplays tournamentId={cup.id} roundNumber={round.number} running={round.status === 'running'} lines={lines}
+      filter={filter} setFilter={setFilter} open={replays} setOpen={setReplays} />
+    {(frozen.length > 0 || cup.source !== 'local') && <FrozenVersions versions={frozen} previous={previous.data?.versions} />}
   </>;
 }
 
@@ -313,6 +326,10 @@ export function BotTournamentScreen() {
   if (!cup) return <Frame detail><LoadState error={cupQuery.error} retry={() => void cupQuery.refetch()} /></Frame>;
   const round = cup.rounds.find(({ number }) => number === Number(search.get('round'))) ?? cup.rounds.at(-1);
   const deadline = cup.preparationEndsAt == null ? NaN : new Date(cup.preparationEndsAt).getTime();
+  // only an imported tournament publishes every bot's final version, so only its bots can be challenged
+  const versions = new Map(cup.status === 'finished' && cup.source === 'local'
+    ? cup.entries.flatMap(({ botId, versionId }) => versionId ? [[botId, versionId] as const] : []) : []);
+  const finished = cup.status === 'finished' && cup.standings.length > 0;
   return <Frame detail>
     <header className={styles.head}>
       <TournamentStatus cup={cup} />
@@ -326,6 +343,8 @@ export function BotTournamentScreen() {
         {t('botCup.preparationDeadline', { time: formatDate(deadline, { dateStyle: 'medium', timeStyle: 'short' }) })}
       </time>
     </p>}
+    {finished && <Champion cup={cup} versions={versions} />}
+    {finished && <ChallengeBots bots={cup.standings} versions={versions} />}
     {cup.viewer?.isAdmin && (cup.status === 'draft' || cup.status === 'open') && <ManageRegistration cup={cup} />}
     {round && <nav aria-label={t('botCup.rounds')} className={styles.rounds}>
         {cup.rounds.map((item) => <Link key={item.number} to={publishedRoundPath(cup.id, item.number)}
@@ -333,8 +352,7 @@ export function BotTournamentScreen() {
           {item.kind === 'final' ? t('botCup.final') : t('botCup.round', { number: item.number })}
         </Link>)}
       </nav>}
-    {cup.status === 'finished' && (!round || round.kind === 'final') && !!cup.standings.length &&
-      <FinalStandings standings={cup.standings} playable={cup.source === 'local' ? cup.entries : undefined} />}
+    {!round && finished && <RoundLeaderboard lines={standingLines(cup.standings)} bestOf={cup.bestOf} final />}
     {round ? <TournamentRound key={round.number} cup={cup} round={round} /> : <p className={styles.muted}>{t('botCup.roundEmpty')}</p>}
   </Frame>;
 }

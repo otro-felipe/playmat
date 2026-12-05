@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { isUuid, transaction } from './decks.mjs'
 import {
   actorView, authorizePilotWrite, canonicalGameId, conflict, confrontation, decodeGameId, integer, invalid,
-  notFound, pilotFormat, rankFinal, requirePilotActor, saveRulesetBotVersion, unavailable, versionDetails, versionHeader,
-  winnerHeaders,
+  notFound, pilotFormat, rankFinal, requirePilotActor, saveRulesetBotVersion, seriesFilter, unavailable, versionDetails, versionHeader,
+  winnerBotId, winnerHeaders,
 } from './bot-tournaments-model.mjs'
 import { normalizeLocalTournament, packLocalReplay, replayDigest } from './bot-tournaments-local-model.mjs'
 import { getLocalCardWinrates, saveLocalCardWinrates } from './bot-tournaments-local-winrates.mjs'
@@ -84,14 +84,20 @@ const rosterEntry = ({botId,name,archetype,version_id}) => ({botId,name,archetyp
 
 async function pairingRows(db,tournamentIds,round=null) {
   const {rows} = await db.query(`SELECT tournament_id,bot_a,bot_b,count(*)::int AS total,count(*)::int AS completed,
-    count(*) FILTER (WHERE winner=0)::int AS a_wins,count(*) FILTER (WHERE winner=1)::int AS b_wins,0 AS draws
+    count(*) FILTER (WHERE winner=0)::int AS a_wins,count(*) FILTER (WHERE winner=1)::int AS b_wins,0 AS draws,
+    sum(a_games)::int AS a_games,sum(b_games)::int AS b_games,sum(game_draws)::int AS game_draws
     FROM (SELECT m.tournament_id,CASE WHEN a.seat<b.seat THEN m.bot_a ELSE m.bot_b END AS bot_a,
       CASE WHEN a.seat<b.seat THEN m.bot_b ELSE m.bot_a END AS bot_b,
-      CASE WHEN a.seat<b.seat THEN m.winner ELSE 1-m.winner END AS winner,m.ordinal
+      CASE WHEN a.seat<b.seat THEN m.winner ELSE 1-m.winner END AS winner,m.ordinal,
+      CASE WHEN a.seat<b.seat THEN g.seat_a ELSE g.seat_b END AS a_games,
+      CASE WHEN a.seat<b.seat THEN g.seat_b ELSE g.seat_a END AS b_games,g.draws AS game_draws
       FROM bot_local_series m
       JOIN bot_local_tournaments t ON t.id=m.tournament_id
       JOIN bot_local_entries a ON (a.tournament_id,a.bot_id)=(m.tournament_id,m.bot_a)
       JOIN bot_local_entries b ON (b.tournament_id,b.bot_id)=(m.tournament_id,m.bot_b)
+      CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE x.winner=0) AS seat_a,count(*) FILTER (WHERE x.winner=1) AS seat_b,
+        count(*) FILTER (WHERE x.winner IS NULL) AS draws FROM bot_local_games x
+        WHERE (x.tournament_id,x.series_id)=(m.tournament_id,m.id)) g
       WHERE m.tournament_id=ANY($1::uuid[]) AND m.round_number=coalesce($2,t.round_count)) normalized
     GROUP BY tournament_id,bot_a,bot_b ORDER BY min(ordinal)`,[tournamentIds,round])
   return rows
@@ -113,7 +119,7 @@ function gameSummary(row) {
   return {id:canonicalGameId(id,number),roundNumber:round_number,matchNumber:match_number,ordinal,
     gameNumber:number,source:'local',status:'finished',replayAvailable:frame_count!==null,attempt:1,
     bots:['a','b'].map(key=>({id:row[key+'_id'],name:row[key+'_name'],archetype:row[key+'_archetype'],versionId:row[key+'_version']})),
-    result:{winner,turns,startSeat:start_seat,sideboardPlans:null}}
+    result:{winner,turns,startSeat:start_seat,sideboardPlans:null},winnerBotId:winnerBotId(row)}
 }
 
 function pageSummary(tournamentId,gameId,row,encoding) {
@@ -204,10 +210,11 @@ export function createLocalBotTournaments(pool,store) {
     if (!rows.length) return []
     const ids = rows.map(row=>row.id)
     const [rosters,finals] = await Promise.all([entryRows(pool,ids),pairingRows(pool,ids)])
-    return rows.map(row=>({...tournamentMeta(row),winners:winnerHeaders(rankFinal(
-      rosters.filter(entry=>entry.tournament_id===row.id).map(rosterEntry),
-      finals.filter(pair=>pair.tournament_id===row.id).map(confrontation),
-    ))}))
+    return rows.map(row=>{
+      const roster = rosters.filter(entry=>entry.tournament_id===row.id).map(({botId,name,archetype})=>({botId,name,archetype}))
+      return {...tournamentMeta(row),winners:winnerHeaders(rankFinal(roster,
+        finals.filter(pair=>pair.tournament_id===row.id).map(confrontation))),entries:roster}
+    })
   }
 
   async function findTournament(id) {
@@ -254,10 +261,11 @@ export function createLocalBotTournaments(pool,store) {
     versions:view==='summary'?versions.map(versionHeader):await versionDetails(pool,versions),pairings:pairs.map(confrontation)}
   }
 
-  async function getRoundGames(tournament,round,{after,limit=30}={}) {
+  async function getRoundGames(tournament,round,{after,limit=30,botId,opponentBotId}={}) {
     if (!integer(round,1,tournament.round_count)) throw notFound('Round')
     const tournamentId = tournament.id
     if (!integer(limit,1,100)) throw invalid('Provide a replay limit between 1 and 100')
+    const [bot,opponent] = seriesFilter({botId,opponentBotId})
     let ordinal = 0, number = 0
     if (after) {
       const {jobId,gameNumber}=decodeGameId(after)
@@ -269,7 +277,8 @@ export function createLocalBotTournaments(pool,store) {
       number=cursor.number
     }
     const {rows} = await pool.query(gameQuery+` WHERE m.tournament_id=$1 AND m.round_number=$2 AND (m.ordinal,g.number)>($3,$4)
-      ORDER BY m.ordinal,g.number LIMIT $5`,[tournamentId,round,ordinal,number,limit+1])
+      AND ($6::uuid IS NULL OR $6::uuid IN (m.bot_a,m.bot_b)) AND ($7::uuid IS NULL OR $7::uuid IN (m.bot_a,m.bot_b))
+      ORDER BY m.ordinal,g.number LIMIT $5`,[tournamentId,round,ordinal,number,limit+1,bot,opponent])
     const games = rows.slice(0,limit).map(gameSummary)
     return {games,nextCursor:rows.length>limit?games.at(-1).id:null}
   }

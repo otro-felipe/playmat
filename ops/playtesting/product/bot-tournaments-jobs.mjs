@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isUuid, transaction } from './decks.mjs'
-import { canonicalGameId, conflict, decodeGameId, gameLimit, integer, invalid, maxJobAttempts, notFound, object, unavailable, versionDetails } from './bot-tournaments-model.mjs'
+import { canonicalGameId, conflict, decodeGameId, gameLimit, integer, invalid, maxJobAttempts, notFound, object, seriesFilter, unavailable, versionDetails, winnerBotId } from './bot-tournaments-model.mjs'
 import { reproduceGameInputs } from '../bot-worker/runner.mjs'
 
 const maxPageBytes = 16 * 1024 * 1024
@@ -44,7 +44,7 @@ function publicGame(row) {
     sideboardPlans:row.result.sideboardPlans ?? row.result.sideboard_plans ?? null}
   return { id:canonicalGameId(row.id,row.game_number),roundNumber:row.round_number,matchNumber:row.match_number,
     ordinal:row.ordinal,gameNumber:row.game_number,bots:jobBots(row),status:row.manifest?'finished':'running',attempt:row.completed_attempt ?? row.attempt,
-    result,artifact:row.manifest }
+    result,winnerBotId:winnerBotId(row),artifact:row.manifest }
 }
 
 function pagePublic(tournamentId,gameId,row) {
@@ -183,7 +183,7 @@ export function createBotTournamentJobs(pool,{tournament,finals}) {
     })
   }
 
-  async function getRoundGames(id,round,actor,{after,limit=50}={}) {
+  async function getRoundGames(id,round,actor,{after,limit=50,botId,opponentBotId}={}) {
     await tournament(pool,id,actor)
     if (!integer(round,1,finals)) throw notFound('Round')
     const {rows:[roundState]}=await pool.query('SELECT status FROM bot_sim_rounds WHERE tournament_id=$1 AND number=$2',[id,round])
@@ -192,8 +192,10 @@ export function createBotTournamentJobs(pool,{tournament,finals}) {
     const cursorMode=roundState.status==='finished'?'stable':'live'
     const cursor=after && /^(\d{1,6})\.(\d{1,2})$/.exec(after)
     if ((after && !cursor) || !integer(limit,1,100)) throw invalid('Invalid replay index pagination')
+    const [bot,opponent]=seriesFilter({botId,opponentBotId})
     const {rows}=await pool.query(listGamesQuery+` WHERE j.tournament_id=$1 AND j.round_number=$2 AND (j.ordinal,game.number)>($3::int,$4::int)
-      ORDER BY j.ordinal,game.number LIMIT $5`,[id,round,Number(cursor?.[1] ?? 0),Number(cursor?.[2] ?? 0),limit+1])
+      AND ($6::uuid IS NULL OR $6::uuid IN (j.bot_a,j.bot_b)) AND ($7::uuid IS NULL OR $7::uuid IN (j.bot_a,j.bot_b))
+      ORDER BY j.ordinal,game.number LIMIT $5`,[id,round,Number(cursor?.[1] ?? 0),Number(cursor?.[2] ?? 0),limit+1,bot,opponent])
     const final=rows[limit-1]
     return { games:rows.slice(0,limit).map(publicGame),nextCursor:rows.length>limit?`${final.ordinal}.${final.game_number}`:null,cursorMode }
   }

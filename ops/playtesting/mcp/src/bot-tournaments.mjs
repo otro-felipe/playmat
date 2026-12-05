@@ -25,9 +25,9 @@ const tools = [
   ['list_bot_tournament_games', 'Page the official games in one round. Save nextCursor for durable resume only in stable mode. Restart live rounds from the first page on later reads.', {
     ...round, after: z.string().min(1).max(200).optional(), limit: z.number().int().min(1).max(100).default(25),
   }, 'catalog', true],
-  ['get_bot_tournament_card_winrates', 'Compare completed game results by card in published opening-hand cohorts. Returns descriptive counts and a cursor. Available for local results imports with card evidence.', {
-    ...round, ...bot, opponentBotId: uuid.optional(), after: z.string().min(1).max(1500).optional(),
-    limit: z.number().int().min(1).max(100).default(30),
+  ['get_bot_tournament_card_winrates', 'Compare completed game results by card in published opening-hand cohorts. Returns descriptive counts and a cursor. Omit botId to pool every bot in the round (optionally only against opponentBotId). Available for local results imports with card evidence.', {
+    ...round, botId: uuid.optional(), opponentBotId: uuid.optional(), after: z.string().min(1).max(1500).optional(),
+    limit: z.number().int().min(1).max(500).default(30),
   }, 'catalog', true],
   ['get_bot_tournament_game', 'Get one official game manifest and compressed page links for local replay and decision analysis. Fetch the artifact links separately.', {
     ...tournament, officialGameId: officialGameId.describe('The game ID from list_bot_tournament_games.'),
@@ -84,7 +84,10 @@ export function botTournamentRequest(name, args) {
       return get(byTournament + '/rounds/' + encodeURIComponent(round) + '/games?' + params);
     }
     case 'get_bot_tournament_card_winrates': {
-      const params = new URLSearchParams({ botId, exposure: 'opening', limit: String(limit) });
+      const params = new URLSearchParams();
+      if (botId !== undefined) params.set('botId', botId);
+      params.set('exposure', 'opening');
+      params.set('limit', String(limit));
       if (fields.opponentBotId !== undefined) params.set('opponentBotId', fields.opponentBotId);
       if (after !== undefined) params.set('after', after);
       return get(byTournament + '/rounds/' + encodeURIComponent(round) + '/card-winrates?' + params);

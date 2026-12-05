@@ -26,7 +26,7 @@
   padding-bottom: 0.45rem;
 }
 
-.nav a, .download, .rounds a, .replayTitle a, .games a {
+.nav a, .download, .rounds a, .replayTitle a {
   color: var(--ink);
   text-underline-offset: .2em;
 }
@@ -38,7 +38,7 @@
   min-height: 44px;
 }
 
-.nav a:hover, .download:hover, .rounds a:hover, .games a:hover {
+.nav a:hover, .download:hover, .rounds a:hover {
   color: var(--decision-strong);
 }
 
@@ -166,46 +166,18 @@
   margin: 0;
 }
 
-.tournamentLink, .games a, .pendingGame {
+
+.games a, .pendingGame {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: .7rem;
-  padding: .75rem;
+  gap: .4rem .9rem;
+  min-height: 52px;
+  padding: .55rem .75rem;
   border-radius: 6px;
   color: var(--ink);
-  background: var(--mat-900);
   border: 1px solid var(--ink-ghost);
-}
-
-.tournamentLink > div, .games a > strong, .pendingGame > strong {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.tournamentLink strong {
-  font-size: 1.2rem;
-}
-
-.tournamentLink {
   text-decoration: none;
-}
-
-.tournamentLink:hover strong {
-  text-decoration: underline;
-}
-
-.tournamentLink p, .games a > span, .pendingGame > span {
-  margin: 0;
-  color: var(--ink-soft);
-}
-
-.tournamentLink .catalogWinner {
-  display: flex;
-  align-items: center;
-  gap: .35rem;
-  color: var(--brass-ink);
 }
 
 .botIdentity {
@@ -222,21 +194,7 @@
   font-weight: normal;
 }
 
-.challengeLink {
-  display: block;
-  width: max-content;
-  max-width: 100%;
-  color: var(--decision-strong);
-  font-size: var(--text-sm);
-  font-weight: normal;
-}
 
-.games a, .pendingGame { background: var(--mat-950); }
-.games a > .live { color: var(--sage); }
-.replayHistory {
-  display: grid;
-  gap: .75rem;
-}
 
 .tableScroll {
   max-width: 100%;
@@ -276,7 +234,7 @@
   border-bottom: 0;
 }
 
-.matchupNames small, .winRate small, .pairingRates small, .unsampled {
+.winRate small, .unsampled {
   color: var(--ink-soft);
   font-size: var(--text-sm);
   font-weight: normal;
@@ -298,16 +256,10 @@
   margin-inline-start: .4rem;
 }
 
-.pairingRates > div {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: clamp(.2rem, 1vw, .6rem);
-}
 
 .statisticsFilters {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(9.5rem, 100%), 1fr));
   gap: .7rem;
 }
 
@@ -344,20 +296,6 @@
   accent-color: var(--sage);
 }
 
-.results {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.results th, .results td {
-  padding: .55rem;
-  border-top: 1px solid var(--ink-ghost);
-  text-align: left;
-}
-
-.results [scope='row'] {
-  overflow-wrap: anywhere;
-}
 
 .versions {
   display: grid;
@@ -556,8 +494,506 @@
   padding: 1rem;
 }
 
+
+/* ---- shared: modes, meters, archetype surfaces ---- */
+
+:where(.meter, .legend span, .cardRates span, .championRates div) { --mode: var(--decision); }
+[data-mode='games'] { --mode: var(--mana-u); }
+
+.lede {
+  flex-basis: 100%;
+  max-width: 46rem;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-lg);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem 1rem;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
+.legend span::before {
+  content: '';
+  display: inline-block;
+  width: .7rem;
+  height: .7rem;
+  margin-inline-end: .4rem;
+  border-radius: 2px;
+  vertical-align: -.05em;
+  background: var(--mode);
+}
+
+.meter {
+  display: inline-grid;
+  grid-template-columns: 3.6rem minmax(4rem, 7rem);
+  grid-template-areas: 'rate bar' 'rate count';
+  align-items: center;
+  column-gap: .6rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.meter strong {
+  grid-area: rate;
+  color: var(--ink-strong);
+  font-size: var(--text-lg);
+  text-align: end;
+}
+
+.meter small {
+  grid-area: count;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
+.meterTrack {
+  grid-area: bar;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--ink-ghost);
+  overflow: hidden;
+}
+
+.meterTrack > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--mode);
+}
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  color: var(--brass-ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.botIdentity[data-scale='md'] strong { font-size: var(--text-lg); }
+.botIdentity[data-scale='lg'] { gap: .8rem; }
+.botIdentity[data-scale='lg'] strong { font-size: var(--text-2xl); color: var(--ink-strong); }
+.botIdentity[data-scale='lg'] small { font-size: var(--text-md); }
+
+.record {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* the challenge: a raised chip in the bot's archetype colors */
+.challenge {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 44px;
+  max-width: 100%;
+  padding: .45rem 1rem;
+  border-radius: 999px;
+  color: var(--ink-strong);
+  font-weight: 700;
+  text-decoration: none;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--tint) 42%, var(--mat-800)), color-mix(in srgb, var(--tint-end) 42%, var(--mat-800)));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--tint) 70%, transparent),
+    inset 0 1px 0 rgb(var(--gloss-rgb) / .18),
+    var(--shadow-placed);
+  transition: transform var(--dur-quick) var(--ease-lift), box-shadow var(--dur-quick) var(--ease-lift), filter var(--dur-quick) linear;
+}
+
+.challenge > span { overflow-wrap: anywhere; }
+.challenge[data-size='lg'] { min-height: 52px; padding-inline: 1.35rem; font-size: var(--text-lg); }
+
+.challenge:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.12);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--tint) 85%, transparent),
+    0 0 0 5px color-mix(in srgb, var(--tint) 22%, transparent),
+    var(--shadow-lifted);
+}
+
+.challenge:active { transform: translateY(1px); filter: brightness(.96); }
+.challenge:focus-visible { outline: 2px solid var(--decision-strong); outline-offset: 3px; }
+
+/* ---- index ---- */
+
+.catalog { gap: .8rem; }
+
+.tournamentCard {
+  --tint: var(--ink-faint);
+  --tint-end: var(--ink-faint);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(15rem, auto);
+  align-items: stretch;
+  overflow: hidden;
+  border: 1px solid var(--ink-ghost);
+  border-radius: 10px;
+  color: var(--ink);
+  text-decoration: none;
+  background:
+    linear-gradient(100deg, var(--mat-900) 38%, color-mix(in srgb, var(--tint-end) 20%, var(--mat-900)) 100%);
+  transition: transform var(--dur-quick) var(--ease-lift), border-color var(--dur-quick) linear, box-shadow var(--dur-quick) var(--ease-lift);
+}
+
+.tournamentCard::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 4px;
+  background: var(--tint-gradient, var(--ink-faint));
+}
+
+.tournamentCard:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--tint) 55%, var(--ink-ghost));
+  box-shadow: var(--shadow-lifted);
+}
+
+.tournamentCard:hover .cardName { text-decoration: underline; text-underline-offset: .2em; }
+.tournamentCard:active { transform: translateY(0); }
+
+.cardMain, .cardWinner {
+  display: grid;
+  align-content: center;
+  gap: .45rem;
+  min-width: 0;
+  padding: 1rem 1.25rem;
+}
+
+.cardMain p { margin: 0; }
+
+.cardMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
+.cardName {
+  color: var(--ink-strong);
+  font-size: var(--text-2xl);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.tournamentCard .facts { font-size: var(--text-sm); }
+
+.field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem;
+}
+
+.cardWinner {
+  border-inline-start: 1px solid var(--ink-ghost);
+  background: color-mix(in srgb, var(--tint) 9%, transparent);
+}
+
+.winnerName {
+  display: inline-flex;
+  align-items: center;
+  gap: .6rem;
+}
+
+.winnerName strong { display: block; color: var(--ink-strong); font-size: var(--text-xl); }
+.winnerName small { display: block; color: var(--ink-soft); }
+
+.cardRates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem 1.1rem;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
+.cardRates span { display: inline-flex; align-items: baseline; gap: .35rem; }
+.cardRates strong { color: var(--ink-strong); font-size: var(--text-xl); font-variant-numeric: tabular-nums; }
+.cardRates span::before {
+  content: '';
+  align-self: center;
+  width: .55rem;
+  height: .55rem;
+  border-radius: 2px;
+  background: var(--mode);
+}
+
+.cardArrow { align-self: center; justify-self: end; margin-inline-end: 1.25rem; }
+
+/* ---- tournament ---- */
+
+.champion {
+  display: grid;
+  gap: .8rem;
+  padding: clamp(1rem, 3vw, 1.6rem);
+  border: 1px solid color-mix(in srgb, var(--tint) 45%, var(--ink-ghost));
+  border-radius: 12px;
+  background:
+    radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--tint) 26%, transparent), transparent 60%),
+    linear-gradient(110deg, var(--mat-900) 40%, color-mix(in srgb, var(--tint-end) 24%, var(--mat-900)));
+}
+
+.championRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 2rem;
+}
+
+.championRow > .botIdentity { flex: 1 1 16rem; }
+
+.championRates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .8rem 1.6rem;
+  margin: 0;
+}
+
+.championRates dt { color: var(--ink-soft); font-size: var(--text-sm); }
+.championRates dd { margin: .2rem 0 0; }
+
+.challenges {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+  gap: .7rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.challenges li {
+  display: grid;
+  align-content: space-between;
+  gap: .7rem;
+  padding: .85rem;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--tint) 35%, var(--ink-ghost));
+  background: linear-gradient(160deg, color-mix(in srgb, var(--tint) 16%, var(--mat-950)), var(--mat-950) 70%);
+}
+
+.challenges .challenge { justify-content: center; }
+
+.leaderboard, .matrix {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.leaderboard thead th, .matrix thead th {
+  padding: .3rem .6rem .5rem;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-align: start;
+  border-bottom: 1px solid var(--ink-ghost);
+}
+
+.leaderboard td, .leaderboard tbody th {
+  padding: .6rem;
+  border-bottom: 1px solid var(--ink-ghost);
+  text-align: start;
+  vertical-align: middle;
+}
+
+.leaderboard tbody tr {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tint) 13%, transparent), transparent 45%);
+  box-shadow: inset 3px 0 0 var(--tint);
+}
+
+.leaderboard tbody tr:last-child > * { border-bottom: 0; }
+.leaderboard tbody th { font-weight: 400; min-width: 13rem; }
+
+.rankCell {
+  width: 1%;
+  color: var(--ink-strong);
+  font-size: var(--text-xl);
+  font-weight: 700;
+  text-align: center !important;
+}
+
+.leaderboard tr[data-leader] .rankCell { color: var(--brass-ink); }
+
+.inlineField {
+  display: inline-flex;
+  align-items: center;
+  gap: .55rem;
+  color: var(--ink-soft);
+}
+
+.inlineField select, .statisticsFilters select {
+  min-height: 44px;
+  padding: .35rem .55rem;
+  color: var(--ink);
+  border: 1px solid var(--ink-faint);
+  border-radius: var(--radius-control);
+  background: var(--mat-950);
+  font: inherit;
+}
+
+.matrix thead th { text-align: center; vertical-align: bottom; }
+
+.matrixColumn {
+  display: inline-grid;
+  justify-items: center;
+  gap: .25rem;
+  max-width: 7rem;
+  font-weight: 500;
+  line-height: 1.2;
+  overflow-wrap: normal;
+}
+
+.matrix tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  padding: .3rem .8rem .3rem 0;
+  font-weight: 400;
+  text-align: start;
+  white-space: nowrap;
+  background: var(--mat-900);
+}
+
+.matrix td {
+  min-width: 4.4rem;
+  padding: 2px;
+  text-align: center;
+}
+
+.matrix td > button {
+  display: grid;
+  place-content: center;
+  gap: .1rem;
+  width: 100%;
+  min-height: 52px;
+  padding: .3rem;
+  border: 0;
+  border-radius: 6px;
+  color: var(--ink-strong);
+  background: var(--heat, var(--mat-800));
+  font: inherit;
+  cursor: pointer;
+  transition: transform var(--dur-quick) var(--ease-lift), box-shadow var(--dur-quick) var(--ease-lift);
+}
+
+.matrix td > button small { color: var(--ink); font-size: var(--text-xs); }
+.matrix td > button:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 1.5px var(--ink-soft), var(--shadow-placed); }
+.matrix td > button:active { transform: translateY(0); }
+.matrix td > button:focus-visible { outline: 2px solid var(--decision-strong); outline-offset: 1px; }
+
+.mirror {
+  color: var(--ink-faint);
+  background: repeating-linear-gradient(135deg, transparent 0 6px, rgb(var(--ink-rgb) / .04) 6px 12px);
+  border-radius: 6px;
+}
+
+.matrix .overall { padding-inline-start: 1rem; text-align: start; }
+
+.delta {
+  display: inline-grid;
+  grid-template-columns: 6rem auto;
+  align-items: center;
+  gap: .6rem;
+  white-space: nowrap;
+}
+
+.deltaTrack {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--ink-ghost);
+}
+
+.deltaTrack::after {
+  content: '';
+  position: absolute;
+  inset-block: -3px;
+  inset-inline-start: 50%;
+  width: 1px;
+  background: var(--ink-faint);
+}
+
+.deltaTrack > span {
+  position: absolute;
+  inset-block: 0;
+  border-radius: 3px;
+  background: currentColor;
+}
+
+[data-change='added'] .deltaTrack > span { inset-inline-start: 50%; }
+[data-change='removed'] .deltaTrack > span { inset-inline-end: 50%; }
+
+.games a {
+  background: var(--mat-950);
+  transition: transform var(--dur-quick) var(--ease-lift), border-color var(--dur-quick) linear;
+}
+
+.games a:hover { transform: translateY(-2px); border-color: var(--ink-faint); }
+.games a:active { transform: translateY(0); }
+.pendingGame { background: var(--mat-950); color: var(--ink-soft); }
+
+.gameBots {
+  display: flex;
+  flex: 1 1 18rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem .9rem;
+  min-width: 0;
+}
+
+.gameBots > span {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  color: var(--ink-soft);
+}
+
+.gameBots > span[data-won] { color: var(--ink-strong); font-weight: 700; }
+.gameBots > span[data-won] svg { color: var(--brass-ink); }
+.gameBots > span + span::before { content: 'vs'; margin-inline-end: .5rem; color: var(--ink-faint); font-weight: 400; font-size: var(--text-sm); }
+
+.gameMeta { color: var(--ink-soft); font-size: var(--text-sm); }
+
+.watch {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  margin-inline-start: auto;
+  color: var(--decision-strong);
+  font-weight: 600;
+}
+
+.games .live { color: var(--sage); }
+
 @media (max-width: 760px) {
   .head h1 { font-size: 2rem; }
+  .tournamentCard { grid-template-columns: minmax(0, 1fr); }
+  .cardWinner { border-inline-start: 0; border-top: 1px solid var(--ink-ghost); }
+  .challenge { width: 100%; justify-content: center; }
+  /* the challengers scroll sideways on a phone instead of stacking eight tall tiles */
+  .challenges {
+    grid-auto-flow: column;
+    grid-template-columns: none;
+    grid-auto-columns: min(82%, 17rem);
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    padding-bottom: .4rem;
+  }
+  .challenges li { scroll-snap-align: start; }
+  .matrix tbody th small { display: none; }
+  .matrix tbody th { white-space: normal; min-width: 8.5rem; }
+  .botIdentity[data-scale='lg'] strong { font-size: var(--text-xl); }
   .replayTitle h1 { font-size: 1rem; }
   .position { display: none; }
   .replayContent {
@@ -572,5 +1008,8 @@
 
 @media (max-width: 380px) {
   .transport { gap: .25rem; }
+}
+
+@media (max-width: 520px) {
   .facts > span + span::before { content: none; }
 }

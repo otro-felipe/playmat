@@ -13,17 +13,22 @@ export const roundEndpoint = (id: string, number: number) => tournamentEndpoint(
 
 export type Viewer = { isAdmin: boolean; username: string };
 export type TournamentStatus = 'draft' | 'open' | 'running' | 'preparing' | 'finished' | 'failed';
+export type Outcomes = { wins: number; losses: number; draws: number };
+/** A bot's results over the final round: series (matches) and the individual games inside them. */
+export type BotRecord = { series?: Outcomes; games?: Outcomes };
 export type TournamentSummary = {
   id: string; name: string; capacity: number; entryCount: number; matchesPerPair: number; bestOf: number; status: TournamentStatus;
-  source?: 'local' | 'server';
-  winners?: Pick<Entry, 'botId' | 'name' | 'archetype'>[];
+  source?: 'local' | 'server'; createdAt?: string; finishedAt?: string | null;
+  winners?: (Pick<Entry, 'botId' | 'name' | 'archetype'> & BotRecord)[];
+  /** the field, once it is public */
+  entries?: Pick<Entry, 'botId' | 'name' | 'archetype'>[];
 };
 export type RoundSummary = {
   number: number; kind: 'practice' | 'final'; status: string; completedJobs: number; totalJobs: number;
 };
 export type Entry = { botId: string; name: string; archetype: string; versionId?: string };
-type Standing = Entry & { rank: number; wins: number; losses: number; draws: number };
-export type TournamentDetail = TournamentSummary & {
+export type Standing = Entry & BotRecord & { rank: number; wins: number; losses: number; draws: number };
+export type TournamentDetail = Omit<TournamentSummary, 'entries'> & {
   roundNumber: number; preparationEndsAt?: string | number | null;
   entries: Entry[]; rounds: RoundSummary[]; standings: Standing[]; viewer: Viewer | null;
 };
@@ -40,6 +45,8 @@ export type FrozenVersion = Entry & {
 };
 export type Pairing = {
   a: string; b: string; aWins: number; bWins: number; draws: number; completed: number; total: number;
+  /** the bot that took the pairing, null for a drawn pairing; absent while it is still playing */
+  winner?: string | null;
   games?: { aWins: number; bWins: number; draws: number };
 };
 type DeckZoneResponse = Count[] | Record<string, number>;
@@ -61,7 +68,7 @@ export function normalizeRound({ versions, ...round }: FrozenRoundResponse): Fro
   })) };
 }
 
-export type GameOutcomes = { wins: number; losses: number; draws: number };
+export type GameOutcomes = Outcomes;
 export type CardWinratePage = {
   cards: { name: string; with: GameOutcomes; without: GameOutcomes; unknown?: GameOutcomes }[];
   nextCursor: string | null;
@@ -75,6 +82,8 @@ export type ReplayPage = { pageNumber: number; artifact: PageArtifact };
 export type GameSummary = {
   id: string; roundNumber: number; matchNumber: number; gameNumber: number; bots: GameBot[];
   status: 'running' | 'finished'; result?: unknown; replayAvailable?: boolean;
+  /** the winning bot, null for a draw; absent from older responses */
+  winnerBotId?: string | null;
 };
 export type GameDetail = GameSummary & {
   artifact?: { encoding: ReplayEncoding; pageCount: number; frameCount: number; decisionCount: number; gameId: string; basePolicy?: string } | null;
