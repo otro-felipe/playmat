@@ -1654,6 +1654,36 @@ fn x_payment_upper_bound_counts_painlands_without_assuming_damage_is_safe() {
 }
 
 #[test]
+fn fallback_declines_provably_unpayable_mana_ward_and_accepts_payable_ward() {
+    let target = "Patchwork Automaton";
+    for (lands, pay) in [(2, false), (3, true)] {
+        let mut removal = resource_fixture_rules(&["Swamp"]);
+        removal.push(resource_cast("Fatal Push", 200, json!({"all":[
+            {"battlefield_count":{"filter":{"card":target,"controller":"opponent"},"at_least":1}},
+            {"battlefield_count":{"filter":{"card":"Swamp","controller":"self","tapped":false},"at_least":lands}}
+        ]})));
+        let mut defending = resource_fixture_rules(&["Island"]);
+        defending.push(resource_cast(target, 200, json!({})));
+        let mut request = game_request(removal);
+        request["seed"] = json!(0);
+        request["first"] = json!(1);
+        request["turn_cap"] = json!(8);
+        request["decks"][0]["main"] = json!({"Swamp":13,"Fatal Push":6});
+        request["decks"][1]["main"] = json!({"Island":13,(target):6});
+        request["rulesets"][1]["rules"] = json!(defending);
+        let result = simulate(request);
+        let decisions = result["decisions"].as_array().unwrap();
+        let (index, ward) = decisions.iter().enumerate().find(|(_, d)| d["seat"] == 0
+            && d["decision"] == "yes_no" && d["observation"]["source_card"] == target).unwrap();
+        assert_eq!(ward["observation"]["choice_context"]["costs"], json!([{"kind":"mana","mana":"{2}"}]));
+        assert_eq!(ward["chosen"]["value"], pay, "{lands} Swamps, including the one spent on Fatal Push");
+        let yes = ward["options"].as_array().unwrap().iter().find(|o| o["value"] == true).unwrap();
+        assert_eq!(yes.get("mana_affordable"), if pay { None } else { Some(&serde_json::Value::Bool(false)) });
+        assert_eq!(decisions[index + 1]["decision"] == "mana", pay);
+    }
+}
+
+#[test]
 fn resources_distinguish_ward_targeting_payment_and_discard_from_hexproof() {
     let trespasser = "Graveyard Trespasser";
     let glutton = "Graveyard Glutton";

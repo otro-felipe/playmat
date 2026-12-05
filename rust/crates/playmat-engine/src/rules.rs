@@ -3985,6 +3985,17 @@ fn simple_mana_upper_bound(game: &Game, seat: Seat) -> Option<Vec<Vec<Mana>>> {
     Some(options)
 }
 
+/// A generic ward payment is impossible even under the optimistic bound on the payer's mana.
+pub fn ward_mana_unpayable(game: &Game, seat: Seat) -> bool {
+    let Some(context) = game.resource_choice.as_ref().filter(|choice| {
+        choice.chooser == seat && choice.reason == ResourceReason::Ward && choice.stage == ResourceStage::Offer
+    }) else { return false };
+    let [ResourceCost::Mana { mana }] = context.costs.as_slice() else { return false };
+    let Ok(cost) = ManaCost::parse(mana) else { return false };
+    cost.x == 0 && cost.generic > 0 && cost.mana_value() == cost.generic
+        && simple_mana_upper_bound(game, seat).is_some_and(|units| units.len() < cost.generic as usize)
+}
+
 fn unresolved_spell_cost_modifiers(game: &Game) -> bool {
     let mut native = false;
     cards::each_static(game, &mut |hook, _, _| {

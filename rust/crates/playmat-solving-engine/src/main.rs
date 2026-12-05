@@ -898,6 +898,7 @@ fn scoped_fallback(
         Query::ChooseAbility { source, abilities } => game.mana_ability_payment.as_ref()
             .and_then(|unpaid| rules::hybrid_mana_choice(game, seat, unpaid, &[*source], Some(abilities)))
             .map_or_else(|| policy.answer(game, seat, query), |(source, index)| Answer::Ability(source, index)),
+        Query::YesNo { .. } if rules::ward_mana_unpayable(game, seat) => Answer::Bool(false),
         _ => policy.answer(game, seat, query),
     }
 }

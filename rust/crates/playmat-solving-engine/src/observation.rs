@@ -1,6 +1,6 @@
 use playmat_engine::card::{AbilityDef, CardDef, CardType};
 use playmat_engine::decide::{Answer, Query};
-use playmat_engine::rules::PriorityActionKind;
+use playmat_engine::rules::{PriorityActionKind, ward_mana_unpayable};
 use playmat_engine::state::{Game, ObjId, ResourceCost, ResourceReason, ResourceStage, Seat, StackItem, Step, Target, Zone};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -707,7 +707,7 @@ impl OptionView {
             Answer::Bool(value) => {
                 choice.value = Some(serde_json::json!(value));
                 if decision == "yes_no" {
-                    if *value && game.mana_kicker_unpayable == Some(seat) {
+                    if *value && (game.mana_kicker_unpayable == Some(seat) || ward_mana_unpayable(game, seat)) {
                         choice.mana_affordable = Some(false);
                     }
                     choice.choice_cost = game.resource_choice.as_ref()
