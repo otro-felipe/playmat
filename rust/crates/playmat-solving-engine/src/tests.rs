@@ -2248,8 +2248,11 @@ fn teferi_can_choose_two_distinct_copies_without_a_repeat_guard_or_stop_after_on
         json!({"type":"decline"}));
     request["rulesets"][0]["rules"].as_array_mut().unwrap().push(stop);
     let result = simulate(request);
-    let finish = result["decisions"].as_array().unwrap().iter()
-        .find(|row| row["rule_id"] == "untap-one").expect("optional selection can finish at one land");
+    let confirmation = result["decisions"].as_array().unwrap().windows(2)
+        .find(|prompts| prompts.iter().all(|row| row["rule_id"] == "untap-one"))
+        .expect("both raw confirmation prompts can finish at one land");
+    assert!(confirmation.iter().all(|row| row["guarded"] == false && row["chosen"]["type"] == "decline"));
+    let finish = &confirmation[0];
     assert_eq!(finish["observation"]["selection"]["selected_count"], 1);
     assert_eq!(finish["observation"]["selection"]["minimum"], 0);
     assert_eq!(finish["observation"]["selection"]["maximum"], 2);

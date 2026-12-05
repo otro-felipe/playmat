@@ -27115,6 +27115,7 @@ mod tests {
                     (vec![Target::Obj(first)], Answer::Obj(first)),
                     (vec![], Answer::Obj(second)),
                     (vec![Target::Obj(second)], Answer::Bool(false)),
+                    (vec![Target::Obj(second)], Answer::Bool(false)),
                 ].into_iter(),
             };
             let source_zcc = game.obj(source).zcc;
