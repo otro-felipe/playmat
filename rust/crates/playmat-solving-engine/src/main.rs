@@ -315,10 +315,14 @@ impl GamePlayer<'_> {
             .map(|(i, answer)| OptionView::new(game, seat, decision, i, answer, combat))
             .collect();
         if let Some(human) = self.human.as_mut().filter(|_| seat == 0) {
+            let prompt = match query {
+                Some(Query::YesNo { message } | Query::Choice { message, .. }) => Some(message.as_str()),
+                _ => None,
+            };
             return match options.as_slice() {
                 [] => fallback,
                 [only] => only.answer.clone(),
-                _ => match human.choose(game, id, decision, &view, &options) {
+                _ => match human.choose(game, id, decision, &view, &options, prompt) {
                     Ok(answer) => answer,
                     Err(error) => { self.error = Some(error); Answer::Stop }
                 },

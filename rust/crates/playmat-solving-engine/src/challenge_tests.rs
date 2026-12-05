@@ -32,7 +32,7 @@ fn challenge_sends_only_human_state_and_refuses_a_different_prompt() {
 fn challenge_remains_a_game_against_the_published_ruleset() {
     struct Pass;
     impl challenge::HumanSeat for Pass {
-        fn choose(&mut self, _: &Game, _: usize, _: &str, _: &Observation, options: &[OptionView]) -> Result<Answer, String> {
+        fn choose(&mut self, _: &Game, _: usize, _: &str, _: &Observation, options: &[OptionView], _: Option<&str>) -> Result<Answer, String> {
             options.first().map(|option| option.answer.clone()).ok_or_else(|| "missing option".into())
         }
     }

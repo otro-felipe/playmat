@@ -37,6 +37,7 @@ function seatMessage(message) {
     ids.add(option.id)
   }
   return {type:'decision',id:message.id,decision:message.decision,
+    ...(typeof message.prompt==='string'&&{prompt:message.prompt.slice(0,1000)}),
     view:{...select(view,viewFields),players:view.players.map(player=>select(player,playerFields)),watchedHands:{},opponentHands:{}},
     context:object(context)?select(context,contextFields):{},options:options.map(option=>select(option,optionFields))}
 }

@@ -7,7 +7,7 @@ use std::io::{self, BufRead, Read, Write};
 
 pub(super) trait HumanSeat {
     fn choose(&mut self, game: &Game, id: usize, decision: &str, observation: &Observation,
-              options: &[OptionView]) -> Result<Answer, String>;
+              options: &[OptionView], prompt: Option<&str>) -> Result<Answer, String>;
 }
 
 struct JsonLines<'a, R, W> {
@@ -33,11 +33,14 @@ fn read_line(input: &mut impl BufRead, limit: u64) -> io::Result<Vec<u8>> {
 
 impl<R: BufRead, W: Write> HumanSeat for JsonLines<'_, R, W> {
     fn choose(&mut self, game: &Game, id: usize, decision: &str, observation: &Observation,
-              options: &[OptionView]) -> Result<Answer, String> {
+              options: &[OptionView], prompt: Option<&str>) -> Result<Answer, String> {
         let view = playmat_engine::view::game_view(game, 0, &["You", "Ruleset Bot"]);
-        write_json_line(self.output, &json!({"type":"decision", "id":id, "decision":decision,
-                                           "view":view, "context":observation, "options":options}))
-            .map_err(|error| error.to_string())?;
+        let mut state = json!({"type":"decision", "id":id, "decision":decision,
+                              "view":view, "context":observation, "options":options});
+        if let Some(prompt) = prompt {
+            state["prompt"] = json!(prompt);
+        }
+        write_json_line(self.output, &state).map_err(|error| error.to_string())?;
         let line = read_line(self.input, 4096).map_err(|error| error.to_string())?;
         let choice: Choice = serde_json::from_slice(&line).map_err(|_| "invalid challenge choice")?;
         if choice.id != id {
