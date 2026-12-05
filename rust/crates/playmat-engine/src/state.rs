@@ -2,7 +2,7 @@
 //! `Game` for an AI search node bumps a few reference counts.
 
 use crate::card::{
-    AbilityDef, Amount, CardDef, CardType, Condition, Duration, EffectDef, Filter, Mana, ManaCost, Pred, Trigger, Value,
+    AbilityDef, Amount, CardDef, CardType, Condition, CostDef, Duration, EffectDef, Filter, Mana, ManaCost, Pred, Trigger, Value,
 };
 use crate::rng::JavaRandom;
 use std::sync::Arc;
@@ -683,6 +683,76 @@ pub struct CreaturePowerPayment {
     pub remaining: i32,
 }
 
+/// Why this seat is deciding whether to spend a resource, or which resource to spend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceReason {
+    Ward,
+    SpellCost,
+    Effect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceStage {
+    Offer,
+    SelectCards,
+    SelectAlternative,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ResourceCost {
+    Discard { #[serde(skip_serializing_if = "Option::is_none")] amount: Option<usize> },
+    Sacrifice { #[serde(skip_serializing_if = "Option::is_none")] amount: Option<usize> },
+    Mana { mana: String },
+    PayLife { #[serde(skip_serializing_if = "Option::is_none")] amount: Option<i32> },
+    CollectEvidence { amount: i32 },
+    Alternative { alternatives: Vec<ResourceCost> },
+    Other,
+}
+
+impl From<&CostDef> for ResourceCost {
+    fn from(cost: &CostDef) -> Self {
+        match cost {
+            CostDef::DiscardCardCost { amount, .. } => Self::Discard { amount: Some(*amount) },
+            CostDef::DiscardSourceCost => Self::Discard { amount: Some(1) },
+            CostDef::DiscardXTargetCost { .. } | CostDef::DiscardHandCost => Self::Discard { amount: None },
+            CostDef::SacrificeTargetCost { amount, .. } => Self::Sacrifice { amount: Some(*amount) },
+            CostDef::SacrificeSourceCost => Self::Sacrifice { amount: Some(1) },
+            CostDef::SacrificeXTargetCost { .. } => Self::Sacrifice { amount: None },
+            CostDef::ManaCost { cost } => Self::Mana { mana: cost.clone() },
+            CostDef::PayLifeCost { amount } => Self::PayLife { amount: Some(*amount) },
+            CostDef::PayLifeSourcePowerCost => Self::PayLife { amount: None },
+            CostDef::CollectEvidenceCost { amount } => Self::CollectEvidence { amount: *amount },
+            CostDef::OrCost { costs } => Self::Alternative { alternatives: costs.iter().map(Self::from).collect() },
+            _ => Self::Other,
+        }
+    }
+}
+
+impl ResourceCost {
+    pub fn uses_cards(&self) -> bool {
+        match self {
+            Self::Discard { .. } | Self::Sacrifice { .. } => true,
+            Self::Alternative { alternatives } => alternatives.iter().any(Self::uses_cards),
+            _ => false,
+        }
+    }
+}
+
+/// Scope visible to the seat being asked. An alternative's first two resources map to the yes/no answers.
+#[derive(Clone, Debug)]
+pub struct ResourceChoice {
+    pub chooser: Seat,
+    pub source: ObjId,
+    pub source_controller: Seat,
+    pub affected: Option<ObjId>,
+    pub reason: ResourceReason,
+    pub stage: ResourceStage,
+    pub costs: Vec<ResourceCost>,
+}
+
 /// The life payment offered as a permanent enters tapped unless its controller pays.
 #[derive(Clone, Copy, Debug)]
 pub struct EnterUntappedPayment {
@@ -1173,6 +1243,7 @@ pub struct Game {
     pub searching: Option<(Vec<ObjId>, Vec<ObjId>)>,
     pub revealed_hand_choice: Option<RevealedHandChoice>,
     pub creature_power_payment: Option<CreaturePowerPayment>,
+    pub resource_choice: Option<ResourceChoice>,
     pub loop_stack: usize,
     pub loop_lives: Option<Vec<i32>>,
     pub loop_count: u32,
@@ -1678,6 +1749,7 @@ impl Game {
             searching: None,
             revealed_hand_choice: None,
             creature_power_payment: None,
+            resource_choice: None,
             loop_stack: 0,
             loop_lives: None,
             loop_count: 0,

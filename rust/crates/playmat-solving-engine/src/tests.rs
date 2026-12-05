@@ -1250,3 +1250,208 @@ fn ruleset_bots_crew_after_greasefang_resolves_before_declaring_attackers() {
         card["card"] == spare && card["tapped"] == true
     }), "an explicit ruleset choice may still tap the extra creature");
 }
+
+fn resource_fixture_rules(lands: &[&str]) -> Vec<serde_json::Value> {
+    let mut rules = vec![
+        rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),
+        rule("pass", "priority", 0, json!({}), json!({"type":"pass"})),
+        rule("do-not-attack", "attackers", 100, json!({}), json!({"type":"done"})),
+    ];
+    for (index, land) in lands.iter().enumerate() {
+        rules.push(rule(&format!("land-{index}"), "priority", 300 - index as i32,
+            json!({"your_turn":true,"step":"PRECOMBAT_MAIN"}),
+            json!({"type":"choose","card":land,"zone":"hand","pick":"first"})));
+    }
+    rules
+}
+
+fn resource_cast(card: &str, priority: i32, when: serde_json::Value) -> serde_json::Value {
+    rule(card, "priority", priority, json!({"all":[
+        {"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true}, when,
+    ]}), json!({"type":"choose","card":card,"zone":"hand","pick":"first"}))
+}
+
+#[test]
+fn resources_distinguish_ward_targeting_payment_and_discard_from_hexproof() {
+    let trespasser = "Graveyard Trespasser";
+    let glutton = "Graveyard Glutton";
+    let hexproof = "Gladecover Scout";
+    let ordinary = "Dusk Legion Zealot";
+    let removal = "Go for the Throat";
+    let present = |card| json!({"battlefield_count":{"filter":{"card":card,"controller":"opponent"},"at_least":1}});
+    let mut proactive = resource_fixture_rules(&["Swamp"]);
+    proactive.extend([
+        resource_cast(removal, 200, json!({"all":[{"any":[present(trespasser),present(glutton)]},present(hexproof),present(ordinary)]})),
+        rule("ordinary-target", "target", 200, json!({"source_card":removal,"has_option":{
+            "battlefield":{"ward":true,"ward_cost":{"kind":"discard"},"controller":"opponent"}
+        }}), json!({"type":"choose","battlefield":{"ward":false,"controller":"opponent"},"pick":"first"})),
+        rule("ward-target", "target", 100, json!({"source_card":removal}),
+            json!({"type":"choose","battlefield":{"ward":true,"controller":"opponent"},"pick":"first"})),
+        rule("decline-ward", "yes_no", 200, json!({"choice_context":{
+            "reason":"ward","stage":"offer","source_controller":"opponent","affected_card":removal,"cost":{"kind":"discard","amount":1}
+        }}), json!({"type":"decline"})),
+        rule("pay-ward", "yes_no", 100, json!({"choice_context":{
+            "reason":"ward","stage":"offer","source_controller":"opponent","affected_card":removal,"cost":{"kind":"discard","amount":1}
+        }}), json!({"type":"choose","value":true})),
+        rule("discard-land", "cards", 100, json!({"any":[{"source_card":trespasser},{"source_card":glutton}],"choice_context":{
+            "reason":"ward","stage":"select_cards","source_controller":"opponent","cost":{"kind":"discard"}
+        }}), json!({"type":"choose","card":"Swamp","controller":"self","zone":"hand","pick":"first"})),
+    ]);
+    let mut defending = resource_fixture_rules(&["Llanowar Wastes", "Swamp"]);
+    let absent = |card| json!({"battlefield_count":{"filter":{"card":card,"controller":"self"},"at_most":0}});
+    defending.extend([resource_cast(hexproof, 250, absent(hexproof)),
+        resource_cast(trespasser, 240, json!({"all":[absent(trespasser),absent(glutton)]})),
+        resource_cast(ordinary, 230, absent(ordinary))]);
+    let mut request = game_request(proactive);
+    request["first"] = json!(1);
+    request["seed"] = json!(0);
+    request["turn_cap"] = json!(20);
+    request["decks"][0]["main"] = json!({"Swamp":42,(removal):18});
+    request["decks"][1]["main"] = json!({"Llanowar Wastes":32,"Swamp":6,
+        "Graveyard Trespasser":8,"Gladecover Scout":7,"Dusk Legion Zealot":7});
+    request["rulesets"][1]["rules"] = json!(defending);
+
+    for branch in ["avoid", "decline", "pay"] {
+        let mut compared = request.clone();
+        compared["rulesets"][0]["rules"].as_array_mut().unwrap().retain(|r| {
+            (branch == "avoid" || r["id"] != "ordinary-target") &&
+            (branch != "pay" || r["id"] != "decline-ward")
+        });
+        let result = simulate(compared);
+        let rows = result["decisions"].as_array().unwrap();
+        let target = rows.iter().find(|d| d["rule_id"] == if branch == "avoid" { "ordinary-target" } else { "ward-target" })
+            .unwrap_or_else(|| panic!("{branch}: real target decision must apply its rule, status={}", result["status"]));
+        let options = target["options"].as_array().unwrap();
+        let ward_creature = |o: &serde_json::Value| o["card"] == trespasser || o["card"] == glutton;
+        assert!(options.iter().any(|o| ward_creature(o) && o["battlefield"]["ward_costs"] == json!([{"kind":"discard","amount":1}])));
+        assert!(!options.iter().any(|o| o["card"] == hexproof));
+        if branch == "avoid" {
+            assert_eq!(target["chosen"]["card"], ordinary);
+        } else {
+            assert!(ward_creature(&target["chosen"]));
+        }
+        assert_eq!(rows.iter().any(|d| d["rule_id"] == "decline-ward"), branch == "decline");
+        if branch != "avoid" {
+            assert_eq!(rows.iter().any(|d| d["rule_id"] == "pay-ward"), branch == "pay");
+            assert_eq!(rows.iter().any(|d| d["rule_id"] == "discard-land"), branch == "pay");
+        }
+    }
+}
+
+#[test]
+fn resources_are_visible_before_casting_and_typed_during_own_payment() {
+    let mut strategy = resource_fixture_rules(&["Blood Crypt"]);
+    strategy.extend([
+        resource_cast("Serrated Scorpion", 200, json!({"battlefield_count":{
+            "filter":{"card":"Serrated Scorpion","controller":"self"},"at_most":1
+        }})),
+        rule("avoid-discard-two", "priority", 190, json!({"your_turn":true,"has_option":{
+            "card":"Cathartic Reunion","additional_cost":{"kind":"discard","amount":2}
+        }}), json!({"type":"exclude","additional_cost":{"kind":"discard","amount":2}})),
+        resource_cast("Cathartic Reunion", 180, json!({})),
+        resource_cast("Village Rites", 170, json!({"has_option":{
+            "card":"Village Rites","additional_cost":{"kind":"sacrifice","amount":1}
+        }})),
+        rule("pick-sacrifice", "cards", 100, json!({"source_card":"Village Rites","choice_context":{
+            "reason":"spell_cost","stage":"select_cards","source_controller":"self","cost":{"kind":"sacrifice","amount":1}
+        }}), json!({"type":"choose","controller":"self","battlefield":{"card":"Serrated Scorpion","power_at_most":1},"pick":"first"})),
+    ]);
+    let mut request = game_request(strategy);
+    request["seed"] = json!(0);
+    request["turn_cap"] = json!(14);
+    request["decks"][0]["main"] = json!({"Blood Crypt":28,"Serrated Scorpion":12,"Village Rites":10,"Cathartic Reunion":10});
+    request["rulesets"][1]["rules"] = json!(resource_fixture_rules(&["Island"]));
+    let result = simulate(request);
+    let rows = result["decisions"].as_array().unwrap();
+    let asked = rows.iter().find(|d| d["rule_id"] == "pick-sacrifice").expect("own creature chosen for Village Rites");
+    assert_eq!(asked["chosen"]["card"], "Serrated Scorpion");
+    assert_eq!(asked["chosen"]["battlefield"]["token"], false);
+    assert!(rows.iter().flat_map(|d| d["options"].as_array().unwrap()).any(|o| {
+        o["card"] == "Cathartic Reunion" && o["additional_costs"] == json!([{"kind":"discard","amount":2}])
+    }));
+    assert!(!rows.iter().any(|d| d["seat"] == 0 && d["decision"] == "priority" && d["chosen"]["card"] == "Cathartic Reunion"));
+}
+
+#[test]
+fn resources_identify_the_victim_choosing_a_creature_for_edicts() {
+    let own_board = |card| json!({"battlefield_count":{"filter":{"card":card,"controller":"opponent"},"at_least":1}});
+    for (edict, preferred, token) in [
+        ("Momentum Breaker", "Soldier Token", true),
+        ("Sheoldred's Edict", "Serrated Scorpion", false),
+    ] {
+        let mut victim = resource_fixture_rules(&["Caves of Koilos"]);
+        for (priority, card) in [(200, "Resolute Reinforcements"), (190, "Serrated Scorpion")] {
+            victim.push(resource_cast(card, priority, json!({"battlefield_count":{
+                "filter":{"card":card,"controller":"self"},"at_most":0
+            }})));
+        }
+        victim.push(rule("pick-edict-sacrifice", "cards", 100, json!({"source_card":edict,"choice_context":{
+            "reason":"effect","stage":"select_cards","source_controller":"opponent","cost":{"kind":"sacrifice","amount":1}
+        }}), json!({"type":"choose","battlefield":{"card":preferred,"controller":"self","token":token,"power_at_most":1},"pick":"first"})));
+        let mut aggressor = resource_fixture_rules(&["Swamp"]);
+        aggressor.push(resource_cast(edict, 200, json!({"all":[own_board("Serrated Scorpion"),own_board("Resolute Reinforcements")]})));
+        aggressor.push(rule("nontoken-mode", "mode", 100, json!({"source_card":"Sheoldred's Edict"}),
+            json!({"type":"choose","index":0})));
+        let mut request = game_request(victim);
+        request["seed"] = json!(0);
+        request["turn_cap"] = json!(14);
+        request["decks"][0]["main"] = json!({"Caves of Koilos":30,"Resolute Reinforcements":15,"Serrated Scorpion":15});
+        request["decks"][1]["main"] = json!({"Swamp":38,(edict):22});
+        request["rulesets"][1]["rules"] = json!(aggressor);
+
+        let result = simulate(request);
+        let asked = result["decisions"].as_array().unwrap().iter().find(|d| d["rule_id"] == "pick-edict-sacrifice")
+            .unwrap_or_else(|| panic!("{edict}: the victim actually chooses the sacrifice (status={})", result["status"]));
+        assert_eq!(asked["seat"], 0);
+        assert_eq!(asked["chosen"]["card"], preferred);
+        assert_eq!(asked["chosen"]["battlefield"]["token"], token);
+        assert!(asked["options"].as_array().unwrap().iter().all(|o| o["type"] != "card" || o["controller"] == "self"));
+    }
+}
+
+#[test]
+fn resources_show_both_trespasser_faces_and_respect_ward_suppression() {
+    let cards = playmat_engine::cards();
+    let mut game = Game::new(2, 0);
+    let front = cards.get("Graveyard Trespasser").unwrap();
+    let back = front.transform_back.clone().expect("daybound card has a nightbound face");
+    for def in [front, back] {
+        let permanent = game.create_obj(def, 1, Zone::Library);
+        game.move_to(permanent, Zone::Battlefield);
+        let target = OptionView::new(&game, 0, "target", 0, Answer::Obj(permanent), None);
+        assert_eq!(serde_json::to_value(&target).unwrap()["battlefield"]["ward_costs"],
+            json!([{"kind":"discard","amount":1}]));
+    }
+    let effect = cards.get("Nowhere to Run").unwrap();
+    let effect = game.create_obj(effect, 0, Zone::Library);
+    game.move_to(effect, Zone::Battlefield);
+    let trespasser = *game.battlefield.first().unwrap();
+    let target = OptionView::new(&game, 0, "target", 0, Answer::Obj(trespasser), None);
+    let battlefield = serde_json::to_value(&target).unwrap()["battlefield"].clone();
+    assert_eq!(battlefield["ward"], false);
+    assert!(battlefield.get("ward_costs").is_none());
+}
+
+#[test]
+fn resources_do_not_treat_a_counterspell_tax_as_ward() {
+    let mut cast = resource_fixture_rules(&["Mountain"]);
+    cast.push(resource_cast("Monastery Swiftspear", 100, json!({"battlefield_count":{
+        "filter":{"card":"Island","controller":"opponent"},"at_least":2
+    }})));
+    let mut counter = resource_fixture_rules(&["Island"]);
+    counter.push(rule("cast-quench", "priority", 100, json!({
+        "stack_top":{"card":"Monastery Swiftspear","kind":"spell","controller":"opponent"}
+    }), json!({"type":"choose","card":"Quench","zone":"hand","pick":"first"})));
+    let mut request = game_request(cast);
+    request["first"] = json!(1);
+    request["seed"] = json!(0);
+    request["turn_cap"] = json!(12);
+    request["decks"][0]["main"] = json!({"Mountain":40,"Monastery Swiftspear":20});
+    request["decks"][1]["main"] = json!({"Island":40,"Quench":20});
+    request["rulesets"][1]["rules"] = json!(counter);
+    let result = simulate(request);
+    let ask = result["decisions"].as_array().unwrap().iter().find(|d| {
+        d["seat"] == 0 && d["decision"] == "yes_no" && d["observation"]["source_card"] == "Quench"
+    }).expect("Quench should actually ask the caster to pay its tax");
+    assert!(ask["observation"].get("choice_context").is_none());
+}

@@ -10,7 +10,8 @@ use crate::decide::{Answer, Decider, Query};
 use crate::log;
 use crate::state::{
     Boost, CreaturePowerPayment, CreaturePowerPaymentKind, Delayed, EnterUntappedPayment, EventKind, Game, GameEvent,
-    Grant, ObjId, Requirement, RequirementKind, RevealedHandChoice, Seat, StackItem, Step, Target, TriggerCause, Zone,
+    Grant, ObjId, Requirement, RequirementKind, ResourceChoice, ResourceCost, ResourceReason, ResourceStage,
+    RevealedHandChoice, Seat, StackItem, Step, Target, TriggerCause, Zone,
 };
 use std::sync::Arc;
 
@@ -5935,25 +5936,25 @@ fn cast_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, free
     }
     // 601.2g: then the other costs
     for c in &alternative_costs {
-        if !pay_cost(game, d, seat, id, c) {
+        if !pay_spell_resource(game, d, seat, id, c) {
             return false;
         }
     }
     for c in &def.spell.costs {
         if let (CostDef::SacrificeXTargetCost { .. }, Some((filter, n))) = (c, &sacrifice_x) {
             if *n > 0
-                && !pay_cost(game, d, seat, id, &CostDef::SacrificeTargetCost { filter: filter.clone(), amount: *n })
+                && !pay_spell_resource(game, d, seat, id, &CostDef::SacrificeTargetCost { filter: filter.clone(), amount: *n })
             {
                 return false;
             }
             continue;
         }
-        if !pay_cost(game, d, seat, id, c) {
+        if !pay_spell_resource(game, d, seat, id, c) {
             return false;
         }
     }
     for c in &escalate {
-        if !pay_cost(game, d, seat, id, c) {
+        if !pay_spell_resource(game, d, seat, id, c) {
             return false;
         }
     }
@@ -7067,6 +7068,42 @@ fn stack_target_slots(game: &Game, item: &StackItem) -> Vec<bool> {
 /// `StackItem::ward_of`'s ability index for ward against a delayed (reflexive) trigger
 const WARD_DELAYED: usize = usize::MAX;
 
+fn ward_triggers_enabled(game: &Game, id: ObjId) -> bool {
+    let object = game.obj(id);
+    object.zone == Zone::Battlefield
+        && (!game.has_type(id, CardType::Creature) || !nowhere_to_run(game, object.controller))
+}
+
+/// Effective ward costs visible on a permanent, before deciding whether to target it.
+pub fn ward_costs(game: &Game, id: ObjId) -> Vec<ResourceCost> {
+    if game.obj(id).zone != Zone::Battlefield {
+        return Vec::new();
+    }
+    let granted = game.granted_wards(id);
+    let abilities = game.obj(id).def.abilities.iter().chain(&granted)
+        .filter_map(|ability| match ability {
+            AbilityDef::WardAbility { effects, .. } => Some(effects),
+            _ => None,
+        });
+    let mut abilities = abilities.peekable();
+    if abilities.peek().is_none() || !ward_triggers_enabled(game, id) {
+        return Vec::new();
+    }
+    let mut costs = Vec::new();
+    for effects in abilities {
+        let before = costs.len();
+        for effect in effects {
+            if let EffectDef::CounterUnlessPaysEffect { cost, .. } = effect {
+                costs.extend(cost.iter().map(ResourceCost::from));
+            }
+        }
+        if before == costs.len() {
+            costs.push(ResourceCost::Other);
+        }
+    }
+    costs
+}
+
 fn ward(game: &mut Game) {
     let Some(top) = game.stack.last().cloned() else { return };
     // valiant: the first time each turn a permanent becomes a target (`NumberOfTimesPermanentTargetedATurnWatcher`)
@@ -7114,10 +7151,7 @@ fn ward(game: &mut Game) {
             fired.extend(game.triggers(sources, |_, _, _, t| matches!(t, Trigger::SurrakTargeted)));
         }
         let obj = game.obj(o);
-        if obj.zone != Zone::Battlefield || obj.controller == top.controller {
-            continue;
-        }
-        if game.has_type(o, CardType::Creature) && nowhere_to_run(game, obj.controller) {
+        if obj.controller == top.controller || !ward_triggers_enabled(game, o) {
             continue;
         }
         // the ward abilities statics give it, after its own (on the stack with a face that has them)
@@ -7549,6 +7583,58 @@ fn pay_costs_then_mana(
     }
 }
 
+fn with_resource_choice<T>(game: &mut Game, context: ResourceChoice, action: impl FnOnce(&mut Game) -> T) -> T {
+    let previous = game.resource_choice.replace(context);
+    let result = action(game);
+    game.resource_choice = previous;
+    result
+}
+
+fn with_resource_stage<T>(
+    game: &mut Game,
+    stage: ResourceStage,
+    costs: impl FnOnce() -> Vec<ResourceCost>,
+    action: impl FnOnce(&mut Game) -> T,
+) -> T {
+    if let Some(context) = &game.resource_choice {
+        return with_resource_choice(game, ResourceChoice { stage, costs: costs(), ..context.clone() }, action);
+    }
+    action(game)
+}
+
+fn pay_spell_resource(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, cost: &CostDef) -> bool {
+    let resource = ResourceCost::from(cost);
+    if !resource.uses_cards() {
+        return pay_cost(game, d, seat, id, cost);
+    }
+    let context = ResourceChoice { chooser: seat, source: id, source_controller: seat, affected: None,
+        reason: ResourceReason::SpellCost, stage: ResourceStage::SelectCards, costs: vec![resource] };
+    with_resource_choice(game, context, |game| pay_cost(game, d, seat, id, cost))
+}
+
+fn ask_to_counter_unless_paid<T>(
+    game: &mut Game,
+    payer: Seat,
+    item: &StackItem,
+    affected: ObjId,
+    costs: &[CostDef],
+    action: impl FnOnce(&mut Game) -> T,
+) -> T {
+    let is_ward = item.ward_of.is_some() || item.ability.is_some_and(|(index, _)| {
+        matches!(game.item_def(item).abilities.get(index), Some(AbilityDef::WardAbility { .. }))
+    });
+    if !is_ward {
+        return action(game);
+    }
+    let context = ResourceChoice { chooser: payer, source: item.card, source_controller: item.controller, affected: Some(affected),
+        reason: ResourceReason::Ward, stage: ResourceStage::Offer, costs: costs.iter().map(ResourceCost::from).collect() };
+    with_resource_choice(game, context, action)
+}
+
+fn pay_unless_for_item(game: &mut Game, d: &mut dyn Decider, payer: Seat, id: ObjId, item: &StackItem, cost: &[CostDef]) -> Option<bool> {
+    ask_to_counter_unless_paid(game, payer, item, id, cost, |game| pay_unless(game, d, payer, id, cost))
+}
+
 fn pay_unless(game: &mut Game, d: &mut dyn Decider, payer: Seat, id: ObjId, cost: &[CostDef]) -> Option<bool> {
     // ward—discard a card or pay {2} (Titania, Rugged Rumbler): "<cost>?", then `OrCost.pay` asks which
     if let [c @ CostDef::OrCost { .. }] = cost {
@@ -7590,7 +7676,8 @@ fn pay_unless(game: &mut Game, d: &mut dyn Decider, payer: Seat, id: ObjId, cost
         if !yes {
             return Some(false);
         }
-        let chosen = choose_cards(game, d, payer, &hand, &possible, 1, 1, "discard");
+        let chosen = with_resource_stage(game, ResourceStage::SelectCards, || vec![ResourceCost::Discard { amount: Some(1) }],
+            |game| choose_cards(game, d, payer, &hand, &possible, 1, 1, "discard"));
         if d.stopped() {
             return None;
         }
@@ -8208,7 +8295,8 @@ fn pay_cost(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, c: &Cos
             }
             // `SacrificeTargetCost`: its target can be cancelled
             let rule = if game.foraging.get() { forage_rule(game, id) } else { "sacrifice".to_string() };
-            let Some(chosen) = choose_cards_with(game, d, seat, &possible, &possible, *amount, *amount, &rule, true)
+            let Some(chosen) = with_resource_stage(game, ResourceStage::SelectCards, || vec![ResourceCost::from(c)],
+               |game| choose_cards_with(game, d, seat, &possible, &possible, *amount, *amount, &rule, true))
             else {
                 return false;
             };
@@ -8273,7 +8361,8 @@ fn pay_cost(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, c: &Cos
             if possible.len() < *amount {
                 return false;
             }
-            let Some(chosen) = choose_cards(game, d, seat, &hand, &possible, *amount, *amount, "discard") else {
+            let Some(chosen) = with_resource_stage(game, ResourceStage::SelectCards, || vec![ResourceCost::from(c)],
+                |game| choose_cards(game, d, seat, &hand, &possible, *amount, *amount, "discard")) else {
                 return false;
             };
             if let Some(top) = Arc::make_mut(&mut game.stack).last_mut() {
@@ -8482,7 +8571,9 @@ fn pay_cost(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, c: &Cos
             let chosen = match usable.len() {
                 0 => return false,
                 1 => usable[0],
-                _ => match ask(game, d, seat, &Query::YesNo { message: "pay which cost?".into() }) {
+                _ => match with_resource_stage(game, ResourceStage::SelectAlternative,
+                    || usable.iter().take(2).map(|cost| ResourceCost::from(*cost)).collect(),
+                    |game| ask(game, d, seat, &Query::YesNo { message: "pay which cost?".into() })) {
                     Answer::Bool(true) => usable[0],
                     Answer::Stop => return false,
                     _ => usable[1],
@@ -17203,7 +17294,7 @@ fn apply_each_effect(
                     if n == 0 {
                         continue;
                     }
-                    match choose_cards(game, d, p, &possible, &possible, n, n, "sacrifice") {
+                    match sacrifice_effect_choice(game, d, p, source.0, controller, &possible, n) {
                         Some(c) => chosen_all.extend(c),
                         None => return,
                     }
@@ -19464,13 +19555,15 @@ fn apply_each_effect(
                         continue;
                     }
                     let q = Query::YesNo { message: "pay life equal to {this}'s power?".into() };
-                    let yes = loop {
-                        match ask(game, d, payer, &q) {
-                            Answer::Bool(b) => break b,
-                            Answer::Stop => return,
-                            _ => {}
-                        }
-                    };
+                    let resolution = ask_to_counter_unless_paid(game, payer, &item, paying, &[CostDef::PayLifeCost { amount: life }],
+                        |game| loop {
+                            match ask(game, d, payer, &q) {
+                                Answer::Bool(answer) => break Some(answer),
+                                Answer::Stop => break None,
+                                _ => {}
+                            }
+                        });
+                    let Some(yes) = resolution else { return };
                     if yes {
                         lose_life(game, payer, life);
                     } else {
@@ -19480,7 +19573,7 @@ fn apply_each_effect(
                 } else {
                     cost
                 };
-                let Some(paid) = pay_unless(game, d, payer, paying, cost) else { return };
+                let Some(paid) = pay_unless_for_item(game, d, payer, paying, &item, cost) else { return };
                 if !paid {
                     Arc::make_mut(&mut game.stack).remove(at);
                 }
@@ -19509,14 +19602,14 @@ fn apply_each_effect(
                         // and countering what's resolving changes nothing
                         if spell == item.card
                             && game.resolving.is_some_and(|(_, c)| c == spell)
-                            && pay_unless(game, d, item.controller, spell, cost).is_none()
+                            && pay_unless_for_item(game, d, item.controller, spell, &item, cost).is_none()
                         {
                             return;
                         }
                         continue;
                     };
                     let payer = game.stack[at].controller;
-                    let Some(paid) = pay_unless(game, d, payer, spell, cost) else { return };
+                    let Some(paid) = pay_unless_for_item(game, d, payer, spell, &item, cost) else { return };
                     if !paid {
                         if let Some(at) = game
                             .stack
@@ -19530,7 +19623,7 @@ fn apply_each_effect(
                 }
                 let payer = game.stack.iter().find(|i| i.card == spell && i.ability.is_none()).map(|i| i.controller);
                 let Some(payer) = payer else { continue };
-                let Some(paid) = pay_unless(game, d, payer, spell, cost) else { return };
+                let Some(paid) = pay_unless_for_item(game, d, payer, spell, &item, cost) else { return };
                 if !paid && !cant_be_countered(game, spell) {
                     note_countered(game, spell, item.card);
                     Arc::make_mut(&mut game.stack).retain(|i| i.card != spell || i.ability.is_some());
@@ -20580,6 +20673,17 @@ fn explore_once(game: &mut Game, d: &mut dyn Decider, seat: Seat, explorer: ObjI
 
 /// Sacrifices a permanent: it goes to its owner's graveyard (dies), then `SACRIFICED_PERMANENT` for "whenever
 /// you sacrifice" triggers.
+fn sacrifice_effect_choice(
+    game: &mut Game, d: &mut dyn Decider, chooser: Seat, source: ObjId, source_controller: Seat,
+    possible: &[ObjId], amount: usize,
+) -> Option<Vec<ObjId>> {
+    let context = ResourceChoice { chooser, source, source_controller, affected: None, reason: ResourceReason::Effect,
+        stage: ResourceStage::SelectCards, costs: vec![ResourceCost::Sacrifice { amount: Some(amount) }] };
+    with_resource_choice(game, context, |game| {
+        choose_cards(game, d, chooser, possible, possible, amount, amount, "sacrifice")
+    })
+}
+
 fn sacrifice(game: &mut Game, id: ObjId) {
     // (`PermanentImpl.sacrifice`: only a phased-in permanent)
     if game.obj(id).zone != Zone::Battlefield || game.obj(id).phased_out {

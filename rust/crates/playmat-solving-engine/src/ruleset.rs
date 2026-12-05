@@ -1,4 +1,5 @@
-use crate::observation::{CombatDefender, CombatPermanent, Observation, OptionView, PublicCard};
+use crate::observation::{ChoiceContext, CombatDefender, CombatPermanent, Observation, OptionView, PublicCard};
+use playmat_engine::state::{ResourceCost, ResourceReason, ResourceStage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -179,6 +180,7 @@ pub struct Condition {
     stack_empty: Option<bool>,
     stack_top: Option<CardFilter>,
     source_card: Option<String>,
+    choice_context: Option<ChoiceFilter>,
     enter_untapped_life: Option<i32>,
     opponent_has_played: Option<CardFilter>,
     opponent_has_revealed: Option<CardFilter>,
@@ -279,6 +281,9 @@ impl Condition {
                 .source_card
                 .as_ref()
                 .is_none_or(|name| view.source_card.as_ref() == Some(name))
+            && self.choice_context.as_ref().is_none_or(|filter| {
+                view.choice_context.as_ref().is_some_and(|context| filter.matches(context))
+            })
             && self
                 .enter_untapped_life
                 .is_none_or(|life| view.enter_untapped_life == Some(life))
@@ -412,6 +417,9 @@ pub struct CardFilter {
     controller: Option<String>,
     kind: Option<String>,
     tapped: Option<bool>,
+    token: Option<bool>,
+    ward: Option<bool>,
+    ward_cost: Option<ResourceFilter>,
     mana_value_at_least: Option<u32>,
     mana_value_at_most: Option<u32>,
     mana_value_parity: Option<ManaValueParity>,
@@ -448,6 +456,9 @@ impl CardFilter {
                 .as_ref()
                 .is_none_or(|kind| card.kind.as_deref() == Some(kind))
             && self.tapped.is_none_or(|tapped| card.tapped == Some(tapped))
+            && self.token.is_none_or(|token| card.token == Some(token))
+            && self.ward.is_none_or(|ward| card.ward == Some(ward))
+            && self.ward_cost.as_ref().is_none_or(|filter| card.ward_costs.iter().any(|cost| filter.matches(cost)))
             && self
                 .mana_value_at_least
                 .is_none_or(|min| card.mana_value.is_some_and(|value| value >= min))
@@ -487,6 +498,63 @@ impl CardFilter {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+struct ChoiceFilter {
+    reason: Option<ResourceReason>,
+    stage: Option<ResourceStage>,
+    source_controller: Option<String>,
+    affected_card: Option<String>,
+    cost: Option<ResourceFilter>,
+}
+
+impl ChoiceFilter {
+    fn matches(&self, context: &ChoiceContext) -> bool {
+        self.reason.is_none_or(|reason| reason == context.reason)
+            && self.stage.is_none_or(|stage| stage == context.stage)
+            && self.source_controller.as_deref().is_none_or(|controller| controller == context.source_controller)
+            && self.affected_card.as_deref().is_none_or(|card| context.affected_card.as_deref() == Some(card))
+            && self.cost.as_ref().is_none_or(|filter| context.costs.iter().any(|cost| filter.matches(cost)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ResourceKind {
+    Discard,
+    Sacrifice,
+    Mana,
+    PayLife,
+    CollectEvidence,
+    Alternative,
+    Other,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ResourceFilter {
+    kind: Option<ResourceKind>,
+    amount: Option<i64>,
+    mana: Option<String>,
+}
+
+impl ResourceFilter {
+    fn matches(&self, resource: &ResourceCost) -> bool {
+        let (kind, amount, mana) = match resource {
+            ResourceCost::Discard { amount } => (ResourceKind::Discard, amount.map(|value| value as i64), None),
+            ResourceCost::Sacrifice { amount } => (ResourceKind::Sacrifice, amount.map(|value| value as i64), None),
+            ResourceCost::Mana { mana } => (ResourceKind::Mana, None, Some(mana.as_str())),
+            ResourceCost::PayLife { amount } => (ResourceKind::PayLife, amount.map(i64::from), None),
+            ResourceCost::CollectEvidence { amount } => (ResourceKind::CollectEvidence, Some(i64::from(*amount)), None),
+            ResourceCost::Alternative { .. } => (ResourceKind::Alternative, None, None),
+            ResourceCost::Other => (ResourceKind::Other, None, None),
+        };
+        self.kind.is_none_or(|required| required == kind)
+            && self.amount.is_none_or(|required| Some(required) == amount)
+            && self.mana.as_deref().is_none_or(|required| Some(required) == mana)
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct ModeFilter {
     text: Option<String>,
     additional_mana_cost: Option<String>,
@@ -515,6 +583,8 @@ pub struct Selector {
     pub value: Option<serde_json::Value>,
     pub battlefield: Option<CardFilter>,
     mode: Option<ModeFilter>,
+    additional_cost: Option<ResourceFilter>,
+    choice_cost: Option<ResourceFilter>,
 }
 
 impl Selector {
@@ -524,6 +594,8 @@ impl Selector {
                 option.battlefield.as_ref().is_some_and(|card| filter.matches(card))
             })
             && self.mode.as_ref().is_none_or(|filter| option.mode.as_ref().is_some_and(|mode| filter.matches(mode)))
+            && self.additional_cost.as_ref().is_none_or(|filter| option.additional_costs.iter().any(|cost| filter.matches(cost)))
+            && self.choice_cost.as_ref().is_none_or(|filter| option.choice_cost.as_ref().is_some_and(|cost| filter.matches(cost)))
             && self
                 .card
                 .as_ref()
@@ -562,6 +634,8 @@ pub struct Response {
     value: Option<serde_json::Value>,
     battlefield: Option<CardFilter>,
     mode: Option<ModeFilter>,
+    additional_cost: Option<ResourceFilter>,
+    choice_cost: Option<ResourceFilter>,
     option_id: Option<String>,
     pick: Option<String>,
 }
@@ -591,6 +665,8 @@ impl Response {
             && self.value.is_none()
             && self.battlefield.is_none()
             && self.mode.is_none()
+            && self.additional_cost.is_none()
+            && self.choice_cost.is_none()
             && self.option_id.is_none()
             && self.pick.is_none()
         {
@@ -622,6 +698,8 @@ impl Response {
             value: self.value.clone(),
             battlefield: self.battlefield.clone(),
             mode: self.mode.clone(),
+            additional_cost: self.additional_cost.clone(),
+            choice_cost: self.choice_cost.clone(),
         };
         options
             .into_iter()
@@ -679,6 +757,7 @@ mod tests {
         let mut card = PublicCard {
             card: None, controller: "opponent", zone: "battlefield", kind: None,
             types: vec!["creature".to_string()], produces: Vec::new(), tapped: None,
+            token: None, ward: None, ward_costs: Vec::new(),
             mana_value: None, power: None, toughness: None, keywords: Vec::new(),
             permanent_id: None, combat: None,
         };

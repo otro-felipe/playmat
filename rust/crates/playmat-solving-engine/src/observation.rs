@@ -1,6 +1,6 @@
 use playmat_engine::card::{AbilityDef, CardDef, CardType};
 use playmat_engine::decide::{Answer, Query};
-use playmat_engine::state::{Game, ObjId, Seat, StackItem, Step, Zone};
+use playmat_engine::state::{Game, ObjId, ResourceCost, ResourceReason, ResourceStage, Seat, StackItem, Step, Zone};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
@@ -174,6 +174,12 @@ pub struct PublicCard {
     pub types: Vec<String>,
     pub produces: Vec<String>,
     pub tapped: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ward: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ward_costs: Vec<ResourceCost>,
     pub mana_value: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub power: Option<i32>,
@@ -223,6 +229,9 @@ impl PublicCard {
             kind,
             produces,
             tapped,
+            token: None,
+            ward: None,
+            ward_costs: Vec::new(),
             types: def
                 .map(|def| {
                     def.types
@@ -254,6 +263,11 @@ impl PublicCard {
             (object.zone == Zone::Battlefield).then_some(object.tapped),
             None,
         );
+        if object.zone == Zone::Battlefield {
+            public.token = Some(object.token);
+            public.ward_costs = playmat_engine::rules::ward_costs(game, id);
+            public.ward = Some(!public.ward_costs.is_empty());
+        }
         if object.zone == Zone::Battlefield && game.has_type(id, CardType::Creature) {
             if !public.types.iter().any(|kind| kind == "creature") {
                 public.types.push("creature".into());
@@ -304,7 +318,17 @@ impl PublicCard {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
+pub struct ChoiceContext {
+    pub reason: ResourceReason,
+    pub stage: ResourceStage,
+    pub source_controller: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub affected_card: Option<String>,
+    pub costs: Vec<ResourceCost>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct Observation {
     pub step: &'static str,
     pub your_turn: bool,
@@ -323,6 +347,8 @@ pub struct Observation {
     pub battlefield: Vec<PublicCard>,
     pub graveyard: Vec<PublicCard>,
     pub source_card: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice_context: Option<ChoiceContext>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enter_untapped_life: Option<i32>,
     pub seen_opponent: Vec<String>,
@@ -359,7 +385,13 @@ impl Observation {
             .and_then(|payment| {
                 visible_name(game, seat, payment.source).map(|name| (name, payment.life))
             });
-        let source = entry_payment.map(|(name, _)| name.to_string()).or_else(|| match query {
+        let resource = game.resource_choice.as_ref().filter(|choice| {
+            choice.chooser == seat && matches!((choice.stage, query),
+                (ResourceStage::Offer | ResourceStage::SelectAlternative, Some(Query::YesNo { .. })) |
+                (ResourceStage::SelectCards, Some(Query::Cards { .. })))
+        });
+        let source = resource.and_then(|choice| visible_name(game, seat, choice.source)).map(str::to_string)
+            .or_else(|| entry_payment.map(|(name, _)| name.to_string())).or_else(|| match query {
             Some(Query::ChooseAbility { source, .. }) => {
                 visible_name(game, seat, *source).map(str::to_string)
             }
@@ -410,6 +442,13 @@ impl Observation {
                 .map(|object| PublicCard::object(game, seat, *object, None))
                 .collect(),
             source_card: source,
+            choice_context: resource.map(|choice| ChoiceContext {
+                reason: choice.reason,
+                stage: choice.stage,
+                source_controller: relative(seat, choice.source_controller),
+                affected_card: choice.affected.and_then(|id| visible_name(game, seat, id)).map(str::to_string),
+                costs: choice.costs.clone(),
+            }),
             enter_untapped_life: entry_payment.map(|(_, life)| life),
             seen_opponent: played.keys().cloned().collect(),
             revealed_opponent: revealed.keys().cloned().collect(),
@@ -461,6 +500,10 @@ pub struct OptionView {
     pub battlefield: Option<PublicCard>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<ModeView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub additional_costs: Vec<ResourceCost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice_cost: Option<ResourceCost>,
     #[serde(skip)]
     pub answer: Answer,
 }
@@ -485,6 +528,8 @@ impl OptionView {
             value: None,
             battlefield: None,
             mode: None,
+            additional_costs: Vec::new(),
+            choice_cost: None,
             answer,
         };
         match &choice.answer {
@@ -495,6 +540,13 @@ impl OptionView {
                 choice.controller = Some(relative(seat, object.controller));
                 if object.zone == Zone::Battlefield {
                     choice.battlefield = Some(PublicCard::object(game, seat, *id, combat));
+                }
+                if decision == "priority" && matches!(choice.answer, Answer::Obj(_))
+                    && object.zone == Zone::Hand && object.controller == seat && choice.card.is_some()
+                    && !object.is(CardType::Land)
+                {
+                    choice.additional_costs = object.def.spell.costs.iter()
+                        .map(ResourceCost::from).filter(ResourceCost::uses_cards).collect();
                 }
                 choice.kind = if let Answer::Ability(_, index) = choice.answer {
                     choice.index = Some(index);
@@ -509,6 +561,11 @@ impl OptionView {
             }
             Answer::Bool(value) => {
                 choice.value = Some(serde_json::json!(value));
+                if decision == "yes_no" {
+                    choice.choice_cost = game.resource_choice.as_ref()
+                        .filter(|choice| choice.chooser == seat && choice.stage == ResourceStage::SelectAlternative)
+                        .and_then(|choice| choice.costs.get(usize::from(!value))).cloned();
+                }
                 choice.kind = match (decision, value) {
                     ("priority", false) => "pass",
                     ("mulligan", true) => "mulligan",
