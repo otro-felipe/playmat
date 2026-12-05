@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { setImmediate as nextTick } from 'node:timers/promises'
 import test from 'node:test'
 import { zstdDecompressSync } from 'node:zlib'
 import { collectReplay } from './replay.mjs'
@@ -88,4 +89,125 @@ test('the public replay card retains an entry life payment and its source', asyn
   assert.equal(context.source_card, 'Steam Vents')
   assert.equal(context.enter_untapped_life, 2)
   assert.equal(Object.hasOwn(context, 'own_hand'), false)
+})
+
+test('[BT-W-007] overlaps capture with one ordered page write and bounds read-ahead', async () => {
+  const secondStarted = Promise.withResolvers()
+  const releaseSecond = Promise.withResolvers()
+  const finalStarted = Promise.withResolvers()
+  const releaseFinal = Promise.withResolvers()
+  const pages = []
+  let readAhead = 0
+  let settled = false
+  async function* frames() {
+    yield frame(0, 'opening')
+    assert.equal(pages.length, 1, 'the opening page is already public')
+    yield frame(1, 'state')
+    await secondStarted.promise
+    readAhead++
+    yield frame(2, 'state')
+    readAhead++
+    yield frame(3, 'final')
+    yield { status: 'complete', decision_count: 0 }
+  }
+  const capture = collectReplay(frames(), {
+    bots, pageFrames: 1,
+    async savePage(page, metadata, compressed) {
+      assert.equal(page, pages.length, 'only one page can be published at a time')
+      assert.equal(metadata.sha256, createHash('sha256').update(compressed).digest('hex'))
+      if (page === 1) {
+        secondStarted.resolve()
+        await releaseSecond.promise
+      } else if (page === 3) {
+        finalStarted.resolve()
+        await releaseFinal.promise
+      }
+      const { events } = JSON.parse(zstdDecompressSync(compressed))
+      assert.deepEqual(events.map(event => event.cursor), [page])
+      pages.push({ page, cursor: metadata.firstCursor })
+    },
+  })
+  capture.then(() => { settled = true }, () => { settled = true })
+  try {
+    await secondStarted.promise
+    await nextTick()
+    assert.equal(readAhead, 1)
+    assert.equal(pages.length, 1)
+    releaseSecond.resolve()
+    await finalStarted.promise
+    await nextTick()
+    assert.equal(settled, false, 'a game cannot checkpoint until its last write settles')
+  } finally {
+    releaseSecond.resolve()
+    releaseFinal.resolve()
+    await capture
+  }
+  assert.deepEqual(pages, [0, 1, 2, 3].map(page => ({ page, cursor: page })))
+  assert.equal((await capture).summary.pageCount, 4)
+})
+
+test('[BT-W-008] drains active publication on a malformed or aborted capture', async t => {
+  for (const malformed of [true, false]) {
+    await t.test(malformed ? 'malformed frame' : 'lost lease', async () => {
+      const secondStarted = Promise.withResolvers()
+      const stopReading = Promise.withResolvers()
+      const releaseSecond = Promise.withResolvers()
+      const terminationReached = Promise.withResolvers()
+      const abort = new AbortController()
+      const writables = []
+      let settled = false
+      async function* frames() {
+        yield frame(0, 'opening')
+        yield frame(1, 'state')
+        await stopReading.promise
+        if (!malformed) abort.abort(new Error('lost lease'))
+        terminationReached.resolve()
+        yield frame(malformed ? 3 : 2, 'final')
+        yield { status: 'complete', decision_count: 0 }
+      }
+      const capture = collectReplay(frames(), {
+        bots, pageFrames: 1, signal: abort.signal,
+        async savePage(page) {
+          writables.push(page)
+          if (page === 1) {
+            secondStarted.resolve()
+            await releaseSecond.promise
+          }
+        },
+      })
+      const failed = assert.rejects(capture, malformed ? /frame cursor/ : /lost lease/)
+      capture.then(() => { settled = true }, () => { settled = true })
+      try {
+        await secondStarted.promise
+        stopReading.resolve()
+        await nextTick()
+        assert.equal(settled, false)
+        assert.deepEqual(writables, [0, 1])
+      } finally {
+        releaseSecond.resolve()
+        stopReading.resolve()
+        await failed
+      }
+      await terminationReached.promise
+      assert.deepEqual(writables, [0, 1], 'never publish frames after capture fails')
+    })
+  }
+})
+
+test('[BT-W-009] stops the capture on publication failure without uploading a later page', async () => {
+  const uploaded = []
+  async function* frames() {
+    yield frame(0, 'opening')
+    yield frame(1, 'state')
+    yield frame(2, 'final')
+    yield { status: 'complete', decision_count: 0 }
+  }
+  await assert.rejects(collectReplay(frames(), {
+    bots, pageFrames: 1,
+    async savePage(page) {
+      uploaded.push(page)
+      if (page === 1) throw new Error('archive unavailable')
+    },
+  }), /archive unavailable/)
+  assert.deepEqual(uploaded, [0, 1])
 })

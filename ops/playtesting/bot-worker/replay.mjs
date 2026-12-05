@@ -70,52 +70,79 @@ function eventFor(frame, activeDecision, bots) {
   return event
 }
 
-export async function collectReplay(records, { bots, savePage, pageFrames = 40 }) {
+export async function collectReplay(records, { bots, savePage, pageFrames = 40, signal }) {
   const inputs = bots.map(bot => ({ ...bot, rules: new Map(bot.ruleset.rules.map(rule => [rule.id, rule])) }))
   const events = [], decisions = []
   let result, latest, bytes = 0, frameCount = 0, decisionCount = 0, pageCount = 0, final = false
+  let pending, writeFailure
+
+  function checkCapture() {
+    signal?.throwIfAborted()
+    if (writeFailure) throw writeFailure.cause
+  }
+
+  async function writePage(raw, index, firstCursor, frameCount) {
+    const packed = await compress(raw, compression)
+    checkCapture()
+    await savePage(index, {
+      encoding: 'zstd', sha256: createHash('sha256').update(packed).digest('hex'),
+      bytes: packed.length, rawBytes: raw.length, firstCursor, frameCount,
+    }, packed)
+  }
+
   async function flush() {
     if (!events.length && !decisions.length) return
+    await pending
+    checkCapture()
     const raw = Buffer.from(`{"events":[${events.join(',')}],"decisions":[${decisions.join(',')}]}`)
-    const packed = await compress(raw, compression)
-    await savePage(pageCount, {
-      encoding: 'zstd', sha256: createHash('sha256').update(packed).digest('hex'),
-      bytes: packed.length, rawBytes: raw.length, firstCursor: frameCount - events.length, frameCount: events.length,
-    }, packed)
-    pageCount++
+    pending = writePage(raw, pageCount++, frameCount - events.length, events.length)
+      .catch(cause => { writeFailure = { cause } })
     events.length = decisions.length = bytes = 0
-  }
-
-  for await (const record of records) {
-    if (result) throw new Error('Unexpected simulation message after result')
-    if (record.native_decision) {
-      latest = record.native_decision
-      if (latest.id !== ++decisionCount || ![0, 1].includes(latest.seat)) throw new Error('Invalid simulation decision order')
-      const text = JSON.stringify(latest)
-      decisions.push(text)
-      bytes += Buffer.byteLength(text) + 1
-    } else if (record.native_frame) {
-      const frame = record.native_frame
-      if (final || frame.cursor !== frameCount || (frame.cursor === 0 && frame.kind !== 'opening'))
-        throw new Error('Invalid replay frame cursor')
-      const text = JSON.stringify(eventFor(frame, latest, inputs))
-      events.push(text)
-      bytes += Buffer.byteLength(text) + 1
-      frameCount++
-      final = frame.kind === 'final'
-    } else if (typeof record.status === 'string') {
-      result = record
-    } else {
-      throw new Error('Unknown simulation record')
+    // Publish the opening page before continuing. Later pages can build while one writes.
+    if (pageCount === 1) {
+      await pending
+      checkCapture()
     }
-    if (events.length >= pageFrames || bytes >= pageRawLimit) await flush()
   }
 
-  if (result && result.status !== 'complete') {
-    throw Object.assign(new Error('Engine reported a failed or limited game'), { code: result.status === 'turn_limit' ? 'turn_limit' : 'engine_error' })
+  try {
+    checkCapture()
+    for await (const record of records) {
+      checkCapture()
+      if (result) throw new Error('Unexpected simulation message after result')
+      if (record.native_decision) {
+        latest = record.native_decision
+        if (latest.id !== ++decisionCount || ![0, 1].includes(latest.seat)) throw new Error('Invalid simulation decision order')
+        const text = JSON.stringify(latest)
+        decisions.push(text)
+        bytes += Buffer.byteLength(text) + 1
+      } else if (record.native_frame) {
+        const frame = record.native_frame
+        if (final || frame.cursor !== frameCount || (frame.cursor === 0 && frame.kind !== 'opening'))
+          throw new Error('Invalid replay frame cursor')
+        const text = JSON.stringify(eventFor(frame, latest, inputs))
+        events.push(text)
+        bytes += Buffer.byteLength(text) + 1
+        frameCount++
+        final = frame.kind === 'final'
+      } else if (typeof record.status === 'string') {
+        result = record
+      } else {
+        throw new Error('Unknown simulation record')
+      }
+      if (events.length >= pageFrames || bytes >= pageRawLimit) await flush()
+    }
+
+    checkCapture()
+    if (result && result.status !== 'complete') {
+      throw Object.assign(new Error('Engine reported a failed or limited game'), { code: result.status === 'turn_limit' ? 'turn_limit' : 'engine_error' })
+    }
+    if (!final || !result || result.decision_count !== decisionCount)
+      throw new Error('Replay capture is incomplete')
+    await flush()
+  } finally {
+    await pending
   }
-  if (!final || !result || result.decision_count !== decisionCount)
-    throw new Error('Replay capture is incomplete')
-  await flush()
+  checkCapture()
   return { result, summary: { pageCount, frameCount, decisionCount } }
 }

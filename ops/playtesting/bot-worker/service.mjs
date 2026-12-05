@@ -30,7 +30,7 @@ export async function playTournamentJob(job, { service, store, engineRevision, s
         const gameId = `${jobId}-g${gameNumber}`
         const records = engine([replayRequest(request, gameId, bots)], { signal: jobSignal, timeout: 180_000 })
         const { result, summary } = await collectReplay(records, {
-          bots,
+          bots, signal: jobSignal,
           async savePage(pageNumber, metadata, bytes) {
             jobSignal.throwIfAborted()
             const key = `bot-tournaments/${tournamentId}/${roundNumber}/${jobId}/${gameNumber}/${pageNumber}-${metadata.sha256}.zst`

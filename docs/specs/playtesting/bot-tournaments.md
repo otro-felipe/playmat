@@ -20,6 +20,10 @@ The public viewer can retrieve frozen decks and rulesets, the game index and imm
 
 The round endpoint and `get_bot_tournament_round` accept optional `view` (`full` or `summary`) and `botId` arguments. The default full view retains the existing response. The summary includes the round settings, pairings and frozen version metadata. It omits deck lists and rulesets. A bot ID filters only the version list, leaving round settings and pairings intact. A valid ID without a frozen version in this round returns not found. Scoped reads follow the same rules for sealed rounds as the default view.
 
+## BOT-AC-006 — Ordered replay publication with bounded buffering
+
+The worker publishes the first replay page before consuming the next capture record. For subsequent pages it may assemble one page while one earlier page is compressing or publishing. Each object upload and page registration finishes before publication of the following page begins. Cursors, page boundaries and hashes retain their deterministic ordering. The game checkpoint waits for publication of all pages. On an invalid capture, a failed write or a lost lease, the worker drains its active page publication and returns without committing a game.
+
 | Scenario | Integration coverage |
 | --- | --- |
 | BOT-AC-001, BOT-AC-002 | `ops/playtesting/product/bot-tournaments.test.mjs` — prepares sealed entries and starts the complete roster once |
@@ -30,3 +34,4 @@ The round endpoint and `get_bot_tournament_round` accept optional `view` (`full`
 | BOT-AC-001, BOT-AC-003 | `ops/playtesting/product/bot-tournaments.test.mjs` — permits a replacement pilot after a terminal technical failure |
 | BOT-AC-005 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — bounds public round details while preserving frozen versions and sealed rounds |
 | BOT-AC-005 | `ops/playtesting/mcp/test/bot-tournaments.test.mjs` — forwards optional frozen round summary and bot scopes to Product |
+| BOT-AC-006 | `ops/playtesting/bot-worker/replay.test.mjs` — preserves first-page availability, bounds read-ahead, waits for the final write and drains failures |
