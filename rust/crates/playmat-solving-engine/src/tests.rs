@@ -214,6 +214,70 @@ fn simulate(data: serde_json::Value) -> serde_json::Value {
 }
 
 #[test]
+fn petrified_hamlet_a_ruleset_can_name_a_visible_or_explicit_legal_land() {
+    let hamlet = "Petrified Hamlet";
+    let known = "Mutavault";
+    let declared = "Boseiju, Who Endures";
+    let hidden = "Cave of the Frost Dragon";
+    let main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true});
+    let keep = rule("keep-hand", "mulligan", 100, json!({}), json!({"type":"keep"}));
+    let play_hamlet = rule("play-hamlet", "priority", 100, main.clone(), json!({"type":"choose","card":hamlet}));
+    let play_mutavault = rule("play-mutavault", "priority", 100, main,
+        json!({"type":"choose","card":known}));
+    let pass = rule("pass", "priority", 1, json!({}), json!({"type":"pass"}));
+    let mut request = game_request(vec![keep.clone(), play_hamlet, pass.clone()]);
+    request["first"] = json!(1);
+    request["turn_cap"] = json!(2);
+    request["decks"][0]["main"] = json!({hamlet:60});
+    request["decks"][1]["main"] = json!({known:39, hidden:21});
+    request["rulesets"][1]["rules"] = json!([keep, play_mutavault, pass]);
+
+    for explicit in [None, Some(known), Some(declared)] {
+        let mut request = request.clone();
+        if let Some(name) = explicit {
+            let rules = request["rulesets"][0]["rules"].as_array_mut().unwrap();
+            rules.push(rule("name-nonland", "choice", 400, json!({"source_card":hamlet}),
+                json!({"type":"choose","value":"Shock"})));
+            rules.push(rule("different-source", "choice", 300, json!({"source_card":"Pithing Needle"}),
+                json!({"type":"choose","value":"Field of Ruin"})));
+            rules.push(rule("name-land", "choice", 200,
+                json!({"source_card":hamlet,"has_option":{"type":"text","value":name}}),
+                json!({"type":"choose","value":name})));
+            if name == declared {
+                let db = playmat_engine::cards();
+                for (index, land) in db.iter().filter(|def| def.fits_name_question("Land card name") == Some(true)
+                    && ![hidden, "Field of Ruin", known, declared].contains(&def.name.as_str())).take(30).enumerate()
+                {
+                    rules.push(rule(&format!("name-catalog-{index}"), "choice", 100,
+                        json!({"source_card":hamlet}), json!({"type":"choose","card":land.name})));
+                }
+            }
+        }
+        let result = simulate(request);
+        let named = result["decisions"].as_array().unwrap().iter().find(|d| {
+            d["decision"] == "choice" && d["observation"]["source_card"] == hamlet
+        }).expect("Petrified Hamlet's trigger resolves");
+        let options = named["options"].as_array().unwrap();
+        assert_eq!(options[0]["id"], "option-1");
+        assert_eq!(options[0]["type"], "text");
+        assert_eq!(options[0]["value"], "A.I.M. Labs");
+        assert!(options.iter().any(|o| o["value"] == known), "public opponent land appears as a legal name");
+        for absent in [hidden, "Shock", "Field of Ruin"] {
+            assert!(!options.iter().any(|o| o["value"] == absent), "unexpected name {absent}");
+        }
+        assert_eq!(named["chosen"]["value"], explicit.unwrap_or("A.I.M. Labs"));
+        assert_eq!(named["fallback"], explicit.is_none());
+        if explicit.is_some() {
+            assert_eq!(named["rule_id"], "name-land");
+        }
+        if explicit == Some(declared) {
+            assert_eq!(options.len(), MAX_NAME_OPTIONS);
+            assert_eq!(named["chosen"]["card"], declared);
+        }
+    }
+}
+
+#[test]
 fn priority_rules_can_play_or_channel_the_same_legendary_land() {
     use playmat_engine::{decide::Passer, state::ObjId};
 

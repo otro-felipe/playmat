@@ -215,6 +215,8 @@ struct GamePlayer<'a> {
 }
 
 const MAX_DECISIONS: usize = 25_000;
+const MAX_PUBLIC_NAMES: usize = 12;
+const MAX_NAME_OPTIONS: usize = 24;
 
 impl GamePlayer<'_> {
     fn capture(&mut self, game: &Game, kind: &'static str, decision_id: Option<usize>) {
@@ -302,6 +304,57 @@ impl GamePlayer<'_> {
         (view, profile)
     }
 
+    fn offer_card_names(
+        &self, game: &Game, seat: Seat, message: &str, view: &Observation, options: &mut Vec<OptionView>,
+    ) {
+        if !self.db.iter().next().is_some_and(|card| card.fits_name_question(message).is_some()) {
+            return;
+        }
+        // Keep the old reply first. Options beyond it come only from this seat's evidence or its own rules.
+        if let Some(fallback) = options.first_mut() {
+            if let Answer::Text(name) = &fallback.answer {
+                fallback.card = self.db.get(name).map(|definition| definition.name.clone());
+            }
+        }
+        let name_option = |name: &str, options: &[OptionView]| {
+            let definition = self.db.get(name)?;
+            let name = &definition.name;
+            if definition.fits_name_question(message) != Some(true)
+                || options.iter().any(|option| option.card.as_ref() == Some(name))
+            {
+                return None;
+            }
+            let mut option = OptionView::new(game, seat, "choice", options.len(), Answer::Text(name.clone()), None);
+            option.card = Some(name.clone());
+            Some(option)
+        };
+        let public_zone = |controller| view.battlefield.iter().chain(&view.graveyard)
+            .filter(move |card| card.controller == controller).filter_map(|card| card.card.as_deref());
+        let visible = public_zone("opponent")
+            .chain(view.seen_opponent.iter().chain(&view.revealed_opponent).map(String::as_str))
+            .chain(public_zone("self"));
+        let public_limit = options.len() + MAX_PUBLIC_NAMES;
+        for name in visible {
+            if let Some(option) = name_option(name, options) {
+                options.push(option);
+                if options.len() == public_limit {
+                    break;
+                }
+            }
+        }
+
+        for rule in self.rulesets[seat].rules.iter().filter(|rule| rule.decision == "choice") {
+            let Some(option) = rule.response.named_choice().and_then(|name| name_option(name, options)) else { continue };
+            options.push(option);
+            // A rule may ask whether its own exact name is a legal option.
+            if !rule.when.matches(view, options) {
+                options.pop();
+            } else if options.len() == MAX_NAME_OPTIONS {
+                break;
+            }
+        }
+    }
+
     fn choose(
         &mut self,
         game: &Game,
@@ -323,6 +376,11 @@ impl GamePlayer<'_> {
         let (view, _) = self.view(game, seat, query.is_none(), query);
         let combat = self.combat_references.during(game);
         let mut options = decision_options(game, seat, decision, answers, combat);
+        if let Some(Query::Choice { message, choices }) = query {
+            if choices.is_empty() {
+                self.offer_card_names(game, seat, message, &view, &mut options);
+            }
+        }
         if let Some(human) = self.human.as_mut().filter(|_| seat == 0) {
             // The human client already opens the ability picker for a card click.
             options.retain(|option| !matches!(option.answer, Answer::PriorityAbility(_, _)));

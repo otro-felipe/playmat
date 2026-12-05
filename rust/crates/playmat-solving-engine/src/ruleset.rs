@@ -713,6 +713,13 @@ pub struct Response {
 }
 
 impl Response {
+    pub fn named_choice(&self) -> Option<&str> {
+        if !matches!(self.kind.as_str(), "choose" | "select" | "prefer") {
+            return None;
+        }
+        self.value.as_ref().and_then(serde_json::Value::as_str).or(self.card.as_deref())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         match self.kind.as_str() {
             "choose" | "select" | "prefer" | "exclude" | "pass" | "keep" | "mulligan" | "done"
