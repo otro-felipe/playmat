@@ -301,7 +301,7 @@ pub struct Obj {
     pub damaged_by: (u32, u8),
     /// it lost all abilities while this source (and zone-change count) is on the battlefield: the source, and its
     /// card as it was
-    pub lost_abilities: Option<(ObjId, u32, Arc<CardDef>)>,
+    pub lost_abilities: Option<AbilityLoss>,
     /// in exile: this player may play it through the end of this turn number
     pub may_play: Option<(Seat, u32)>,
     /// `may_play` ends at the beginning of that turn's end step instead (`Duration.UntilYourNextEndStep`)
@@ -965,6 +965,16 @@ pub struct StackItem {
     /// a "one or more" batch trigger (`Trigger::ZoneBatch`): every object of the batch, with its zone-change count
     /// in the zone it went to and the zone it came from (Java's `getFilteredEvents`)
     pub batch: Vec<(ObjId, u32, Zone)>,
+}
+
+/// A temporary ability loss and the object's definition before that loss.
+#[derive(Clone, Debug)]
+pub struct AbilityLoss {
+    pub source: ObjId,
+    pub source_zcc: u32,
+    pub definition: Arc<CardDef>,
+    /// A conditional Aura removes abilities in layer 6 at the time it became attached.
+    pub conditional_at: Option<u64>,
 }
 
 /// An ability a resolved effect gave one object.
@@ -2530,7 +2540,11 @@ impl Game {
     /// The ward abilities statics give `id` (Coppercoat Vanguard's "each other Human you control has ward {1}")
     pub fn granted_wards(&self, id: ObjId) -> Vec<AbilityDef> {
         let mut out = Vec::new();
+        let lost_at = self.conditional_attachment_loss_at(id);
         for src in self.battlefield.iter() {
+            if lost_at.is_some_and(|at| self.static_at(*src) < at) {
+                continue;
+            }
             let s = self.obj(*src);
             for a in &s.def.abilities {
                 let AbilityDef::SimpleStaticAbility { effects, .. } = a else { continue };
@@ -2704,11 +2718,12 @@ impl Game {
         // an Aura's "enchanted creature loses all abilities" (`LoseAllAbilitiesAttachedEffect`): to Java whatever
         // other statics give it too (Fresh Start on a creature with Cathar's Shield)
         if o.zone == Zone::Battlefield
-            && o.lost_abilities.as_ref().is_some_and(|(s, z, _)| {
-                let a = self.obj(*s);
-                a.zcc == *z
+            && o.lost_abilities.as_ref().is_some_and(|loss| {
+                let a = self.obj(loss.source);
+                loss.conditional_at.is_none()
+                    && a.zcc == loss.source_zcc
                     && a.zone == Zone::Battlefield
-                    && self.attached(*s) == Some(id)
+                    && self.attached(loss.source) == Some(id)
                     && a.def.abilities.iter().any(|b| match b {
                         // (not what the same static gives it after: Stasis Field's "has defender, and loses all
                         // other abilities", `removeAllAbilities` then `addAbility`)
@@ -2796,11 +2811,21 @@ impl Game {
         }) || crate::rules::cards::abilities(self, id, lost_at).contains(ability)
     }
 
-    /// The timestamp of the newest attached Aura's "enchanted creature loses all abilities and is a …"
-    /// (`BecomesCreatureAttachedEffect`): layer 6 abilities older static abilities give it are lost with the rest
+    pub(crate) fn conditional_attachment_loss_at(&self, id: ObjId) -> Option<u64> {
+        let object = self.obj(id);
+        let loss = object.lost_abilities.as_ref().filter(|loss| {
+            let source = self.obj(loss.source);
+            object.zone == Zone::Battlefield && source.zone == Zone::Battlefield
+                && source.zcc == loss.source_zcc && self.attached(loss.source) == Some(id)
+        })?;
+        loss.conditional_at
+    }
+
+    /// The timestamp of the newest applicable Aura's ability loss. Older grants are lost in layer 6.
     pub fn abilities_lost_at(&self, id: ObjId) -> Option<u64> {
         let o = self.obj(id);
-        let own = (o.lost_all_at > 0 && o.zone == Zone::Battlefield).then_some(o.lost_all_at);
+        let own = (o.lost_all_at > 0 && o.zone == Zone::Battlefield).then_some(o.lost_all_at)
+            .max(self.conditional_attachment_loss_at(id));
         if o.becomes_auras.is_empty() {
             return own;
         }
@@ -5069,16 +5094,16 @@ impl Game {
         if from == Zone::Battlefield {
             let zcc = self.obj(id).zcc;
             for b in self.battlefield.iter().copied().collect::<Vec<_>>() {
-                if self.obj(b).lost_abilities.as_ref().is_some_and(|(s, z, _)| *s == id && *z == zcc) {
+                if self.obj(b).lost_abilities.as_ref().is_some_and(|loss| loss.source == id && loss.source_zcc == zcc) {
                     let o = self.obj_mut(b);
-                    if let Some((_, _, def)) = o.lost_abilities.take() {
-                        o.def = def;
+                    if let Some(loss) = o.lost_abilities.take() {
+                        o.def = loss.definition;
                     }
                 }
             }
             let o = self.obj_mut(id);
-            if let Some((_, _, def)) = o.lost_abilities.take() {
-                o.def = def;
+            if let Some(loss) = o.lost_abilities.take() {
+                o.def = loss.definition;
             }
         }
         // its abilities waiting or on the stack keep the face they came from (a transformed card's leaving shows its

@@ -9,7 +9,7 @@ use crate::card::{
 use crate::decide::{Answer, Decider, Query};
 use crate::log;
 use crate::state::{
-    Boost, CreaturePowerPayment, CreaturePowerPaymentKind, Delayed, EnterUntappedPayment, EventKind, ExileReduction,
+    AbilityLoss, Boost, CreaturePowerPayment, CreaturePowerPaymentKind, Delayed, EnterUntappedPayment, EventKind, ExileReduction,
     Game, GameEvent, Grant, LookedCardChoice, ObjId, Requirement, RequirementKind, ResourceChoice, ResourceCost,
     ResourceReason, ResourceStage, RevealedHandChoice, Seat, SpellXPayment, StackItem, Step, Target, TriggerCause,
     XManaBound, Zone,
@@ -11153,14 +11153,24 @@ fn resolve_popped(game: &mut Game, d: &mut dyn Decider) {
             };
             // (and with a legal one it enters as the Aura: `becomeAura` before it's put onto the battlefield, so it
             // doesn't enter as a creature)
-            if bestowed {
-                if let Some(Target::Obj(to)) = legal.first().and_then(|t| t.first()).copied() {
-                    let zcc = game.obj(to).zcc;
-                    game.obj_mut(id).attached_to = Some((to, zcc));
-                }
+            let target = legal.first().and_then(|targets| targets.first()).and_then(|target| match target {
+                Target::Obj(to) => Some((*to, game.obj(*to).zcc)),
+                Target::Player(_) => None,
+            });
+            if bestowed && target.is_some() {
+                game.obj_mut(id).attached_to = target;
+            }
+            if let Some((to, zcc)) = target.filter(|_| def.abilities.iter()
+                .any(|ability| matches!(ability.intervening_if(), Some(Condition::AttachedMatches { .. }))))
+            {
+                // An Aura's intervening if may read the enchanted permanent as it enters (Ray of Frost).
+                let previous = game.attach_entering.replace((id, to, zcc));
+                enter_battlefield(game, d, id, item.controller, item.kicked);
+                game.attach_entering = previous;
+                return;
             }
             enter_battlefield(game, d, id, item.controller, item.kicked);
-            if let Some(Target::Obj(to)) = legal.first().and_then(|t| t.first()).copied() {
+            if let Some((to, _)) = target {
                 if game.obj(id).zone == Zone::Battlefield && game.obj(to).zone == Zone::Battlefield {
                     let zcc = game.obj(to).zcc;
                     game.attach_to(id, to, zcc);
@@ -11515,6 +11525,10 @@ fn become_prepared(game: &mut Game, id: ObjId) {
 
 /// It loses all abilities for as long as `src` stays: a static "it's a creature" of its own (Kaito) stops applying
 fn lose_all_abilities(game: &mut Game, id: ObjId, src: ObjId, zcc: u32) {
+    apply_ability_loss(game, id, src, zcc, None);
+}
+
+fn apply_ability_loss(game: &mut Game, id: ObjId, src: ObjId, zcc: u32, conditional_at: Option<u64>) {
     let ob = game.obj_mut(id);
     if let Some(def) = ob.becomes_base.take() {
         ob.def = def;
@@ -11523,7 +11537,7 @@ fn lose_all_abilities(game: &mut Game, id: ObjId, src: ObjId, zcc: u32) {
     let mut def = (*old).clone();
     def.abilities.clear();
     ob.def = Arc::new(def);
-    ob.lost_abilities = Some((src, zcc, old.clone()));
+    ob.lost_abilities = Some(AbilityLoss { source: src, source_zcc: zcc, definition: old.clone(), conditional_at });
     // its abilities already waiting or on the stack are independent of it (113.7a): they keep theirs
     for t in Arc::make_mut(&mut game.stack).iter_mut().chain(game.pending.iter_mut()) {
         if t.card == id && t.ability.is_some() && t.def.is_none() {
@@ -11619,30 +11633,52 @@ fn refresh_control(game: &mut Game) {
     enchanted_loses_all(game);
 }
 
-/// `LoseAllAbilitiesAttachedEffect`: what an Aura with it is attached to loses all abilities until the Aura leaves
-/// (`lose_all_abilities`)
+/// `LoseAllAbilitiesAttachedEffect`: remove abilities while an Aura's attachment and condition are both valid.
 fn enchanted_loses_all(game: &mut Game) {
     let mut lose = Vec::new();
+    let mut refresh = Vec::new();
     for src in game.battlefield.iter() {
         let s = game.obj(*src);
-        let loses = s.def.abilities.iter().any(|a| match a {
-            AbilityDef::SimpleStaticAbility { effects, .. } => {
-                effects.iter().any(|e| matches!(e, EffectDef::LoseAllAbilitiesAttachedEffect))
-            }
-            _ => false,
-        });
-        if !loses {
-            continue;
+        if s.lost_abilities.as_ref().is_some_and(|loss| loss.conditional_at.is_some()) {
+            refresh.push(*src);
         }
-        if let Some(t) = game.attached(*src).filter(|t| {
-            let o = game.obj(*t);
-            o.zone == Zone::Battlefield && o.lost_abilities.is_none()
-        }) {
-            lose.push((t, *src, s.zcc));
+        let effect = s.def.abilities.iter().find_map(|ability| {
+            let AbilityDef::SimpleStaticAbility { effects, .. } = ability else { return None };
+            effects.iter().find_map(|effect| match effect {
+                EffectDef::LoseAllAbilitiesAttachedEffect => Some(None),
+                EffectDef::ConditionalContinuousEffect { effect, condition }
+                    if matches!(**effect, EffectDef::LoseAllAbilitiesAttachedEffect)
+                        && game.condition_holds(Some(condition), s.controller, *src) => Some(Some(s.attached_at)),
+                _ => None,
+            })
+        });
+        if let (Some(target), Some(conditional_at)) = (game.attached(*src), effect) {
+            lose.push((target, *src, s.zcc, conditional_at));
         }
     }
-    for (t, src, zcc) in lose {
-        lose_all_abilities(game, t, src, zcc);
+    // Preserve the existing unconditional removal. For multiple conditional Auras, use the newest timestamp.
+    lose.sort_by_key(|&(target, _, _, at)| (target, at.is_some(), std::cmp::Reverse(at)));
+    lose.dedup_by_key(|(target, _, _, _)| *target);
+    for target in refresh {
+        if !lose.iter().any(|(id, _, _, _)| *id == target) {
+            let object = game.obj_mut(target);
+            if let Some(loss) = object.lost_abilities.take() {
+                object.def = loss.definition;
+            }
+        }
+    }
+    for (target, source, zcc, conditional_at) in lose {
+        if game.obj(target).lost_abilities.as_ref().is_some_and(|loss| {
+            loss.conditional_at.is_some()
+                && (loss.source != source || loss.source_zcc != zcc || loss.conditional_at != conditional_at)
+        }) {
+            let loss = game.obj_mut(target).lost_abilities.as_mut().unwrap();
+            loss.source = source;
+            loss.source_zcc = zcc;
+            loss.conditional_at = conditional_at;
+        } else if game.obj(target).lost_abilities.is_none() {
+            apply_ability_loss(game, target, source, zcc, conditional_at);
+        }
     }
 }
 
@@ -11691,7 +11727,7 @@ pub(crate) fn refresh_becomes(game: &mut Game) {
         let base = o.becomes_base.clone().unwrap_or_else(|| o.def.clone());
         // with its abilities lost, the static still makes it a creature (layer 4), but doesn't set its power and
         // toughness (layer 7b, after the loss in layer 6), and gives no abilities
-        let lost = o.lost_abilities.as_ref().map(|(_, _, d)| d.clone());
+        let lost = o.lost_abilities.as_ref().map(|loss| loss.definition.clone());
         let found = lost.as_ref().unwrap_or(&base).abilities.iter().find_map(|a| match a {
             AbilityDef::SimpleStaticAbility { effects, .. } => effects.iter().find_map(|e| match e {
                 EffectDef::ConditionalContinuousEffect { effect, condition } => match &**effect {
@@ -22331,7 +22367,7 @@ fn enter_battlefield_now(game: &mut Game, d: &mut dyn Decider, id: ObjId, contro
     if attach_to.is_some() {
         game.attach_entering = None;
     }
-    if let Some((_, to, to_zcc)) = attach_to.filter(|_| !cast) {
+    if let Some((_, to, to_zcc)) = attach_to {
         if game.obj(to).zone == Zone::Battlefield && game.obj(to).zcc == to_zcc {
             game.attach_to(id, to, to_zcc);
         }
@@ -26937,6 +26973,107 @@ mod tests {
         game.step = Some(Step::Upkeep);
         game.active = Some(0);
         game
+    }
+
+    struct RayTarget {
+        creature: ObjId,
+        noncreature: ObjId,
+    }
+
+    impl Decider for RayTarget {
+        fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+            if let Query::Target { objs, players, .. } = query {
+                assert!(players.is_empty());
+                assert!(!objs.contains(&self.noncreature));
+                assert!(objs.contains(&self.creature));
+                return Answer::Obj(self.creature);
+            }
+            Passer.answer(game, seat, query)
+        }
+    }
+
+    fn cast_ray(game: &mut Game, db: &crate::card::CardDb, creature: ObjId) -> ObjId {
+        let island = on_battlefield(game, db, "Island", 1);
+        let def = db.get("Ray of Frost").expect("Ray of Frost must load from the card bundle");
+        let ray = game.create_obj(def, 0, Zone::Hand);
+        game.player_mut(0).hand.push(ray);
+        game.active = Some(1);
+        game.step = Some(Step::EndTurn);
+        let caster = game.player_mut(0);
+        caster.no_stock = true;
+        caster.mana_pool.colored[1] = 2;
+        assert!(playable(game, 0).contains(&ray), "Flash permits casting on the opponent's turn");
+        let mut target = RayTarget { creature, noncreature: island };
+        assert!(cast(game, &mut target, 0, ray));
+        assert_eq!(game.stack.last().unwrap().targets, vec![vec![Target::Obj(creature)]]);
+        resolve_top(game, &mut Passer);
+        assert_eq!(game.attached(ray), Some(creature));
+        assert!(!game.obj(creature).tapped, "the Aura spell itself does not tap the creature");
+        check_state_and_triggered(game, &mut Passer);
+        ray
+    }
+
+    #[test]
+    fn ray_of_frost_taps_only_red_creatures_and_freezes_any_creature_on_untap() {
+        let db = crate::cards();
+        for (name, ability, red) in [
+            ("Monastery Swiftspear", AbilityDef::HasteAbility, true),
+            ("Spectral Sailor", AbilityDef::FlyingAbility, false),
+        ] {
+            let mut game = Game::new(2, 0);
+            let creature = on_battlefield(&mut game, &db, name, 1);
+            let ray = cast_ray(&mut game, &db, creature);
+            assert_eq!(game.has_ability(creature, &ability), !red);
+            assert_eq!(game.stack.len(), usize::from(red));
+            if red {
+                let trigger = game.stack.last().unwrap();
+                assert_eq!(trigger.card, ray);
+                assert!(trigger.targets.is_empty(), "the ETB uses the attached creature, with no second target");
+                resolve_top(&mut game, &mut Passer);
+            }
+            assert_eq!(game.obj(creature).tapped, red);
+
+            game.obj_mut(creature).tapped = true;
+            begin_step(&mut game, &mut Passer, Step::Untap);
+            assert!(game.obj(creature).tapped);
+            game.move_to(ray, Zone::Graveyard);
+            begin_step(&mut game, &mut Passer, Step::Untap);
+            assert!(!game.obj(creature).tapped);
+            assert!(game.has_ability(creature, &ability));
+        }
+    }
+
+    #[test]
+    fn ray_of_frost_checks_current_color_and_preserves_later_ability_grants() {
+        let db = crate::cards();
+        let mut game = Game::new(2, 0);
+        let creature = on_battlefield(&mut game, &db, "Spectral Sailor", 1);
+        let guildpact = on_battlefield(&mut game, &db, "Leyline of the Guildpact", 1);
+        let older = on_battlefield(&mut game, &db, "Cartouche of Knowledge", 1);
+        let zcc = game.obj(creature).zcc;
+        game.attach_to(older, creature, zcc);
+        let ray = cast_ray(&mut game, &db, creature);
+        assert_eq!(game.stack.len(), 1);
+        assert!(!game.has_ability(creature, &AbilityDef::FlyingAbility));
+
+        let newer = on_battlefield(&mut game, &db, "Cartouche of Knowledge", 1);
+        game.attach_to(newer, creature, zcc);
+        assert!(game.has_ability(creature, &AbilityDef::FlyingAbility));
+        game.move_to(newer, Zone::Graveyard);
+        assert!(!game.has_ability(creature, &AbilityDef::FlyingAbility));
+
+        game.move_to(guildpact, Zone::Graveyard);
+        refresh_becomes(&mut game);
+        assert!(game.has_ability(creature, &AbilityDef::FlyingAbility));
+        resolve_top(&mut game, &mut Passer);
+        assert!(!game.obj(creature).tapped, "intervening if is checked again at resolution");
+        assert!(game.stack.is_empty());
+
+        on_battlefield(&mut game, &db, "Leyline of the Guildpact", 1);
+        refresh_becomes(&mut game);
+        assert!(!game.has_ability(creature, &AbilityDef::FlyingAbility));
+        assert!(!game.obj(creature).tapped, "turning red later does not retrigger entry");
+        assert_eq!(game.attached(ray), Some(creature));
     }
 
     #[test]

@@ -3643,9 +3643,6 @@ class Translator:
                 canonical(args[0].strip())):
             return {'class': 'ConditionalAsThoughEffect', 'effect': {'class': 'CastAsThoughItHadFlashSourceEffect'},
                     'condition': self.condition(args[1].strip())}
-        # (the engine's enchanted-loses-all is unconditional)
-        if cls == 'ConditionalContinuousEffect' and args and 'LoseAllAbilitiesAttachedEffect' in args[0]:
-            raise Unsupported('conditional LoseAllAbilitiesAttachedEffect')
         # a static "prevent all damage that would be dealt to {this} during your turn" (Gideon Blackblade)
         if cls == 'ConditionalPreventionEffect' and len(args) == 3 \
                 and canonical(args[0].strip()) == 'new PreventAllDamageToSourceEffect(Duration.WhileOnBattlefield)' \
