@@ -693,6 +693,70 @@ fn a_ruleset_can_distinguish_combat_targets_and_track_blockers() {
 }
 
 #[test]
+fn battlefield_power_sums_visible_attackers_against_the_player_and_checks_current_life() {
+    let db = playmat_engine::cards();
+    let mut game = Game::new(2, 0);
+    game.step = Some(Step::DeclareAttackers);
+    game.player_mut(0).life = 3;
+    game.player_mut(1).life = 4;
+    let add = |game: &mut Game, card, owner| {
+        let id = game.create_obj(db.get(card).unwrap(), owner, Zone::Hand);
+        game.move_to(id, Zone::Battlefield);
+        id
+    };
+    let first = add(&mut game, "Serrated Scorpion", 1);
+    let second = add(&mut game, "Alpine Watchdog", 1);
+    let negative = add(&mut game, "Charix, the Raging Isle", 1);
+    game.obj_mut(negative).add_counters("-1/-1", 1);
+    assert_eq!(game.power_toughness(negative).0, -1);
+    for id in [first, second, negative] {
+        game.obj_mut(id).attacking = Some(0);
+    }
+    let tapped_nonattacker = add(&mut game, "Alpine Watchdog", 1);
+    game.obj_mut(tapped_nonattacker).tapped = true;
+    let planeswalker = add(&mut game, "Karn, Scion of Urza", 0);
+    let walker_attacker = add(&mut game, "Alpine Watchdog", 1);
+    let incarnation = game.obj(planeswalker).zcc;
+    game.obj_mut(walker_attacker).attacking = Some(0);
+    game.obj_mut(walker_attacker).attacking_pw = Some((planeswalker, incarnation));
+    let mut references = CombatReferences::default();
+    references.observe(&game);
+    let filter = json!({"type":"creature","controller":"opponent","attacking":true,
+                       "defender":{"type":"player","player":"self"}});
+    let condition = |value: serde_json::Value| {
+        serde_json::from_value::<ruleset::Condition>(json!({"battlefield_power":value})).unwrap()
+    };
+    let incoming = condition(json!({"filter":filter,"at_least":3,"at_most":3,"at_least_life_of":"self"}));
+    let opponent_life = condition(json!({"filter":filter,"at_least_life_of":"opponent"}));
+    let walker_power = condition(json!({"filter":{"attacking":true,
+        "defender":{"type":"permanent","player":"self","permanent":{"card":"Karn, Scion of Urza"}}},
+        "at_least":2,"at_most":2}));
+    let observe = |game: &Game| Observation::current(game, 0, 0, 0, false, None,
+        &BTreeMap::new(), &BTreeMap::new(), references.during(game));
+    let view = observe(&game);
+    assert!(incoming.matches(&view, &[]), "two actual attackers can sum to lethal, even with a negative-power attacker");
+    assert!(!opponent_life.matches(&view, &[]));
+    assert!(walker_power.matches(&view, &[]));
+    game.player_mut(0).life = 4;
+    assert!(!incoming.matches(&observe(&game), &[]), "the bound reads life at the current prompt");
+    game.step = Some(Step::PostcombatMain);
+    let absent = condition(json!({"filter":filter,"at_most":0}));
+    assert!(absent.matches(&observe(&game), &[]), "an empty cohort sums to zero");
+}
+
+#[test]
+fn battlefield_power_requires_a_valid_bound() {
+    for (power, expected) in [
+        (json!({"filter":{}}), "needs a bound"),
+        (json!({"filter":{},"at_least":4,"at_most":3}), "cannot exceed"),
+    ] {
+        let request = game_request(vec![rule("sum", "priority", 10, json!({"battlefield_power":power}), json!({"type":"pass"}))]);
+        let mut rules: Ruleset = serde_json::from_value(request["rulesets"][0].clone()).unwrap();
+        assert!(rules.validate().unwrap_err().contains(expected));
+    }
+}
+
+#[test]
 fn a_public_combat_reference_survives_other_removals_and_changes_on_reentry() {
     use playmat_engine::state::Step;
 

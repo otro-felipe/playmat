@@ -189,6 +189,7 @@ pub struct Condition {
     opponent_has_revealed: Option<CardFilter>,
     opponent_is_archetype: Option<String>,
     battlefield_count: Option<CountFilter>,
+    battlefield_power: Option<BattlefieldPowerFilter>,
     graveyard_count: Option<CountFilter>,
     has_option: Option<Selector>,
 }
@@ -209,6 +210,9 @@ impl Condition {
                     return Err("selection.selected_count_at_least cannot exceed selected_count_at_most".into());
                 }
             }
+        }
+        if let Some(power) = &self.battlefield_power {
+            power.validate()?;
         }
         for nested in self
             .all
@@ -318,6 +322,7 @@ impl Condition {
                 .battlefield_count
                 .as_ref()
                 .is_none_or(|condition| condition.matches(&view.battlefield))
+            && self.battlefield_power.as_ref().is_none_or(|condition| condition.matches(view))
             && self
                 .graveyard_count
                 .as_ref()
@@ -381,6 +386,54 @@ impl CountFilter {
             .filter(|card| self.filter.matches(card))
             .count();
         self.at_least.is_none_or(|min| count >= min) && self.at_most.is_none_or(|max| count <= max)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BattlefieldPowerFilter {
+    filter: CardFilter,
+    at_least: Option<u64>,
+    at_most: Option<u64>,
+    at_least_life_of: Option<LifeOf>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LifeOf {
+    #[serde(rename = "self")]
+    Own,
+    Opponent,
+}
+
+impl BattlefieldPowerFilter {
+    fn validate(&self) -> Result<(), String> {
+        if self.at_least.is_none() && self.at_most.is_none() && self.at_least_life_of.is_none() {
+            return Err("battlefield_power needs a bound".into());
+        }
+        if let (Some(min), Some(max)) = (self.at_least, self.at_most) {
+            if min > max {
+                return Err("battlefield_power.at_least cannot exceed battlefield_power.at_most".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn matches(&self, view: &Observation) -> bool {
+        let power: u64 = view.battlefield.iter()
+            .filter(|card| self.filter.matches(card))
+            .filter_map(|card| card.power)
+            .map(|power| power.max(0) as u64)
+            .sum();
+        self.at_least.is_none_or(|min| power >= min)
+            && self.at_most.is_none_or(|max| power <= max)
+            && self.at_least_life_of.is_none_or(|side| {
+                let life = match side {
+                    LifeOf::Own => view.own_life,
+                    LifeOf::Opponent => view.opponent_life,
+                };
+                power >= life.max(0) as u64
+            })
     }
 }
 
