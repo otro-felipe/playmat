@@ -317,7 +317,7 @@ impl GamePlayer<'_> {
             }
         }
         let name_option = |name: &str, options: &[OptionView]| {
-            let definition = self.db.get(name)?;
+            let definition = self.db.face_for_name_choice(name)?;
             let name = &definition.name;
             if definition.fits_name_question(message) != Some(true)
                 || options.iter().any(|option| option.card.as_ref() == Some(name))

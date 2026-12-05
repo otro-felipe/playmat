@@ -7257,6 +7257,7 @@ fn face_down_info(disguise: bool) -> Vec<AbilityDef> {
 #[derive(Clone, Debug, Default)]
 pub struct CardDb {
     cards: HashMap<String, Arc<CardDef>>,
+    modal_back_faces: HashMap<String, Arc<CardDef>>,
 }
 
 impl CardDb {
@@ -7274,6 +7275,10 @@ impl CardDb {
                 Err(e) => errors.push(format!("{}: {}", name, e)),
             }
         }
+        db.modal_back_faces = db.cards.values()
+            .filter_map(|definition| definition.back.as_ref())
+            .map(|face| (face.name.clone(), Arc::clone(face)))
+            .collect();
         Ok((db, errors))
     }
 
@@ -7283,6 +7288,11 @@ impl CardDb {
 
     pub fn get(&self, name: &str) -> Option<Arc<CardDef>> {
         self.cards.get(name).cloned()
+    }
+
+    /// CR 201.4d: name choices can use a modal back face and its printed characteristics.
+    pub fn face_for_name_choice(&self, name: &str) -> Option<&CardDef> {
+        self.cards.get(name).or_else(|| self.modal_back_faces.get(name)).map(Arc::as_ref)
     }
 
     pub fn len(&self) -> usize {

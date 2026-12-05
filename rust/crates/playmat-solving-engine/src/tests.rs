@@ -218,6 +218,8 @@ fn petrified_hamlet_a_ruleset_can_name_a_visible_or_explicit_legal_land() {
     let hamlet = "Petrified Hamlet";
     let known = "Mutavault";
     let declared = "Boseiju, Who Endures";
+    let modal_front = "Emeria's Call";
+    let modal_back = "Emeria, Shattered Skyclave";
     let hidden = "Cave of the Frost Dragon";
     let main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true});
     let keep = rule("keep-hand", "mulligan", 100, json!({}), json!({"type":"keep"}));
@@ -232,12 +234,14 @@ fn petrified_hamlet_a_ruleset_can_name_a_visible_or_explicit_legal_land() {
     request["decks"][1]["main"] = json!({known:39, hidden:21});
     request["rulesets"][1]["rules"] = json!([keep, play_mutavault, pass]);
 
-    for explicit in [None, Some(known), Some(declared)] {
+    for explicit in [None, Some(known), Some(declared), Some(modal_back)] {
         let mut request = request.clone();
         if let Some(name) = explicit {
             let rules = request["rulesets"][0]["rules"].as_array_mut().unwrap();
             rules.push(rule("name-nonland", "choice", 400, json!({"source_card":hamlet}),
                 json!({"type":"choose","value":"Shock"})));
+            rules.push(rule("name-nonland-front", "choice", 350, json!({"source_card":hamlet}),
+                json!({"type":"choose","value":modal_front})));
             rules.push(rule("different-source", "choice", 300, json!({"source_card":"Pithing Needle"}),
                 json!({"type":"choose","value":"Field of Ruin"})));
             rules.push(rule("name-land", "choice", 200,
@@ -262,7 +266,7 @@ fn petrified_hamlet_a_ruleset_can_name_a_visible_or_explicit_legal_land() {
         assert_eq!(options[0]["type"], "text");
         assert_eq!(options[0]["value"], "A.I.M. Labs");
         assert!(options.iter().any(|o| o["value"] == known), "public opponent land appears as a legal name");
-        for absent in [hidden, "Shock", "Field of Ruin"] {
+        for absent in [hidden, "Shock", "Field of Ruin", modal_front] {
             assert!(!options.iter().any(|o| o["value"] == absent), "unexpected name {absent}");
         }
         assert_eq!(named["chosen"]["value"], explicit.unwrap_or("A.I.M. Labs"));
