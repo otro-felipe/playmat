@@ -761,6 +761,23 @@ fn pregame_view_does_not_disclose_rival_deck_or_archetype() {
 }
 
 #[test]
+fn only_a_legal_declared_yorion_is_revealed_before_the_opening_decision() {
+    let mut request = game_request(vec![]);
+    request["native_replay"] = json!(true);
+    request["decks"][1]["sideboard"] = json!({"Yorion, Sky Nomad":1});
+    request["decks"][1]["companion"] = json!("Yorion, Sky Nomad");
+    let bad = play(&playmat_engine::cards(), serde_json::from_value(request.clone()).unwrap(), None);
+    assert!(matches!(bad, Err(error) if error.contains("80")));
+
+    request["decks"][1]["main"] = json!({"Island":80});
+    let result = simulate(request);
+    assert!(result["native_replay"]["frames"][0]["views"][0]["companion"].to_string().contains("Yorion, Sky Nomad"));
+    let first_mulligan = result["decisions"].as_array().unwrap().iter()
+        .find(|row| row["decision"] == "mulligan" && row["seat"] == 0).unwrap();
+    assert_eq!(first_mulligan["observation"]["revealed_opponent"], json!(["Yorion, Sky Nomad"]));
+}
+
+#[test]
 fn rejects_unknown_predicates_and_unverified_sideboards() {
     let input = game_request(vec![rule(
         "typo",

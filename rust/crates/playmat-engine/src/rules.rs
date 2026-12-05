@@ -1523,6 +1523,15 @@ fn priority(game: &mut Game, d: &mut dyn Decider, seat: Seat) {
                 play(game, d, seat, id);
                 return;
             }
+            Answer::Ability(id, index)
+                if game.player(seat).companion == Some(id) && playable.contains(&id)
+                    && game.obj(id).def.abilities.get(index) == Some(&AbilityDef::CompanionAbility) =>
+            {
+                let p = game.player_mut(seat);
+                p.mana_stock = if p.no_stock { Mana::default() } else { p.mana_pool };
+                play(game, d, seat, id);
+                return;
+            }
             _ => return,
         }
     }
@@ -1693,6 +1702,7 @@ pub fn playable(game: &Game, seat: Seat) -> Vec<ObjId> {
             out.push(*id);
         }
     }
+    out.extend(available_companion(game, seat));
     out
 }
 
@@ -1714,6 +1724,8 @@ pub enum PlayKind {
     Plotted,
     /// a foretold card cast from exile for its foretell cost (`ForetellCostAbility`)
     Foretold,
+    /// Put a declared companion into hand for {3} as a special action, without the stack.
+    Companion,
 }
 
 /// What `getPlayableObjects` lists for the client: each object with an ability `seat` can play now, as the
@@ -1731,6 +1743,11 @@ pub fn playable_abilities(game: &Game, seat: Seat) -> Vec<(ObjId, usize, PlayKin
         let o = game.obj(id);
         let def = &o.def;
         match o.zone {
+            Zone::Outside if game.player(seat).companion == Some(id) => {
+                if let Some(index) = def.abilities.iter().position(|a| *a == AbilityDef::CompanionAbility) {
+                    out.push((id, index, PlayKind::Companion, None));
+                }
+            }
             // the top card of the library an effect lets you play: as from hand, only the ways it allows
             Zone::Library => {
                 let face = (def.back.is_some() || def.transform_back.is_some()).then_some(0);
@@ -2241,6 +2258,20 @@ fn sorcery_speed(game: &Game, seat: Seat) -> bool {
         && game.stack.is_empty()
         && game.unpaid.is_none()
         && game.resolving.is_none()
+}
+
+fn companion_cost() -> ManaCost {
+    ManaCost { generic: 3, ..ManaCost::default() }
+}
+
+fn available_companion(game: &Game, seat: Seat) -> Option<ObjId> {
+    game.player(seat).companion.filter(|id| {
+        game.obj(*id).zone == Zone::Outside
+            && game.priority == Some(seat)
+            && !game.paying_mana
+            && sorcery_speed(game, seat)
+            && can_pay(game, seat, &companion_cost())
+    })
 }
 
 fn can_play_land(game: &Game, seat: Seat) -> bool {
@@ -4217,6 +4248,21 @@ fn any_color_owed(
 }
 
 fn play(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId) {
+    if game.player(seat).companion == Some(id) {
+        if available_companion(game, seat) == Some(id) {
+            let before = game.clone();
+            if pay_mana(game, d, seat, &companion_cost()) {
+                game.player_mut(seat).companion = None;
+                game.move_to(id, Zone::Hand);
+                for player in 0..game.seats() {
+                    game.player_mut(player).passed = false;
+                }
+            } else {
+                *game = before;
+            }
+        }
+        return;
+    }
     if game.obj(id).zone == Zone::Library {
         play_from_library(game, d, seat, id);
         return;

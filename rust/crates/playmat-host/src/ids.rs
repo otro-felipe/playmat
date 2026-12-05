@@ -201,7 +201,7 @@ impl Ids {
     }
 }
 
-/// Whether a text is a decision-log reference: `P0`, `H0.3`, `L1.20`, `G0.2`, `B12`, `S0`, `E3`, `T0.1`, `?17`,
+/// Whether a text is a decision-log reference: `P0`, `H0.3`, `L1.20`, `G0.2`, `O0.0`, `B12`, `S0`, `E3`, `T0.1`, `?17`,
 /// `MD`, `MC`, then any `a2`, `f1`, `h0`, `m1`, `sm0` parts
 pub fn is_ref(s: &str) -> bool {
     if s == "MD" || s == "MC" {
@@ -217,7 +217,9 @@ pub fn is_ref(s: &str) -> bool {
     };
     let end = match b[0] {
         b'P' | b'B' | b'S' | b'E' | b'?' => digits(1),
-        b'H' | b'L' | b'G' | b'T' => digits(1).filter(|&i| b.get(i) == Some(&b'.')).and_then(|i| digits(i + 1)),
+        b'H' | b'L' | b'G' | b'T' | b'O' => {
+            digits(1).filter(|&i| b.get(i) == Some(&b'.')).and_then(|i| digits(i + 1))
+        }
         _ => None,
     };
     let Some(mut i) = end else { return false };
@@ -253,7 +255,7 @@ mod tests {
 
     #[test]
     fn references() {
-        for r in ["P0", "H0.3", "L1.20", "B12", "S0", "B4a1", "H0.3f1", "S0sm2", "B3a0m1", "T0.1", "?17", "MD"] {
+        for r in ["P0", "H0.3", "L1.20", "B12", "S0", "B4a1", "H0.3f1", "S0sm2", "B3a0m1", "T0.1", "O0.0a1", "?17", "MD"] {
             assert!(is_ref(r), "{r}");
         }
         for r in ["E", "B", "Bears", "P0x", "H0", "M21", "{G}", "B4a", "2"] {
@@ -271,5 +273,23 @@ mod tests {
         assert_eq!(&u[14..15], "4");
         assert_eq!(u, ids.object(ObjId(7)));
         assert_ne!(u, ids.object(ObjId(8)));
+    }
+
+    #[test]
+    fn a_companion_keeps_its_public_id_when_it_moves_to_hand() {
+        use playmat_engine::decide::Answer;
+        use playmat_engine::replay::reference;
+        use playmat_engine::state::Zone;
+
+        let mut ids = Ids::new("companion", vec![]);
+        let mut game = Game::new(2, 7);
+        let card = game.create_obj(playmat_engine::cards().get("Yorion, Sky Nomad").unwrap(), 0, Zone::Outside);
+        game.player_mut(0).outside.push(card);
+        game.player_mut(0).companion = Some(card);
+        let outside = ids.of_ref(&game, &reference(&game, card)).unwrap();
+        assert_eq!(ids.answer(&game, &outside), Some(Answer::Obj(card)));
+        game.player_mut(0).companion = None;
+        game.move_to(card, Zone::Hand);
+        assert_eq!(ids.of_ref(&game, &reference(&game, card)).unwrap(), outside);
     }
 }
