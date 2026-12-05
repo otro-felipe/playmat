@@ -2,7 +2,8 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { isUuid, transaction } from './decks.mjs'
 import {
   actorView, authorizePilotWrite, baselinePolicy, conflict, confrontation, integer, invalid, mayReadDraft, normalizeVersion,
-  notFound, object, pilotFormat, rankFinal, requirePilotActor, textValue, unavailable, versionDetails, versionHeader,
+  notFound, object, pilotFormat, rankFinal, requirePilotActor, saveRulesetBotVersion, textValue, unavailable, versionDetails,
+  versionHeader, winnerHeaders,
 } from './bot-tournaments-model.mjs'
 import { createBotTournamentJobs } from './bot-tournaments-jobs.mjs'
 
@@ -36,14 +37,19 @@ async function tournament(db, id, actor, lock = false) {
   return {...row,...count}
 }
 
-async function pairings(db, id, round) {
-  const {rows} = await db.query(`SELECT bot_a,bot_b,count(*)::int AS total,
+async function pairingRows(db, ids, round) {
+  const {rows} = await db.query(`SELECT tournament_id,bot_a,bot_b,count(*)::int AS total,
     COUNT(*) FILTER (WHERE status='finished')::int AS completed,
     COUNT(*) FILTER (WHERE status='finished' AND winner=0)::int AS a_wins,
     COUNT(*) FILTER (WHERE status='finished' AND winner=1)::int AS b_wins,
     COUNT(*) FILTER (WHERE status='finished' AND winner IS NULL)::int AS draws
-    FROM bot_sim_jobs WHERE tournament_id=$1 AND round_number=$2 GROUP BY bot_a,bot_b ORDER BY min(ordinal)`, [id,round])
-  return rows.map(confrontation)
+    FROM bot_sim_jobs WHERE tournament_id=ANY($1::uuid[]) AND round_number=$2
+    GROUP BY tournament_id,bot_a,bot_b ORDER BY min(ordinal)`, [ids,round])
+  return rows
+}
+
+async function pairings(db,id,round) {
+  return (await pairingRows(db,[id],round)).map(confrontation)
 }
 
 async function freezeRound(db, t, round) {
@@ -121,17 +127,7 @@ export function createBotTournamentService(pool, {validateVersion = async()=>{ t
       const preparation = await db.query(`SELECT t.id,t.round_number FROM bot_sim_tournaments t
         JOIN bot_sim_entries e ON e.tournament_id=t.id WHERE e.bot_id=$1 AND t.status='preparing' AND t.engine_revision=$2
         FOR SHARE OF t`,[id,engineRevision])
-      let {rows:[version]} = await db.query(candidateVersions+' WHERE v.bot_id=$1 AND v.sha256=$2',[id,payload.sha256])
-      if (!version) {
-        const inserted = await db.query(`INSERT INTO ruleset_bot_versions(id,bot_id,number,sha256,engine_revision,ruleset)
-          VALUES ($1,$2,(SELECT coalesce(max(number),0)+1 FROM ruleset_bot_versions WHERE bot_id=$2),$3,$4,$5) RETURNING *`,
-          [randomUUID(),id,payload.sha256,engineRevision,payload.ruleset])
-        version = {...inserted.rows[0],name:bot.name,archetype:bot.archetype}
-        const cards = Object.entries(payload.deck).flatMap(([zone,rows])=>rows.map(card=>({...card,zone})))
-        await db.query(`INSERT INTO ruleset_bot_version_cards(version_id,zone,card_name,amount)
-          SELECT $1,zone,card,count FROM unnest($2::text[],$3::text[],$4::int[]) cards(zone,card,count)`,
-          [version.id,cards.map(c=>c.zone),cards.map(c=>c.name),cards.map(c=>c.count)])
-      }
+      const version = await saveRulesetBotVersion(db,bot,payload,engineRevision)
       const [published] = await versionDetails(db,[version])
       const active = preparation.rows[0]
       if (!active) return published
@@ -167,7 +163,22 @@ export function createBotTournamentService(pool, {validateVersion = async()=>{ t
   async function listTournaments(actor) {
     const {rows} = await pool.query(`SELECT t.*,(SELECT count(*)::int FROM bot_sim_entries e WHERE e.tournament_id=t.id) AS entry_count
       FROM bot_sim_tournaments t WHERE t.status<>'draft' OR $1 ORDER BY t.created_at DESC LIMIT 100`,[mayReadDraft(actor)])
-    return { tournaments:rows.map(tournamentMeta),viewer:actorView(actor) }
+    const finished = rows.filter(row=>row.status==='finished').map(row=>row.id)
+    let entrants = [], outcomes = []
+    if (finished.length) {
+      const [entries,results] = await Promise.all([
+        pool.query(`SELECT e.tournament_id,b.id AS "botId",b.name,b.archetype FROM bot_sim_entries e
+          JOIN ruleset_bots b ON b.id=e.bot_id WHERE e.tournament_id=ANY($1::uuid[])`,[finished]),
+        pairingRows(pool,finished,finals),
+      ])
+      entrants = entries.rows
+      outcomes = results
+    }
+    const tournaments = rows.map(row=>({...tournamentMeta(row),winners:winnerHeaders(rankFinal(
+      entrants.filter(entry=>entry.tournament_id===row.id),
+      outcomes.filter(pair=>pair.tournament_id===row.id).map(confrontation),
+    ))}))
+    return {tournaments,viewer:actorView(actor)}
   }
 
   async function getTournament(id,actor) {

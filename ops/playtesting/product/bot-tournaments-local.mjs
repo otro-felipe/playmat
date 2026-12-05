@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { isUuid, transaction } from './decks.mjs'
 import {
   actorView, authorizePilotWrite, canonicalGameId, conflict, confrontation, decodeGameId, integer, invalid,
-  notFound, pilotFormat, rankFinal, requirePilotActor, unavailable,
+  notFound, pilotFormat, rankFinal, requirePilotActor, saveRulesetBotVersion, unavailable, versionDetails, versionHeader,
+  winnerHeaders,
 } from './bot-tournaments-model.mjs'
 import { normalizeLocalTournament, packLocalReplay, replayDigest } from './bot-tournaments-local-model.mjs'
+import { getLocalCardWinrates, saveLocalCardWinrates } from './bot-tournaments-local-winrates.mjs'
 
 export function requireLocalUploader(actor) {
   requirePilotActor(actor,'tournaments:manage')
@@ -19,7 +21,8 @@ async function authorizeUploader(db,actor) {
 const tournamentMeta = row => ({
   id:row.id,name:row.name,format:pilotFormat,capacity:row.entry_count,entryCount:row.entry_count,
   matchesPerPair:row.matches_per_pair,bestOf:3,engineRevision:row.engine_revision,
-  source:'local',status:'finished',roundNumber:3,preparationEndsAt:null,createdAt:row.published_at,finishedAt:row.published_at,
+  source:'local',status:'finished',roundNumber:row.round_count,preparationEndsAt:null,
+  createdAt:row.published_at,finishedAt:row.published_at,
 })
 
 const tournamentQuery = `SELECT t.*,(SELECT count(*)::int FROM bot_local_entries e
@@ -31,7 +34,7 @@ async function createOwnedEntries(db,accountId,tournamentId,uploadBots) {
   const ids = new Map()
   for (const {id:localId,name,archetype} of uploadBots) {
     const {rows:[bot]} = await db.query(
-      'SELECT id,archetype FROM ruleset_bots WHERE account_id=$1 AND lower(name)=lower($2)',[accountId,name],
+      'SELECT id,archetype FROM ruleset_bots WHERE account_id=$1 AND lower(name)=lower($2) FOR UPDATE',[accountId,name],
     )
     if (bot && bot.archetype.toLowerCase()!==archetype.toLowerCase()) throw conflict('An account bot with this name has another archetype')
     if (!bot && owned>=20) throw conflict('This account already has 20 bots')
@@ -59,38 +62,56 @@ async function saveRound(db,tournamentId,round,ids) {
     games.map(x=>x.winner),games.map(x=>x.turns),games.map(x=>x.startSeat)])
 }
 
-async function entries(db,tournamentId) {
-  const {rows} = await db.query(`SELECT b.id AS "botId",b.name,b.archetype FROM bot_local_entries e
-    JOIN ruleset_bots b ON b.id=e.bot_id WHERE e.tournament_id=$1 ORDER BY e.seat`,[tournamentId])
+async function saveRoundVersions(db,tournamentId,round,ids,identities,engineRevision) {
+  if (!round.versions?.length) return
+  for (const payload of round.versions) {
+    const bot = {...identities.get(payload.botId),id:ids.get(payload.botId)}
+    const version = await saveRulesetBotVersion(db,bot,payload,engineRevision)
+    await db.query('INSERT INTO bot_local_round_versions(tournament_id,round_number,bot_id,version_id) VALUES($1,$2,$3,$4)',
+      [tournamentId,round.number,bot.id,version.id])
+  }
+}
+
+async function entryRows(db,tournamentIds) {
+  const {rows} = await db.query(`SELECT e.tournament_id,b.id AS "botId",b.name,b.archetype,v.version_id
+    FROM bot_local_entries e JOIN ruleset_bots b ON b.id=e.bot_id JOIN bot_local_tournaments t ON t.id=e.tournament_id
+    LEFT JOIN bot_local_round_versions v ON (v.tournament_id,v.round_number,v.bot_id)=(e.tournament_id,t.round_count,e.bot_id)
+    WHERE e.tournament_id=ANY($1::uuid[]) ORDER BY e.seat`,[tournamentIds])
   return rows
 }
 
-async function pairings(db,tournamentId,round) {
-  const {rows} = await db.query(`SELECT bot_a,bot_b,count(*)::int AS total,count(*)::int AS completed,
+const rosterEntry = ({botId,name,archetype,version_id}) => ({botId,name,archetype,...(version_id&&{versionId:version_id})})
+
+async function pairingRows(db,tournamentIds,round=null) {
+  const {rows} = await db.query(`SELECT tournament_id,bot_a,bot_b,count(*)::int AS total,count(*)::int AS completed,
     count(*) FILTER (WHERE winner=0)::int AS a_wins,count(*) FILTER (WHERE winner=1)::int AS b_wins,0 AS draws
-    FROM (SELECT CASE WHEN a.seat<b.seat THEN m.bot_a ELSE m.bot_b END AS bot_a,
+    FROM (SELECT m.tournament_id,CASE WHEN a.seat<b.seat THEN m.bot_a ELSE m.bot_b END AS bot_a,
       CASE WHEN a.seat<b.seat THEN m.bot_b ELSE m.bot_a END AS bot_b,
       CASE WHEN a.seat<b.seat THEN m.winner ELSE 1-m.winner END AS winner,m.ordinal
       FROM bot_local_series m
+      JOIN bot_local_tournaments t ON t.id=m.tournament_id
       JOIN bot_local_entries a ON (a.tournament_id,a.bot_id)=(m.tournament_id,m.bot_a)
       JOIN bot_local_entries b ON (b.tournament_id,b.bot_id)=(m.tournament_id,m.bot_b)
-      WHERE m.tournament_id=$1 AND m.round_number=$2) normalized
-    GROUP BY bot_a,bot_b ORDER BY min(ordinal)`,[tournamentId,round])
-  return rows.map(confrontation)
+      WHERE m.tournament_id=ANY($1::uuid[]) AND m.round_number=coalesce($2,t.round_count)) normalized
+    GROUP BY tournament_id,bot_a,bot_b ORDER BY min(ordinal)`,[tournamentIds,round])
+  return rows
 }
 
 const gameQuery = `SELECT m.id,m.round_number,m.match_number,m.ordinal,g.number,g.winner,g.turns,g.start_seat,
-  a.id AS a_id,a.name AS a_name,a.archetype AS a_archetype,b.id AS b_id,b.name AS b_name,b.archetype AS b_archetype,
+  a.id AS a_id,a.name AS a_name,a.archetype AS a_archetype,va.version_id AS a_version,
+  b.id AS b_id,b.name AS b_name,b.archetype AS b_archetype,vb.version_id AS b_version,
   r.frame_count,r.decision_count,r.base_policy
   FROM bot_local_series m JOIN bot_local_games g ON (g.tournament_id,g.series_id)=(m.tournament_id,m.id)
   JOIN ruleset_bots a ON a.id=m.bot_a JOIN ruleset_bots b ON b.id=m.bot_b
+  LEFT JOIN bot_local_round_versions va ON (va.tournament_id,va.round_number,va.bot_id)=(m.tournament_id,m.round_number,m.bot_a)
+  LEFT JOIN bot_local_round_versions vb ON (vb.tournament_id,vb.round_number,vb.bot_id)=(m.tournament_id,m.round_number,m.bot_b)
   LEFT JOIN bot_local_replays r ON (r.tournament_id,r.series_id,r.game_number)=(m.tournament_id,m.id,g.number)`
 
 function gameSummary(row) {
   const {id,number,round_number,match_number,ordinal,winner,turns,start_seat,frame_count} = row
   return {id:canonicalGameId(id,number),roundNumber:round_number,matchNumber:match_number,ordinal,
     gameNumber:number,source:'local',status:'finished',replayAvailable:frame_count!==null,attempt:1,
-    bots:['a','b'].map(key=>({id:row[key+'_id'],name:row[key+'_name'],archetype:row[key+'_archetype'],versionId:null})),
+    bots:['a','b'].map(key=>({id:row[key+'_id'],name:row[key+'_name'],archetype:row[key+'_archetype'],versionId:row[key+'_version']})),
     result:{winner,turns,startSeat:start_seat,sideboardPlans:null}}
 }
 
@@ -126,10 +147,16 @@ export function createLocalBotTournaments(pool,store) {
       if (existing && existing.content_digest!==digest) throw conflict('This local tournament is already published with different results')
       const id = existing?.id ?? randomUUID()
       if (!existing) {
-        await db.query(`INSERT INTO bot_local_tournaments(id,owner_id,local_id,name,matches_per_pair,engine_revision,content_digest)
-          VALUES($1,$2,$3,$4,$5,$6,$7)`,[id,actor.accountId,upload.localId,upload.name,upload.matchesPerPair,upload.engineRevision,digest])
+        await db.query(`INSERT INTO bot_local_tournaments(id,owner_id,local_id,name,matches_per_pair,engine_revision,content_digest,round_count)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,[id,actor.accountId,upload.localId,upload.name,upload.matchesPerPair,
+          upload.engineRevision,digest,upload.rounds.length])
         const bots = await createOwnedEntries(db,actor.accountId,id,upload.bots)
-        for (const round of upload.rounds) await saveRound(db,id,round,bots)
+        const identities = new Map(upload.bots.map(bot=>[bot.id,bot]))
+        for (const round of upload.rounds) {
+          await saveRound(db,id,round,bots)
+          await saveRoundVersions(db,id,round,bots,identities,upload.engineRevision)
+          await saveLocalCardWinrates(db,id,round.number,round.cardWinrates,bots)
+        }
       }
       return {tournamentId:id,source:'local',publicUrl:'/tournaments/bots/'+id,reused:!!existing}
     })
@@ -171,7 +198,13 @@ export function createLocalBotTournaments(pool,store) {
 
   async function listTournaments() {
     const {rows} = await pool.query(tournamentQuery+' ORDER BY t.published_at DESC LIMIT 100')
-    return rows.map(tournamentMeta)
+    if (!rows.length) return []
+    const ids = rows.map(row=>row.id)
+    const [rosters,finals] = await Promise.all([entryRows(pool,ids),pairingRows(pool,ids)])
+    return rows.map(row=>({...tournamentMeta(row),winners:winnerHeaders(rankFinal(
+      rosters.filter(entry=>entry.tournament_id===row.id).map(rosterEntry),
+      finals.filter(pair=>pair.tournament_id===row.id).map(confrontation),
+    ))}))
   }
 
   async function findTournament(id) {
@@ -183,31 +216,43 @@ export function createLocalBotTournaments(pool,store) {
   async function getTournament(row,actor) {
     const id = row.id
     const [roster,final,result] = await Promise.all([
-      entries(pool,id),
-      pairings(pool,id,3),
+      entryRows(pool,[id]),
+      pairingRows(pool,[id]),
       pool.query(`SELECT round_number AS number,count(*)::int AS total FROM bot_local_series
         WHERE tournament_id=$1 GROUP BY round_number ORDER BY round_number`,[id]),
     ])
-    const rounds = result.rows.map(({number,total})=>({number,kind:number===3?'final':'practice',
+    const rounds = result.rows.map(({number,total})=>({number,kind:number===row.round_count?'final':'practice',
       status:'finished',totalJobs:total,completedJobs:total,startedAt:null,finishedAt:null}))
-    return {...tournamentMeta(row),entries:roster,rounds,standings:rankFinal(roster,final),viewer:actorView(actor)}
+    const entries = roster.map(rosterEntry)
+    return {...tournamentMeta(row),entries,rounds,standings:rankFinal(entries,final.map(confrontation)),viewer:actorView(actor)}
   }
 
   async function getRound(row,round,{view='full',botId}={}) {
-    if (!integer(round,1,3)) throw notFound('Round')
+    if (!integer(round,1,row.round_count)) throw notFound('Round')
     if (!['full','summary'].includes(view)) throw invalid('Use full or summary for the round view')
     if (botId!==undefined) {
       if (!isUuid(botId)) throw invalid('Provide a valid bot ID')
       const enrolled = await pool.query('SELECT 1 FROM bot_local_entries WHERE tournament_id=$1 AND bot_id=$2',[row.id,botId])
       if (!enrolled.rowCount) throw notFound('Bot')
     }
-    return {number:round,kind:round===3?'final':'practice',status:'finished',startedAt:null,finishedAt:null,
+    const [{rows:versions},pairs] = await Promise.all([
+      pool.query(`SELECT v.*,b.name,b.archetype FROM bot_local_round_versions rv
+        JOIN ruleset_bot_versions v ON v.id=rv.version_id
+        JOIN ruleset_bots b ON b.id=rv.bot_id
+        JOIN bot_local_entries e ON (e.tournament_id,e.bot_id)=(rv.tournament_id,rv.bot_id)
+        WHERE rv.tournament_id=$1 AND rv.round_number=$2 AND ($3::uuid IS NULL OR rv.bot_id=$3) ORDER BY e.seat`,
+        [row.id,round,botId??null]),
+      pairingRows(pool,[row.id],round),
+    ])
+    return {number:round,kind:round===row.round_count?'final':'practice',status:'finished',startedAt:null,finishedAt:null,
       source:'local',engineRevision:row.engine_revision,baselinePolicy:null,settings:{format:pilotFormat,bestOf:3,
-        matchesPerPair:row.matches_per_pair,openArchetypesGameOne:false},versions:[],pairings:await pairings(pool,row.id,round)}
+        matchesPerPair:row.matches_per_pair,openArchetypesGameOne:false},
+    versions:view==='summary'?versions.map(versionHeader):await versionDetails(pool,versions),pairings:pairs.map(confrontation)}
   }
 
-  async function getRoundGames(tournamentId,round,{after,limit=30}={}) {
-    if (!integer(round,1,3)) throw notFound('Round')
+  async function getRoundGames(tournament,round,{after,limit=30}={}) {
+    if (!integer(round,1,tournament.round_count)) throw notFound('Round')
+    const tournamentId = tournament.id
     if (!integer(limit,1,100)) throw invalid('Provide a replay limit between 1 and 100')
     let ordinal = 0, number = 0
     if (after) {
@@ -250,5 +295,6 @@ export function createLocalBotTournaments(pool,store) {
     return {...pageSummary(tournamentId,gameId,record),objectKey:record.object_key,range:{offset:record.byte_offset,bytes:record.bytes}}
   }
 
-  return {importTournament,attachReplay,listTournaments,findTournament,getTournament,getRound,getRoundGames,getGame,getGamePage}
+  return {importTournament,attachReplay,listTournaments,findTournament,getTournament,getRound,getRoundGames,getGame,getGamePage,
+    getCardWinrates:(row,round,options)=>getLocalCardWinrates(pool,row,round,options)}
 }

@@ -86,9 +86,10 @@ async function verifiedBytes(page, source, file) {
 
 export async function downloadBotReplays({ site, tournament, round, game, after, out, decisionsOnly = false }) {
   const source = new URL(site);
+  const validRound = Number.isInteger(round) && round>=1 && round<=9;
   if (!['http:', 'https:'].includes(source.protocol) || source.username || source.password
-      || !uuid.test(tournament) || (game ? !gameIdPattern.test(game) || round !== undefined || after !== undefined : ![1, 2, 3].includes(round)))
-    throw new Error('Provide a tournament ID and either one official game ID or a round from 1 to 3');
+      || !uuid.test(tournament) || (game ? !gameIdPattern.test(game) || round !== undefined || after !== undefined : !validRound))
+    throw new Error('Provide a tournament ID and either one official game ID or a round from 1 to 9');
   const base = '/api/playtesting/bot-tournaments/' + tournament;
   const asJSON = async suffix => (await request(new URL(base + suffix, source))).json();
   async function downloadGame(id) {

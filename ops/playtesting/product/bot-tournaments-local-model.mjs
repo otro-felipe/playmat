@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 import { isUuid } from './decks.mjs'
-import { integer, invalid, object, pilotFormat, textValue } from './bot-tournaments-model.mjs'
+import { integer, invalid, normalizeVersion, object, pilotFormat, textValue } from './bot-tournaments-model.mjs'
 
 export const importBytes = 8 * 1024 * 1024
 export const replayUploadBytes = 16 * 1024 * 1024
@@ -11,6 +11,8 @@ const maxRawGame = 512 * 1024 * 1024
 const maxFrames = 20_000
 const maxPages = 1000
 const maxGames = 12
+const maxRounds = 9
+export const cardOutcomes = ['wins','losses','draws']
 const sha256Pattern = /^[a-f0-9]{64}$/
 const base64Pattern = /^[A-Za-z0-9+/]+={0,2}$/
 const inflate = promisify(gunzip)
@@ -19,6 +21,57 @@ export const replayDigest = value => createHash('sha256').update(value).digest('
 
 function fields(value, keys) {
   return object(value) && Object.keys(value).length === keys.length && keys.every(key=>Object.hasOwn(value,key))
+}
+
+function versionsForRound(items,bots,engineRevision) {
+  if (!Array.isArray(items) || items.length!==bots.length) throw invalid('Provide one local version for each bot')
+  const registered = new Map(bots.map(bot=>[bot.id,bot]))
+  return items.map(item=>{
+    if (!fields(item,['botId','deck','ruleset']) || !registered.has(item.botId)) throw invalid('Invalid local bot version')
+    const {archetype} = registered.get(item.botId)
+    registered.delete(item.botId)
+    return {botId:item.botId,...normalizeVersion(item,archetype,engineRevision)}
+  })
+}
+
+const matchupKey = (bot,opponent) => JSON.stringify([bot,opponent])
+
+function availableOutcomes(matches) {
+  const outcomes = new Map()
+  for (const {a,b,games} of matches) {
+    for (const [seat,bot,opponent] of [[0,a,b],[1,b,a]]) {
+      const key = matchupKey(bot,opponent)
+      const counts = outcomes.get(key) ?? {wins:0,losses:0,draws:0}
+      for (const {winner} of games) counts[winner===null?'draws':winner===seat?'wins':'losses']++
+      outcomes.set(key,counts)
+    }
+  }
+  return outcomes
+}
+
+function cardWinratesForRound(items,matches,bots) {
+  if (!Array.isArray(items) || items.length>bots.length*(bots.length-1)*265) throw invalid('Too many card-stat rows')
+  const outcomes = availableOutcomes(matches)
+  const seen = new Set()
+  return items.map(row=>{
+    if (!fields(row,['botId','opponentBotId','name','with','without'])
+      || !fields(row.with,cardOutcomes) || !fields(row.without,cardOutcomes)) throw invalid('Invalid card-stat row')
+    const {botId,opponentBotId,with:present,without:absent} = row
+    const name = textValue(row.name,'card name',200)
+    const key = matchupKey(botId,opponentBotId)
+    const total = outcomes.get(key)
+    const identity = JSON.stringify([botId,opponentBotId,name.toLowerCase()])
+    if (!total || seen.has(identity)) throw invalid('Invalid or duplicate card-stat row')
+    seen.add(identity)
+    const unknown = {}
+    for (const outcome of cardOutcomes) {
+      if (!integer(present[outcome],0,total[outcome]) || !integer(absent[outcome],0,total[outcome]-present[outcome]))
+        throw invalid('Card-stat cohort exceeds the game results for its matchup')
+      unknown[outcome] = total[outcome]-present[outcome]-absent[outcome]
+    }
+    const ordered = cohort=>Object.fromEntries(cardOutcomes.map(outcome=>[outcome,cohort[outcome]]))
+    return {botId,opponentBotId,name,with:ordered(present),without:ordered(absent),unknown}
+  })
 }
 
 function gameResults(games, winner) {
@@ -44,10 +97,12 @@ function gameResults(games, winner) {
 
 export function normalizeLocalTournament(value) {
   if (!fields(value,['version','localId','name','format','bestOf','matchesPerPair','engineRevision','bots','rounds'])
-    || value.version!==1 || !isUuid(value.localId) || value.format!==pilotFormat || value.bestOf!==3
+    || ![1,2].includes(value.version) || !isUuid(value.localId) || value.format!==pilotFormat || value.bestOf!==3
     || !integer(value.matchesPerPair,1,100) || !Array.isArray(value.bots) || !integer(value.bots.length,2,8)
-    || !Array.isArray(value.rounds) || value.rounds.length!==3) throw invalid('Provide a completed local Pioneer BO3 tournament')
+    || !Array.isArray(value.rounds) || !integer(value.rounds.length,1,maxRounds)
+    || (value.version===1 && value.rounds.length!==3)) throw invalid('Provide a completed local Pioneer BO3 tournament')
   const {matchesPerPair} = value
+  const engineRevision = textValue(value.engineRevision,'engine revision',120)
   const ids = new Set()
   const names = new Set()
   const bots = value.bots.map(bot=>{
@@ -62,7 +117,11 @@ export function normalizeLocalTournament(value) {
   })
   const matchIds = new Set()
   const rounds = value.rounds.map((round,index)=>{
-    if (!fields(round,['number','matches']) || round.number!==index+1 || !Array.isArray(round.matches)
+    const required = ['number','matches']
+    const optional = value.version===2?['versions','cardWinrates']:[]
+    if (!object(round) || !required.every(key=>Object.hasOwn(round,key))
+      || Object.keys(round).some(key=>!required.includes(key) && !optional.includes(key))
+      || round.number!==index+1 || !Array.isArray(round.matches)
       || round.matches.length!==bots.length*(bots.length-1)*matchesPerPair/2) throw invalid('Local round is incomplete')
     const pairCounts = new Map()
     const matches = round.matches.map(match=>{
@@ -77,10 +136,12 @@ export function normalizeLocalTournament(value) {
       pairCounts.set(key,count)
       return {id,a:match.a,b:match.b,winner:match.winner,matchNumber:count,games:gameResults(match.games,match.winner)}
     })
-    return {number:round.number,matches}
+    return {number:round.number,matches,
+      ...(Object.hasOwn(round,'versions')&&{versions:versionsForRound(round.versions,bots,engineRevision)}),
+      ...(Object.hasOwn(round,'cardWinrates')&&{cardWinrates:cardWinratesForRound(round.cardWinrates,matches,bots)})}
   })
   return {localId:value.localId.toLowerCase(),name:textValue(value.name,'tournament name'),
-    matchesPerPair,engineRevision:textValue(value.engineRevision,'engine revision',120),bots,rounds}
+    matchesPerPair,engineRevision,bots,rounds,...(value.version===2&&{version:2})}
 }
 
 function replayFrames(raw, frameCount, context) {

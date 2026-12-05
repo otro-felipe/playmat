@@ -215,6 +215,70 @@ test('[BOT-LOCAL-AC-002] attaches replay pages once, then serves the verified ga
   assert.equal((await f.request(game+'/reproduction')).status,404)
 })
 
+test('[BOT-LOCAL-AC-003] six local rounds preserve frozen decks, final winners and game win-rate cohorts', {skip:!databaseUrl}, async t=>{
+  const f=await fixture(t)
+  const old=localTournament()
+  const input={...old,version:2,rounds:Array.from({length:6},(_,index)=>{
+    const number=index+1
+    const wins=number===6?1:0
+    const report={botId:'red',opponentBotId:'black',with:{wins:1,losses:0,draws:0},without:{wins:0,losses:0,draws:0}}
+    return {number,matches:[{id:randomUUID(),a:'red',b:'black',winner:wins,games:[
+      {winner:wins,turns:8,startSeat:0},{winner:wins,turns:9,startSeat:1-wins},
+    ]}],versions:old.bots.map(({id,archetype})=>({botId:id,
+      deck:{main:[{name:id==='red'?'Mountain':'Swamp',count:60}],
+        sideboard:id==='red'&&number===6?[{name:'Abrade',count:2},{name:'Yorion, Sky Nomad',count:1}]:[],
+        ...(id==='red'&&number===6&&{companion:'Yorion, Sky Nomad'})},
+      ruleset:{id,archetype,version:id==='red'&&number===6?'final':'v1',rules:[]},
+    })),...(number===1&&{cardWinrates:[{...report,name:'Mountain'},{...report,name:'Shock'}]})}
+  })}
+  const unsupported=structuredClone(input)
+  unsupported.version=1
+  assert.equal((await f.request(tournaments+'/import',f.staff,unsupported)).status,400)
+  const impossible=structuredClone(input)
+  impossible.rounds[0].cardWinrates[0].with.wins=3
+  assert.equal((await f.request(tournaments+'/import',f.staff,impossible)).status,400)
+  const duplicate=structuredClone(input)
+  duplicate.rounds[0].versions[1].botId='red'
+  assert.equal((await f.request(tournaments+'/import',f.staff,duplicate)).status,400)
+
+  const response=await f.request(tournaments+'/import',f.staff,input)
+  assert.equal(response.status,201)
+  const {tournamentId}=await response.json()
+  const base=tournaments+'/'+tournamentId
+  const {rounds,entries,standings,roundNumber}=await (await f.request(base)).json()
+  assert.equal(roundNumber,6)
+  assert.deepEqual(rounds.map(round=>round.kind),['practice','practice','practice','practice','practice','final'])
+  assert.equal(standings[0].name,'Waste Not')
+  const [red,black]=entries
+  assert.ok(red.versionId)
+  const final=await (await f.request(base+'/rounds/6')).json()
+  assert.equal(final.versions[0].versionId,red.versionId)
+  assert.equal(final.versions[0].ruleset.version,'final')
+  assert.deepEqual(final.versions[0].deck.sideboard,[{name:'Abrade',count:2},{name:'Yorion, Sky Nomad',count:1}])
+  assert.equal(final.versions[0].deck.companion,'Yorion, Sky Nomad')
+  const firstVersion=await (await f.request(base+'/rounds/1?view=summary&botId='+red.botId)).json()
+  assert.equal(firstVersion.versions.length,1)
+  assert.notEqual(firstVersion.versions[0].versionId,red.versionId)
+  assert.equal(firstVersion.versions[0].deck,undefined)
+  const finalGames=await (await f.request(base+'/rounds/6/games')).json()
+  assert.equal(finalGames.games[0].bots[0].versionId,red.versionId)
+  assert.equal((await f.request(base+'/rounds/7/games')).status,404)
+
+  const stats=base+'/rounds/1/card-winrates?botId='+red.botId+'&opponentBotId='+black.botId+'&limit=1'
+  const page=await (await f.request(stats)).json()
+  assert.deepEqual(page.cards,[{name:'Mountain',with:{wins:1,losses:0,draws:0},
+    without:{wins:0,losses:0,draws:0},unknown:{wins:1,losses:0,draws:0}}])
+  const rest=await (await f.request(stats+'&after='+encodeURIComponent(page.nextCursor))).json()
+  assert.equal(rest.cards[0].name,'Shock')
+  assert.equal(rest.nextCursor,null)
+  assert.equal((await f.request(base+'/rounds/1/card-winrates?botId='+black.botId+
+    '&after='+encodeURIComponent(page.nextCursor))).status,400)
+  const listing=await (await f.request(tournaments)).json()
+  assert.deepEqual(listing.tournaments[0].winners,[{botId:black.botId,name:'Waste Not',archetype:'Black'}])
+  assert.equal((await f.request(tournaments+'/import',f.staff,input)).status,200)
+  assert.equal(await createBotTournamentService(f.db).claimBotTournamentJob('local-import',60,'local-sha'),null)
+})
+
 test('[BOT-AC-006] exports exact reproduction inputs for a finished round only', {skip:!databaseUrl}, async t=>{
   const f=await fixture(t)
   const {id}=await (await f.request(tournaments,f.staff,{name:'Reproduction',bestOf:3,capacity:2,matchesPerPair:1})).json()

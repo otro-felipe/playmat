@@ -137,9 +137,16 @@ export function createBotTournamentRoutes({service,local,resolveActor,body,send,
         const after=query.get('after')
         const limit=query.has('limit')?Number(query.get('limit')):undefined
         const games = localTournament
-          ? await local.getRoundGames(id,Number(target),{after,limit})
+          ? await local.getRoundGames(localTournament,Number(target),{after,limit})
           : await service.getRoundGames(id,Number(target),actor,{after,limit})
         return send(res,200,games)
+      }
+      if (localTournament && segments.length===4 && kind==='card-winrates') {
+        return send(res,200,await local.getCardWinrates(localTournament,Number(target),{
+          botId:query.get('botId'),opponentBotId:query.get('opponentBotId')??undefined,
+          after:query.get('after'),limit:query.has('limit')?Number(query.get('limit')):undefined,
+          exposure:query.get('exposure')??undefined,
+        }))
       }
     }
     if (op==='games' && method==='GET') {
