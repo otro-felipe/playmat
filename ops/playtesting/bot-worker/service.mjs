@@ -46,6 +46,7 @@ export async function playTournamentJob(job, { service, store, engineRevision, s
           },
           artifact: {
             version: 1, encoding: 'zstd', gameId, basePolicy, engineRevision,
+            spectatorCapture: true,
             format: 'Pioneer', botIds: bots.map(bot => bot.id), versionIds: bots.map(bot => bot.versionId), ...summary,
           },
         }

@@ -44,6 +44,8 @@ struct GameRequest {
     native_replay_stream: bool,
     #[serde(default)]
     native_replay_live: bool,
+    #[serde(default)]
+    native_replay_spectator: bool,
     native_replay_id: Option<String>,
     native_replay_names: Option<[String; 2]>,
 }
@@ -721,6 +723,7 @@ fn play<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mut dyn
             request.native_replay_id.as_deref().unwrap_or("solving-mtg-replay"),
             request.native_replay_names.unwrap_or_else(|| ["Seat 1".into(), "Seat 2".into()]),
             if request.native_replay_stream { stream } else { None },
+            request.native_replay_spectator,
         )),
     };
     player.capture(&game, "opening", None);

@@ -71,6 +71,17 @@ pub fn game_view(game: &Game, seat: Seat, names: &[&str]) -> Value {
     v
 }
 
+/// The private hand and player ID used to add the second seat to a spectator view.
+pub fn hand_view(game: &Game, seat: Seat) -> Value {
+    if let Some(projected) = as_java(game) {
+        return hand_view(&projected, seat);
+    }
+    json!({
+        "myPlayerId": format!("P{}", seat),
+        "myHand": cards_view(game, &game.player(seat).hand),
+    })
+}
+
 /// A face-down permanent or spell (`BecomesFaceDownCreatureEffect`, `CardView` with `showFaceDown`): to everyone a
 /// nameless 2/2 named for how it got there ("Morph", "Manifest"…), with only the face-down rules; to its controller
 /// (not in the combat view) "Morph: Name", the card as its other face (and, a permanent, as its original)

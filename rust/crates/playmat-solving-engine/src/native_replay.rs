@@ -1,5 +1,5 @@
 use playmat_engine::state::Game;
-use playmat_engine::view::game_view;
+use playmat_engine::view::{game_view, hand_view};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::{self, Write};
@@ -39,10 +39,11 @@ pub struct Capture<'a> {
     names: [String; 2],
     ids: ids::Ids,
     timeline: Timeline<'a>,
+    spectator: bool,
 }
 
 impl<'a> Capture<'a> {
-    pub fn new(id: &str, names: [String; 2], output: Option<&'a mut dyn Write>) -> Self {
+    pub fn new(id: &str, names: [String; 2], output: Option<&'a mut dyn Write>, spectator: bool) -> Self {
         let players = (1..=2).map(|seat| format!("00000000-0000-4000-8000-{seat:012x}")).collect();
         Self {
             names,
@@ -51,6 +52,7 @@ impl<'a> Capture<'a> {
                 Some(output) => Timeline::Streaming { output, previous: None },
                 None => Timeline::Inline(Vec::new()),
             },
+            spectator,
         }
     }
 
@@ -58,6 +60,9 @@ impl<'a> Capture<'a> {
         let names = self.names.each_ref().map(String::as_str);
         self.ids.clear();
         let views = std::array::from_fn(|seat| {
+            if self.spectator && seat == 1 {
+                return self.ids.map(game, hand_view(game, seat));
+            }
             let mut view = self.ids.map(game, game_view(game, seat, &names));
             view["engine"] = json!("rust");
             // Match the Rust host so the renderer can follow the same card from hand to stack.

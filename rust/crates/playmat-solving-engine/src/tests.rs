@@ -2,6 +2,40 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn spectator_capture_preserves_the_board_decisions_and_both_hands_without_a_second_board() {
+    let keep = rule("keep", "mulligan", 100, json!({}), json!({"type": "keep"}));
+    let mut request = game_request(vec![keep.clone()]);
+    request["rulesets"][1]["rules"] = json!([keep]);
+    request["decks"][1]["main"] = json!({"Blood Crypt": 60});
+    request["native_replay"] = json!(true);
+    let mut full = simulate(request.clone());
+    request["native_replay_spectator"] = json!(true);
+    let mut spectator = simulate(request);
+    let complete = full.as_object_mut().unwrap().remove("native_replay").unwrap();
+    let compact = spectator.as_object_mut().unwrap().remove("native_replay").unwrap();
+    assert_eq!(full, spectator);
+
+    let significant_frames = |frames: &serde_json::Value| -> Vec<serde_json::Value> {
+        frames["frames"].as_array().unwrap().iter()
+            .filter(|frame| frame["kind"] != "state").cloned().collect()
+    };
+    let full_frames = significant_frames(&complete);
+    let compact_frames = significant_frames(&compact);
+    assert_eq!(full_frames.len(), compact_frames.len());
+    assert!(full["decisions"].as_array().unwrap().iter()
+        .any(|decision| decision["observation"]["source_card"] == "Blood Crypt"));
+    for (expected, observed) in full_frames.iter().zip(compact_frames.iter()) {
+        assert_eq!(expected["kind"], observed["kind"]);
+        assert_eq!(expected["decision_id"], observed["decision_id"]);
+        assert_eq!(expected["views"][0], observed["views"][0]);
+        assert_eq!(observed["views"][1], json!({
+            "myPlayerId": expected["views"][1]["myPlayerId"],
+            "myHand": expected["views"][1]["myHand"],
+        }));
+    }
+}
+
+#[test]
 fn streamed_replay_delivers_one_frame_per_line_before_the_final_result() {
     let db = playmat_engine::cards();
     let mut request = game_request(Vec::new());

@@ -79,6 +79,10 @@ test('[BOT-AC-001, BOT-AC-003, BOT-AC-004] real Rust BO3 live pages reproduce th
       assert.equal(blocks.flatMap(page => page.events).length, game.artifact.frameCount)
       assert.deepEqual(blocks.flatMap(page => page.decisions), response.decisions)
       assert.equal(blocks[0].events[0].view.players.length, 2)
+      const opening = blocks[0].events[0].view
+      for (const player of opening.players) {
+        assert.equal(Object.keys(opening.watchedHands[player.playerId]).length, 7)
+      }
       const mulligans = response.decisions.filter(item => item.decision === 'mulligan')
       assert(mulligans.length > 0)
       for (const item of mulligans) assert.equal(item.observation.archetype_basis, gameNumber === 1 ? 'unknown' : 'declared')
@@ -156,6 +160,7 @@ test('[BOT-AC-003, BOT-AC-004] Playmat Postgres freezes, resumes and publishes a
   assert.equal((await service.getTournament(tournament.id, null)).status, 'preparing')
   assert.deepEqual((await service.getGame(tournament.id, first.id, null)).pages, first.pages)
   const reproduction = await service.getGameReproduction(tournament.id, first.id, null)
+  assert.equal(reproduction.request.native_replay_spectator, true)
   const archivedDecisions = []
   for (const { pageNumber, artifact } of first.pages) {
     const file = await service.getGamePage(tournament.id, first.id, null, pageNumber, artifact.sha256)

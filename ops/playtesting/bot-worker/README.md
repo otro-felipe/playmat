@@ -16,6 +16,8 @@ Start with `PLAYMAT_BOT_WORKERS=2` and the `/healthz` check. Readiness checks th
 
 The front end reads ordered pages identified by SHA-256. Every Zstandard object decompresses to JSON with `events` for playback and `decisions` for analysis. Download paths in the manifest are stable and issue 300-second redirects. They can be requested again when needed. A page containing only decisions can have zero visible frames. The authoritative replay uses the attempt that committed the game checkpoint.
 
+Official capture renders one board and both hands. The archived browser payload still includes the same spectator board and both hands. Local capture keeps both full perspectives by default. The archived reproduction input selects the mode recorded for that game.
+
 ## Development checks
 
 - `cargo test --locked --release -p playmat-solving-engine` from the Rust workspace checks the existing evaluator and native replay capture.

@@ -229,10 +229,10 @@ export function createBotTournamentJobs(pool,{tournament,finals}) {
     if (job.round_status!=='finished') throw conflict('Reproduction is available only after a round finishes successfully')
     if (!game.manifest) throw notFound('Archived game')
     const bots=await frozenBotVersions(pool,id,game.round_number,[game.a_id,game.b_id])
-    const {rows}=await pool.query('SELECT number,result FROM bot_sim_games WHERE job_id=$1 AND number<=$2 ORDER BY number',
+    const {rows}=await pool.query('SELECT number,result,manifest FROM bot_sim_games WHERE job_id=$1 AND number<=$2 ORDER BY number',
       [game.id,game.game_number])
     const archived={jobId:game.id,seed:job.seed,startSeat:game.start_seat,bestOf:job.best_of,bots,
-      games:rows.map(row=>({gameNumber:row.number,result:row.result}))}
+      games:rows.map(row=>({gameNumber:row.number,result:row.result,artifact:row.manifest}))}
     let inputs
     try { inputs=reproduceGameInputs(archived,game.game_number) } catch { throw unavailable() }
     return { version:1,gameId:canonicalGameId(game.id,game.game_number),engineRevision:job.engine_revision,

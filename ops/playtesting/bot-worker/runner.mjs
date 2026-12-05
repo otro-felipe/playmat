@@ -189,10 +189,11 @@ function advanceSeries(series, result) {
   if (result.winner != null) series.first = 1 - result.winner
 }
 
-export function replayRequest(request, gameId, bots) {
+export function replayRequest(request, gameId, bots, spectator = true) {
   return {
     ...request, native_replay_stream: true, native_replay_live: true, trace: true,
     native_replay_id: gameId, native_replay_names: bots.map(bot => bot.name),
+    ...(spectator && { native_replay_spectator: true }),
   }
 }
 
@@ -207,7 +208,9 @@ export function reproduceGameInputs(job, gameNumber) {
   }
   const inputs = gameInputs(series, gameNumber)
   verifyGameInputs(job.games[gameNumber - 1], gameNumber, inputs)
-  return { ...inputs, request: replayRequest(inputs.request, `${job.jobId}-g${gameNumber}`, job.bots) }
+  return { ...inputs, request: replayRequest(
+    inputs.request, `${job.jobId}-g${gameNumber}`, job.bots, job.games[gameNumber - 1].artifact?.spectatorCapture === true,
+  ) }
 }
 
 export async function runSeries(job, { adapter, checkpoint, signal }) {

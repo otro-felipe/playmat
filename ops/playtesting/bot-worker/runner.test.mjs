@@ -62,12 +62,15 @@ test('[BT-W-002] simulated interruption replays only unfinished games and keeps 
 test('reproduces the archived game with the worker capture mode and identity', async () => {
   const recorded = recorder([0, 1, 0])
   await runSeries(job, recorded)
+  recorded.games[1].artifact = { ...recorded.games[1].artifact, spectatorCapture: true }
   const { request } = reproduceGameInputs({ ...job, games: recorded.games }, 2)
   assert.deepEqual(request, {
     ...recorded.requests[1],
-    trace: true, native_replay_stream: true, native_replay_live: true,
+    trace: true, native_replay_stream: true, native_replay_live: true, native_replay_spectator: true,
     native_replay_id: 'series-g2', native_replay_names: ['burn', 'control'],
   })
+  const historical = reproduceGameInputs({ ...job, games: recorded.games }, 1)
+  assert.equal(historical.request.native_replay_spectator, undefined)
 })
 
 test('[BT-W-003] rejects empty, duplicated, out-of-pool or excessive sideboard plans', () => {
