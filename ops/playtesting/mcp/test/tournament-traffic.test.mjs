@@ -283,7 +283,7 @@ test(
 
 test(
   'a rate-exempt administrator account passes per-account caps and rate while instance totals still apply',
-  { timeout: 30000 },
+  { timeout: 20000 },
   async (t) => {
     const reached = Promise.withResolvers(),
       finish = Promise.withResolvers()
@@ -292,6 +292,7 @@ test(
     const url = await start(t, {
       // Check a single budget window even when the test runner is CPU constrained.
       rateClock: () => 0,
+      accountRateLimit: 50,
       authorize: async (token) => ({
         accountId: token,
         engineName: 'Fixture',
@@ -351,9 +352,9 @@ test(
       }
       return statuses
     }
-    const owner = await burst('rate-owner', 650)
+    const owner = await burst('rate-owner', 55)
     assert.ok(owner.includes('account-rate'), 'ordinary account should reach its per-minute budget')
-    const admin = await burst('admin', 650)
+    const admin = await burst('admin', 55)
     assert.ok(admin.every((status) => status === 200), 'administrator should not be rate limited per account')
   },
 )

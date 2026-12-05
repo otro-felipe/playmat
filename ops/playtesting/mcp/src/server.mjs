@@ -817,7 +817,7 @@ function registerTools(mcp, { contextFor, invitationOrigin, onResponseWritten })
 }
 
 export function createMcpServer({
-  authorize, createEngine, product, eventRequest, publishSeatEvent, oauthResourceMetadata, invitationOrigin, allowedOrigins = [], maxSeats = 64, rateClock,
+  authorize, createEngine, product, eventRequest, publishSeatEvent, oauthResourceMetadata, invitationOrigin, allowedOrigins = [], maxSeats = 64, rateClock, accountRateLimit = 600,
 }) {
   const seats = new Map();
   const seatWatchers = new Map();
@@ -855,7 +855,7 @@ export function createMcpServer({
   // than one account's. Both windows are per minute.
   const rate = createLimits({
     ingress: { client: 1200, total: 6000, window: 60_000 },
-    account: { client: 600, total: 4000, window: 60_000 },
+    account: { client: accountRateLimit, total: 4000, window: 60_000 },
   }, { now: rateClock });
   // An SDK client keeps its GET event stream open while making tool calls.
   // An eight-seat tournament plus its organizer can use nine of each per account.

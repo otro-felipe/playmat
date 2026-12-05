@@ -47,8 +47,9 @@ async function main() {
   })
   server.listen(Number(process.env.PORT ?? '8080'), '::')
   const ready = setInterval(() => {
-    if (!worker.status().ok) return
-    console.info('Solving MTG worker ready')
+    const status = worker.status()
+    if (!status.ok) return
+    console.info('Solving MTG worker ready', JSON.stringify(status))
     clearInterval(ready)
   }, 500)
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => {
