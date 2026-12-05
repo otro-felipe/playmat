@@ -30,7 +30,7 @@ export async function storeTournamentScore(pool, marker) {
     !score.seatB ||
     ![score.winsA, score.winsB, score.draws].every((n) => Number.isSafeInteger(n) && n >= 0)
   )
-    throw new Error('Invalid tournament score')
+    throw Object.assign(new Error('Invalid tournament score'), { code: 'tournament_score_invalid' })
   await transaction(pool, async (db) => {
     // Serialize native scores with retirement. An unexpected marker for a
     // retired table stays in archive staging for inspection and cannot claim
@@ -40,7 +40,9 @@ export async function storeTournamentScore(pool, marker) {
        WHERE x.pairing_id=$1 AND x.table_id=$2 AND x.failed_start_retried_at IS NULL FOR SHARE OF p,x`,
       [score.pairingId, score.tableId],
     )
-    if (!physical) throw new Error('Tournament score belongs to an unbound or retired table')
+    if (!physical) {
+      throw Object.assign(new Error('Tournament score belongs to an unbound or retired table'), { code: 'tournament_score_unbound' })
+    }
     if (physical.result_reason === 'cancelled') return
     await db.query(
       `INSERT INTO tournament_engine_results(pairing_id,table_id,seat_a,seat_b,wins_a,wins_b,draws,disqualified,winner_engine_name,match_id)

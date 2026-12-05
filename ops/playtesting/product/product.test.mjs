@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -1969,36 +1969,197 @@ test('[PM-AC-15] a public action can anchor a coalesced frame without inventing 
   assert.equal(packet.positions[0].before.players[0].battlefield.total, 0)
 })
 
-test('[PM-AC-11] archive outage leaves the game visible and idempotent retry marks one verified artifact ready', { skip: !databaseUrl }, async t => {
+test('[PM-AC-11] [PM-AC-11a] archive outage preserves staging and verified retry allows authorized reads', { skip: !databaseUrl }, async t => {
   const objects = new Map()
-  let shouldFail = true
+  let uploadError = Object.assign(new Error('private provider details'), { code: 'ETIMEDOUT' })
+  let damagedRead = false
   const f = await fixture(t, {
     async put(key, body) {
-      if (shouldFail) throw Error('fixture archive unavailable')
-      objects.set(key, body)
+      if (uploadError) throw uploadError
+      if (!objects.has(key)) objects.set(key, body)
     },
-    async get(key) { return objects.get(key) },
+    async get(key) { return damagedRead ? Buffer.from('different bytes') : objects.get(key) },
   })
   const alice = await signIn(f, 'Alice')
   await signIn(f, 'Bob')
   const match = randomUUID()
   const game = randomUUID()
   await addReplay(f, match, game, ['Alice', 'Bob'])
+  const warn = t.mock.method(console, 'warn', () => {})
   await f.product.archiveGames()
   let history = await (await f.path('/api/playtesting/matches', { headers: alice })).json()
   assert.equal(history.matches[0].id, match)
   assert.equal(history.matches[0].games[0].archiveState, 'pending')
-  shouldFail = false
+  uploadError = Object.assign(new Error('private provider details'), { code: 'arbitrary_provider_identifier' })
+  await f.product.archiveGames()
+  uploadError = null
+  damagedRead = true
+  await f.product.archiveGames()
+  assert.deepEqual(warn.mock.calls.filter(call => call.arguments[0] === 'Playmat replay archive retry scheduled')
+    .map(call => call.arguments[1]), [
+    { gameId: game, matchId: match, tableId: match, stage: 'upload', errorCode: 'ETIMEDOUT' },
+    { gameId: game, matchId: match, tableId: match, stage: 'upload', errorCode: 'unexpected_error' },
+    { gameId: game, matchId: match, tableId: match, stage: 'verify', errorCode: 'checksum_mismatch' },
+  ])
+  const capturePath = join(f.replayDirectory, game + '.ndjson.gz')
+  assert.ok((await readFile(capturePath)).length)
+  assert.ok((await readFile(join(f.replayDirectory, game + '.json'))).length)
+  assert.deepEqual(await withTestDatabase(f, async db => {
+    const { rows: [row] } = await db.query('SELECT archive_state, checksum, object_key FROM games WHERE id=$1', [game])
+    return row
+  }), { archive_state: 'pending', checksum: null, object_key: null })
+  damagedRead = false
   await f.product.archiveGames()
   await f.product.archiveGames()
   history = await (await f.path('/api/playtesting/matches', { headers: alice })).json()
   assert.equal(history.matches[0].games[0].archiveState, 'ready')
   assert.equal(objects.size, 1)
+  await assert.rejects(readFile(capturePath), { code: 'ENOENT' })
   const response = await f.path(`/api/playtesting/replays/${game}`, { headers: alice })
   assert.equal(response.status, 200)
   const text = await response.text()
   assert.match(text, /secret:Alice/)
   assert.doesNotMatch(text, /secret:Bob|private:Bob|private chat|objectKey/)
+})
+
+test('[PM-AC-11a] startup logs malformed and unbound match markers with safe codes', { skip: !databaseUrl }, async t => {
+  const objects = new Map()
+  const f = await fixture(t, objects)
+  const alice = await signIn(f, 'Alice')
+  await signIn(f, 'Bob')
+  const gameId = randomUUID()
+  await addReplay(f, randomUUID(), gameId, ['Alice', 'Bob'])
+  const malformedMatchId = randomUUID()
+  const unboundMatchId = randomUUID()
+  const physicalTableId = randomUUID()
+  const malformed = join(f.replayDirectory, malformedMatchId + '.match.json')
+  const unbound = join(f.replayDirectory, unboundMatchId + '.match.json')
+  const malformedBody = '{"private":"synthetic text",'
+  const unboundBody = JSON.stringify({ matchId: unboundMatchId, endedAt: Date.now(),
+    tournamentScore: { pairingId: randomUUID(), tableId: physicalTableId,
+      seatA: 'synthetic-seat-a', seatB: 'synthetic-seat-b', winsA: 2, winsB: 0, draws: 0 } })
+  await writeFile(malformed, malformedBody)
+  await writeFile(unbound, unboundBody)
+  const warn = t.mock.method(console, 'warn', () => {})
+  await f.product.archiveGames({ markInterrupted: true })
+  assert.equal(objects.size, 0)
+  const warnings = () => warn.mock.calls.filter(call => call.arguments[0] === 'Playmat replay archive retry scheduled')
+    .map(call => call.arguments[1])
+  assert.deepEqual(new Set(warnings()), new Set([
+    { matchId: malformedMatchId, stage: 'read_metadata', errorCode: 'invalid_json' },
+    { matchId: unboundMatchId, tableId: physicalTableId, stage: 'record_match_score', errorCode: 'tournament_score_unbound' },
+  ]))
+  await f.product.archiveGames()
+  assert.equal(warnings().filter(warning => warning.matchId === unboundMatchId).length, 2)
+  assert.equal(await readFile(malformed, 'utf8'), malformedBody)
+  assert.equal(await readFile(unbound, 'utf8'), unboundBody)
+  assert.equal(objects.size, 1)
+  assert.equal((await f.path('/api/playtesting/replays/' + gameId, { headers: alice })).status, 200)
+})
+
+test('[PM-AC-11b] unchanged invalid tournament scores are rejected once and corrected markers are reconsidered', { skip: !databaseUrl }, async t => {
+  const objects = new Map()
+  const f = await fixture(t, objects)
+  const alice = await signIn(f, 'Alice')
+  await signIn(f, 'Bob')
+  const outsider = await signIn(f, 'Outsider')
+  const control = await historyMatch(f, ['Alice', 'Bob'], Date.now())
+  const matchId = randomUUID(), pairingId = randomUUID(), tableId = randomUUID()
+  const file = join(f.replayDirectory, matchId + '.match.json')
+  const score = { pairingId, tableId, seatA: 'Alice', seatB: 'Bob', draws: 0 }
+  const marker = { matchId, endedAt: Date.now(), tournamentScore: score }
+  const original = JSON.stringify(marker)
+  await withTestDatabase(f, async db => {
+    const { rows: [{ id: owner }] } = await db.query("SELECT id FROM accounts WHERE username_key='alice'")
+    const cup = randomUUID(), a = randomUUID(), b = randomUUID()
+    await db.query(`INSERT INTO tournaments(id,name,format,organizer_id,template,cut,capacity,swiss_best_of,playoff_best_of,
+      max_agents_per_owner,coaching,break_minutes,created_at,status,stage)
+      VALUES($1,'Archive fixture','Pioneer',$2,'attendance','none',8,3,3,8,false,5,$3,'running','swiss')`, [cup,owner,marker.endedAt])
+    await db.query(`INSERT INTO tournament_entries(id,tournament_id,owner_id,name,owner_name,engine_name,deck_id,deck_revision,deck_name)
+      VALUES($1,$3,$4,'Alice','Fixture','Alice','deck-a',1,'Fixture A'),
+        ($2,$3,$4,'Bob','Fixture','Bob','deck-b',1,'Fixture B')`, [a,b,cup,owner])
+    await db.query(`INSERT INTO tournament_pairings(id,tournament_id,round_number,stage,number,best_of,entry_a,entry_b,table_id,opened_at)
+      VALUES($1,$2,1,'swiss',1,3,$3,$4,$5,$6)`, [pairingId,cup,a,b,tableId,marker.endedAt])
+  })
+  await writeFile(file, original)
+  const warn = t.mock.method(console, 'warn', () => {})
+  const diagnostics = message => warn.mock.calls.filter(call => call.arguments[0] === message).map(call => call.arguments[1])
+  const replay = (id, headers = alice) => f.path('/api/playtesting/replays/' + id, { headers })
+
+  await f.product.archiveGames({ markInterrupted: true })
+  assert.equal(objects.size, 0)
+  await f.product.archiveGames()
+  await f.product.archiveGames()
+  assert.deepEqual(diagnostics('Playmat replay archive marker rejected'), [
+    { matchId, tableId, stage: 'record_match_score', errorCode: 'tournament_score_invalid' },
+  ])
+  assert.deepEqual(diagnostics('Playmat replay archive retry scheduled'), [])
+  assert.equal(await readFile(file, 'utf8'), original)
+  await withTestDatabase(f, async db => {
+    assert.equal((await db.query('SELECT 1 FROM matches WHERE id=$1', [matchId])).rowCount, 0)
+    assert.equal((await db.query('SELECT 1 FROM tournament_engine_results WHERE pairing_id=$1', [pairingId])).rowCount, 0)
+  })
+  assert.equal(objects.size, 1, 'only the control wrote an object')
+  assert.equal((await replay(control.games[0])).status, 200)
+  assert.equal((await replay(control.games[0], outsider)).status, 404)
+  assert.equal((await f.path('/api/playtesting/matches/' + matchId, { headers: alice })).status, 404)
+
+  await writeFile(file + '.repair', JSON.stringify({ ...marker, tournamentScore: { ...score, winsA: 2, winsB: 1 } }))
+  await rename(file + '.repair', file)
+  await f.product.archiveGames()
+  const corrected = await withTestDatabase(f, async db => (await db.query(
+    'SELECT wins_a, wins_b, draws, match_id FROM tournament_engine_results WHERE pairing_id=$1', [pairingId]
+  )).rows)
+  assert.deepEqual(corrected, [{ wins_a: 2, wins_b: 1, draws: 0, match_id: matchId }])
+  assert.equal(objects.size, 1, 'metadata repair invents no capture')
+  assert.deepEqual(diagnostics('Playmat replay archive retry scheduled'), [])
+  assert.equal(diagnostics('Playmat replay archive marker rejected').length, 1)
+})
+
+test('[PM-AC-11a] malformed metadata and missing captures have distinct retry and authorization outcomes', { skip: !databaseUrl }, async t => {
+  const objects = new Map()
+  const f = await fixture(t, objects)
+  const alice = await signIn(f, 'Alice')
+  await signIn(f, 'Bob')
+  const outsider = await signIn(f, 'Outsider')
+  const malformedGame = randomUUID()
+  const missingGame = randomUUID()
+  const controlGame = randomUUID()
+  const matchId = randomUUID()
+  const capture = [{ t: 100, log: { messageType: 'GAME', message: 'Synthetic public event' } }]
+  await addReplay(f, matchId, malformedGame, ['Alice', 'Bob'], capture)
+  await addReplay(f, matchId, missingGame, ['Alice', 'Bob'], capture)
+  await addReplay(f, matchId, controlGame, ['Alice', 'Bob'], capture)
+
+  const malformedFile = join(f.replayDirectory, malformedGame + '.json')
+  const malformed = JSON.parse(await readFile(malformedFile, 'utf8'))
+  const validPlayers = malformed.players
+  malformed.players = []
+  await writeFile(malformedFile, JSON.stringify(malformed))
+  await rm(join(f.replayDirectory, missingGame + '.ndjson.gz'))
+
+  const warn = t.mock.method(console, 'warn', () => {})
+  await f.product.archiveGames({ markInterrupted: true })
+  await f.product.archiveGames()
+  const replay = (game, headers = alice) => f.path('/api/playtesting/replays/' + game, { headers })
+  assert.equal((await replay(malformedGame)).status, 404, 'game metadata never reached authorized history')
+  assert.equal((await replay(missingGame)).status, 409, 'metadata exists and the capture is still pending')
+  assert.equal((await replay(matchId)).status, 404, 'a series identifier is not a game identifier')
+  assert.equal((await replay(controlGame)).status, 200)
+  assert.equal((await replay(controlGame, outsider)).status, 404)
+  assert.equal(objects.size, 1, 'only the control reached the object store')
+
+  const retryWarnings = warn.mock.calls.filter(call => call.arguments[0] === 'Playmat replay archive retry scheduled')
+  assert.deepEqual(retryWarnings.map(call => call.arguments[1]), Array.from({ length: 2 }, () => ({
+    gameId: malformedGame, stage: 'record_metadata', errorCode: 'invalid_metadata',
+  })))
+  malformed.players = validPlayers
+  await writeFile(malformedFile, JSON.stringify(malformed))
+  await f.product.archiveGames()
+  assert.equal((await replay(malformedGame)).status, 200, 'corrected metadata publishes the preserved capture')
+  assert.equal((await replay(malformedGame, outsider)).status, 404)
+  assert.equal((await replay(missingGame)).status, 409)
+  assert.equal(objects.size, 2)
 })
 
 test('[PM-AC-11] restart interrupts sideboarding even after the prior game archive was collected', { skip: !databaseUrl }, async t => {

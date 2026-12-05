@@ -306,7 +306,7 @@ test('staff analyses: permissions, visibility, entries, revisions, featured, fra
   assert.equal((await f.pool.query('SELECT 1 FROM matches WHERE id=$1', [orphan.matchId])).rowCount, 0)
 })
 
-test('forks: prefix cutting, seat invitations, archive routing outside statistics, fork frames and forks of forks', { skip: !databaseUrl }, async t => {
+test('[PM-AC-11a] forks: prefix cutting, seat invitations, archive routing outside statistics, fork frames and forks of forks', { skip: !databaseUrl }, async t => {
   const f = await fixture(t)
   const { staff, staffBrowser } = await staffSetup(f)
   const ana = await f.login('Ana')
@@ -364,6 +364,19 @@ test('forks: prefix cutting, seat invitations, archive routing outside statistic
     players: [{ name: 'Ana', human: true }, { name: 'Bo', human: true }], startedAt: Date.now(), endedAt: Date.now(), winner: 'Ana', result: 'Ana won',
     analysisFork: { forkId: receipt.forkId, segment: 1, status: 'ended' } }))
   await writeFile(join(f.replayDirectory, forkMatchId + '.match.json'), JSON.stringify({ matchId: forkMatchId, endedAt: Date.now(), winner: 'Ana' }))
+  const readObject = f.store.get.bind(f.store)
+  let damageForkRead = true
+  t.mock.method(f.store, 'get', key => damageForkRead && key.startsWith('analysis-forks/')
+    ? Buffer.from('synthetic bad archive read') : readObject(key))
+  const warn = t.mock.method(console, 'warn', () => {})
+  await f.product.archiveGames()
+  const retries = warn.mock.calls.filter(call => call.arguments[0] === 'Playmat replay archive retry scheduled')
+  assert.deepEqual(retries.map(call => call.arguments[1]), [{
+    gameId: forkGameId, matchId: forkMatchId, tableId: forkTableId, forkId: receipt.forkId, segment: 1,
+    stage: 'archive_fork', errorCode: 'checksum_mismatch',
+  }])
+  assert.ok((await readdir(f.replayDirectory)).includes(forkGameId + '.json'))
+  damageForkRead = false
   await f.product.archiveGames()
   assert.deepEqual(await readdir(f.replayDirectory), [])
   const after = (await f.pool.query('SELECT (SELECT count(*) FROM matches)::int AS matches,(SELECT count(*) FROM games)::int AS games,(SELECT count(*) FROM game_players)::int AS players')).rows[0]

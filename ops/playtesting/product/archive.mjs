@@ -29,6 +29,25 @@ const exportLimit = 32 * 1024 * 1024
 const digest = body => createHash('sha256').update(body).digest('hex')
 const maxEntries = 10
 const standardLogTypes = new Set(['GAME', 'STATUS'])
+// Provider and database messages may include object keys, source records or connection details.
+const archiveErrorCodes = new Set([
+  'invalid_metadata', 'checksum_mismatch', 'tournament_score_invalid', 'tournament_score_unbound',
+  'EACCES', 'EBUSY', 'ECONNREFUSED', 'ECONNRESET', 'EIO', 'EISDIR', 'ENOENT', 'ENOSPC', 'ENOTDIR', 'EPERM', 'ETIMEDOUT',
+  '22001', '22003', '22P02', '23502', '23503', '23505', '23514', '40001', '40P01', '42501', '42703', '42P01', '57014',
+])
+const objectStoreStatuses = new Set([400, 401, 403, 404, 409, 429, 500, 502, 503, 504])
+const stagingStages = new Set(['read_metadata', 'archive_fork', 'recover_staging', 'read_capture', 'cleanup_staging'])
+
+function archiveErrorCode(error, stage) {
+  if (stage === 'read_metadata' && error instanceof SyntaxError) return 'invalid_json'
+  if (archiveErrorCodes.has(error?.code)) return error.code
+  if (error?.name === 'TimeoutError') return 'ETIMEDOUT'
+  if (['upload', 'verify', 'archive_fork'].includes(stage)) {
+    const status = error?.$metadata?.httpStatusCode
+    if (objectStoreStatuses.has(status)) return 's3_http_' + status
+  }
+  return 'unexpected_error'
+}
 
 function engineFormat(value) {
   return typeof value === 'string' && value.trim().length <= 120 && !/\p{Cc}/u.test(value)
@@ -96,8 +115,8 @@ function fromLocal(store) {
 }
 
 function replayMetadata(raw, gameId) {
-  if (raw.gameId !== gameId || !Array.isArray(raw.players) || raw.players.length < 1 || !Number.isSafeInteger(raw.startedAt)) {
-    throw new Error('Invalid replay metadata')
+  if (raw?.gameId !== gameId || !Array.isArray(raw.players) || raw.players.length < 1 || !Number.isSafeInteger(raw.startedAt)) {
+    throw Object.assign(new Error('Invalid replay metadata'), { code: 'invalid_metadata' })
   }
   return {
     gameId, matchId: isUuid(raw.matchId) ? raw.matchId : isUuid(raw.tableId) ? raw.tableId : gameId,
@@ -239,6 +258,13 @@ async function sha256Stream(stream) {
   return hash.digest('hex')
 }
 
+async function verifyStoredReplay(store, key, expectedHash) {
+  const actualHash = await sha256Stream(await openReplay(store, key))
+  if (actualHash !== expectedHash) {
+    throw Object.assign(new Error('Archive verification failed'), { code: 'checksum_mismatch' })
+  }
+}
+
 // Keep the per-record guard while allowing any number of recorded turns in an archive.
 // Verify the compressed checksum before returning any page or publishing an index.
 async function* streamReplayRecords(store, game) {
@@ -350,6 +376,7 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
   const store = fromLocal(backend)
   if (purgeExpiredHistory && typeof store?.delete !== 'function') throw Error('Match history purge requires a replay store with deletion support')
   let activeScan
+  const rejectedTournamentMarkers = new Map()
   // Staff analysis forks: their recordings never become matches, games or seats.
   let forks = null
   let nextHistoryMaintenance = 0
@@ -388,6 +415,9 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
       files = []
     }
     const knownFiles = new Set(files)
+    for (const file of rejectedTournamentMarkers.keys()) {
+      if (!knownFiles.has(file)) rejectedTournamentMarkers.delete(file)
+    }
     const pendingMatches = new Set()
     const archivedGames = []
     // Ingest the game records first so a match's final marker can finalize even a match that
@@ -397,41 +427,76 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
       const match = /^([\da-f-]+)(\.active|\.interrupted|\.match)?\.json$/i.exec(file)
       if (!match || !isUuid(match[1])) continue
       const [, id, variant] = match
+      const replayIds = variant === '.match' ? { matchId: id } : { gameId: id }
       let pendingMatchId = variant === '.match' ? id : null
+      let stageName = 'read_metadata'
+      let markerIdentity
       try {
-        const raw = JSON.parse(await readFile(join(stage, file), 'utf8'))
+        const metadataPath = join(stage, file)
+        if (variant === '.match') {
+          // Take the identity before reading so a concurrent repair never inherits the rejection.
+          const { dev, ino, mtimeNs, ctimeNs, size } = await stat(metadataPath, { bigint: true })
+          markerIdentity = [dev, ino, mtimeNs, ctimeNs, size].join(':')
+          if (rejectedTournamentMarkers.get(file) === markerIdentity) {
+            pendingMatches.add(id)
+            continue
+          }
+          rejectedTournamentMarkers.delete(file)
+        }
+        const raw = JSON.parse(await readFile(metadataPath, 'utf8'))
         if (variant === '.match') {
           if (raw.matchId === id && Number.isSafeInteger(raw.endedAt)) {
+            if (isUuid(raw.tournamentScore?.tableId)) replayIds.tableId = raw.tournamentScore.tableId
+            stageName = 'record_match_score'
             await storeTournamentScore(pool, raw)
+            stageName = 'finalize_match'
             // Physical table history identifies tournament markers across restores, even without a native score.
             // Their reservations are released with the pairing result, under its lock.
             const saved = await pool.query(`WITH finished AS (UPDATE matches SET status='completed', ended_at=$2, winner=$3 WHERE id=$1 RETURNING table_id),
               released AS (DELETE FROM player_table_reservations r USING finished f
                 WHERE f.table_id IN (r.table_id,r.original_table_id) AND tournament_pairing_for_table(f.table_id) IS NULL)
               SELECT table_id FROM finished`, [id, raw.endedAt, raw.winner ?? null])
-            if (saved.rowCount || await wasPurged(pool, id) || await forks?.finishMatch(raw)) await unlink(join(stage, file))
+            if (saved.rowCount || await wasPurged(pool, id) || await forks?.finishMatch(raw)) {
+              stageName = 'cleanup_staging'
+              await unlink(join(stage, file))
+            }
           }
           continue
         }
         if (raw.batchOwner) continue
         if (raw.analysisFork !== undefined && raw.analysisFork !== null) {
           pendingMatchId = null
+          if (isUuid(raw.matchId)) replayIds.matchId = raw.matchId
+          if (isUuid(raw.tableId)) replayIds.tableId = raw.tableId
+          const { forkId, segment } = raw.analysisFork
+          if (isUuid(forkId)) replayIds.forkId = forkId
+          if (Number.isSafeInteger(segment) && segment > 0) replayIds.segment = segment
+          stageName = 'archive_fork'
           await archiveFork(id, variant, raw, knownFiles, markInterrupted)
           continue
         }
         if (variant === '.active' && knownFiles.has(id + '.json')) {
+          stageName = 'cleanup_staging'
           await unlink(join(stage, file))
           continue
         }
+        stageName = 'record_metadata'
         const info = replayMetadata(raw, id)
+        replayIds.matchId = info.matchId
+        replayIds.tableId = info.tableId
         pendingMatchId = info.matchId
         if (variant === '.active') {
           if (markInterrupted) {
+            stageName = 'recover_staging'
             await rename(join(stage, file), join(stage, id + '.interrupted.json'))
+            stageName = 'record_metadata'
             await recordMetadata(pool, info, 'interrupted', false, recordOpeningGameDeck)
           } else {
             if (await recordMetadata(pool, info, 'active', false, recordOpeningGameDeck)) pendingMatches.add(info.matchId)
-            else await removeStaging(join(stage, file), join(stage, id + '.ndjson.gz.part'))
+            else {
+              stageName = 'cleanup_staging'
+              await removeStaging(join(stage, file), join(stage, id + '.ndjson.gz.part'))
+            }
           }
           continue
         }
@@ -439,17 +504,22 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
         const status = interrupted ? 'interrupted' : (info.result || info.winner ? 'completed' : 'abandoned')
         const eventPath = join(stage, id + '.ndjson.gz' + (interrupted ? '.part' : ''))
         if (!await recordMetadata(pool, info, status, markInterrupted, recordOpeningGameDeck)) {
+          stageName = 'cleanup_staging'
           await removeStaging(join(stage, file), eventPath)
           continue
         }
         if (markInterrupted) continue
+        stageName = 'lookup_archive'
         const previous = (await pool.query('SELECT checksum FROM games WHERE id=$1', [id])).rows[0]
         if (previous?.checksum) {
+          stageName = 'cleanup_staging'
           await removeStaging(join(stage, file), eventPath)
           continue
         }
+        stageName = 'read_capture'
         const size = (await stat(eventPath)).size
         if (interrupted && size > compressedLimit) {
+          stageName = 'publish'
           await pool.query("UPDATE games SET archive_state='partial', truncated=TRUE WHERE id=$1", [id])
           continue
         }
@@ -459,6 +529,7 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
         if (interrupted) {
           bytes = await recoverInterrupted(bytes)
           if (!bytes) {
+            stageName = 'cleanup_staging'
             await removeStaging(join(stage, file), eventPath)
             continue
           }
@@ -466,22 +537,34 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
         const hash = bytes ? digest(bytes) : await sha256Stream(createReadStream(eventPath))
         const key = ['replays', 'v1', id, hash + '.ndjson.gz'].join('/')
         const upload = bytes ?? createReadStream(eventPath)
+        stageName = 'upload'
         try {
           await store.put(key, upload, hash, bytes?.length ?? size)
         } finally {
           if (!bytes) upload.destroy()
         }
-        const uploadedHash = await sha256Stream(await openReplay(store, key))
-        if (uploadedHash !== hash) throw new Error('Archive verification failed')
+        stageName = 'verify'
+        await verifyStoredReplay(store, key, hash)
+        stageName = 'publish'
         await pool.query('UPDATE games SET archive_state=$2, checksum=$3, object_key=$4 WHERE id=$1 AND checksum IS NULL', [
           id, info.truncated || status !== 'completed' ? 'partial' : 'ready', hash, key,
         ])
+        stageName = 'cleanup_staging'
         await removeStaging(join(stage, file), eventPath)
         await recordEvidence('g.id=$1', [id])
         archivedGames.push(id)
       } catch (error) {
         if (pendingMatchId) pendingMatches.add(pendingMatchId)
-        if (error.code !== 'ENOENT') console.warn('Playmat replay archive retry scheduled', { gameId: id })
+        const errorCode = archiveErrorCode(error, stageName)
+        if (markerIdentity && stageName === 'record_match_score' && errorCode === 'tournament_score_invalid') {
+          rejectedTournamentMarkers.set(file, markerIdentity)
+          console.warn('Playmat replay archive marker rejected', { ...replayIds, stage: stageName, errorCode })
+          continue
+        }
+        const missingStaging = errorCode === 'ENOENT' && stagingStages.has(stageName)
+        if (!missingStaging) console.warn('Playmat replay archive retry scheduled', {
+          ...replayIds, stage: stageName, errorCode,
+        })
       }
     }
     if (!markInterrupted && Date.now() >= nextEvidenceBackfill) {
@@ -553,7 +636,7 @@ export function createArchive(pool, stage, backend, { purgeExpiredHistory = fals
     const hash = digest(bytes)
     const key = ['analysis-forks', 'v1', forkId, String(segment), hash + '.ndjson.gz'].join('/')
     await store.put(key, bytes, hash, bytes.length)
-    if (await sha256Stream(await openReplay(store, key)) !== hash) throw new Error('Archive verification failed')
+    await verifyStoredReplay(store, key, hash)
     const final = interrupted ? 'paused' : ['ended', 'stopped', 'paused', 'diverged'].includes(status) ? status : 'ended'
     await forks.archived({ forkId, segment, status: final, raw, key, hash,
       read: () => streamReplayRecords(store, { object_key: key, checksum: hash }) })
