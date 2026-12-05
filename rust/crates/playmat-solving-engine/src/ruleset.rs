@@ -1,4 +1,4 @@
-use crate::observation::{Observation, OptionView, PublicCard};
+use crate::observation::{CombatDefender, CombatPermanent, Observation, OptionView, PublicCard};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -364,6 +364,47 @@ impl ManaValueParity {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CombatPermanentFilter {
+    permanent_id: Option<usize>,
+    card: Option<String>,
+    controller: Option<String>,
+}
+
+impl CombatPermanentFilter {
+    fn matches(&self, permanent: &CombatPermanent) -> bool {
+        self.permanent_id.is_none_or(|id| permanent.permanent_id == id)
+            && self.card.as_ref().is_none_or(|name| permanent.card.as_ref() == Some(name))
+            && self.controller.as_deref().is_none_or(|side| permanent.controller == side)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+enum CombatDefenderFilter {
+    Player { player: Option<String> },
+    Permanent { player: Option<String>, permanent: Option<CombatPermanentFilter> },
+}
+
+impl CombatDefenderFilter {
+    fn matches(&self, defender: &CombatDefender) -> bool {
+        match (self, defender) {
+            (Self::Player { player }, CombatDefender::Player { player: actual }) => {
+                player.as_deref().is_none_or(|side| side == *actual)
+            }
+            (
+                Self::Permanent { player, permanent },
+                CombatDefender::Permanent { player: actual, permanent: object },
+            ) => {
+                player.as_deref().is_none_or(|side| side == *actual)
+                    && permanent.as_ref().is_none_or(|filter| filter.matches(object))
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CardFilter {
     card: Option<String>,
     #[serde(rename = "type")]
@@ -380,10 +421,17 @@ pub struct CardFilter {
     toughness_at_most: Option<i32>,
     keywords_all: Option<Vec<String>>,
     produces_all: Option<Vec<String>>,
+    permanent_id: Option<usize>,
+    attacking: Option<bool>,
+    blocked: Option<bool>,
+    defender: Option<CombatDefenderFilter>,
+    blocking: Option<CombatPermanentFilter>,
+    blocked_by: Option<CombatPermanentFilter>,
 }
 
 impl CardFilter {
     fn matches(&self, card: &PublicCard) -> bool {
+        let combat = card.combat.as_ref();
         self.card
             .as_ref()
             .is_none_or(|name| card.card.as_ref() == Some(name))
@@ -420,6 +468,20 @@ impl CardFilter {
                 .produces_all
                 .as_ref()
                 .is_none_or(|required| required.iter().all(|value| card.produces.contains(value)))
+            && self.permanent_id.is_none_or(|id| card.permanent_id == Some(id))
+            && self.attacking.is_none_or(|value| {
+                card.permanent_id.is_some() && combat.is_some_and(|role| role.attacking) == value
+            })
+            && self.blocked.is_none_or(|value| combat.and_then(|role| role.blocked) == Some(value))
+            && self.defender.as_ref().is_none_or(|filter| {
+                combat.and_then(|role| role.defender.as_ref()).is_some_and(|defender| filter.matches(defender))
+            })
+            && self.blocking.as_ref().is_none_or(|filter| {
+                combat.is_some_and(|role| role.blocking.iter().any(|permanent| filter.matches(permanent)))
+            })
+            && self.blocked_by.as_ref().is_none_or(|filter| {
+                combat.is_some_and(|role| role.blocked_by.iter().any(|permanent| filter.matches(permanent)))
+            })
     }
 }
 

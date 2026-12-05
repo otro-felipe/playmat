@@ -364,7 +364,7 @@ fn bot_obs_ac_002_option_metadata_preserves_hidden_zones_and_face_down_identity(
         if zone == Zone::Exile {
             game.obj_mut(hidden).exiled_face_down = true;
         }
-        let option = OptionView::new(&game, 0, "cards", index, Answer::Obj(hidden));
+        let option = OptionView::new(&game, 0, "cards", index, Answer::Obj(hidden), None);
         assert!(option.card.is_none());
         assert!(option.battlefield.is_none());
     }
@@ -373,13 +373,141 @@ fn bot_obs_ac_002_option_metadata_preserves_hidden_zones_and_face_down_identity(
     let card = game.obj_mut(anonymous);
     card.face_down = true;
     card.face_up = Some(vault);
-    let option = OptionView::new(&game, 0, "block_target", 0, Answer::Obj(anonymous));
+    let option = OptionView::new(&game, 0, "block_target", 0, Answer::Obj(anonymous), None);
     assert!(option.card.is_none());
     let public = option.battlefield.expect("a face-down battlefield candidate has public characteristics");
     assert!(public.card.is_none());
     assert_eq!(public.types, ["creature"]);
     assert_eq!(public.power, Some(2));
     assert_eq!(public.toughness, Some(2));
+}
+
+#[test]
+fn a_ruleset_can_distinguish_combat_targets_and_track_blockers() {
+    use playmat_engine::card::FaceDown;
+    use playmat_engine::state::Step;
+    use std::sync::Arc;
+
+    let db = playmat_engine::cards();
+    let deck = Deck { name: "Fixture".into(), cards: vec!["Mountain".into(); 60] };
+    let mut game = new_duel(&db, [&deck, &deck], 21, 0).unwrap();
+    game.step = Some(Step::DeclareBlockers);
+    let add = |game: &mut Game, def, seat| {
+        let id = game.create_obj(def, seat, Zone::Hand);
+        game.move_to(id, Zone::Battlefield);
+        id
+    };
+    let swiftspear = db.get("Monastery Swiftspear").unwrap();
+    let direct = add(&mut game, swiftspear.clone(), 1);
+    let planeswalker_attacker = add(&mut game, swiftspear.clone(), 1);
+    let tapped_nonattacker = add(&mut game, swiftspear, 1);
+    let planeswalker = add(&mut game, db.get("Karn, Scion of Urza").unwrap(), 0);
+    let sentinel = add(&mut game, db.get("Alpine Watchdog").unwrap(), 0);
+    let hidden_card = db.get("Mutavault").unwrap();
+    let anonymous = add(&mut game, Arc::new(hidden_card.face_down(FaceDown::Manifest)), 0);
+    {
+        let object = game.obj_mut(anonymous);
+        object.face_down = true;
+        object.face_down_as = Some(FaceDown::Manifest);
+        object.face_up = Some(hidden_card);
+        object.blocking = vec![direct, planeswalker_attacker];
+    }
+    let incarnation = game.obj(planeswalker).zcc;
+    game.obj_mut(direct).attacking = Some(0);
+    game.obj_mut(planeswalker_attacker).attacking = Some(0);
+    game.obj_mut(planeswalker_attacker).attacking_pw = Some((planeswalker, incarnation));
+    game.obj_mut(tapped_nonattacker).tapped = true;
+    game.obj_mut(sentinel).blocking = vec![direct];
+    {
+        let object = game.obj_mut(direct);
+        object.blocked = true;
+        object.blocked_by = vec![sentinel, anonymous];
+    }
+    {
+        let object = game.obj_mut(planeswalker_attacker);
+        object.blocked = true;
+        object.blocked_by = vec![anonymous];
+    }
+
+    let mut references = CombatReferences::default();
+    references.observe(&game);
+    let combat = references.during(&game);
+    let query = Query::BlockTarget { attackers: vec![planeswalker_attacker, direct] };
+    let options: Vec<_> = legal_answers(&game, &query).into_iter().enumerate()
+        .map(|(i, answer)| OptionView::new(&game, 0, "block_target", i, answer, combat))
+        .collect();
+    let select: Response = serde_json::from_value(json!({"type":"choose","battlefield":{
+        "card":"Monastery Swiftspear","attacking":true,"defender":{"type":"player","player":"self"},
+        "blocked_by":{"card":"Alpine Watchdog","controller":"self"}
+    }})).expect("the response can select among legally offered attackers by combat context");
+    assert_eq!(select.select(&options, "block_target").map(|option| &option.answer), Some(&Answer::Obj(direct)));
+    let rows = serde_json::to_value(&options).unwrap();
+    let direct = &rows[1]["battlefield"];
+    let other = &rows[0]["battlefield"];
+    assert_ne!(direct["permanent_id"], other["permanent_id"]);
+    assert_eq!(direct["combat"]["defender"], json!({"type":"player","player":"self"}));
+    assert_eq!(other["combat"]["defender"]["type"], "permanent");
+    assert_eq!(other["combat"]["defender"]["permanent"]["card"], "Karn, Scion of Urza");
+    assert_eq!(other["combat"]["defender"]["player"], "self");
+    assert_eq!(direct["combat"]["blocked_by"].as_array().unwrap().len(), 2);
+    let hidden_blocker = &direct["combat"]["blocked_by"][1];
+    assert!(hidden_blocker["card"].is_null());
+    assert_eq!(hidden_blocker["controller"], "self");
+    assert_eq!(hidden_blocker["permanent_id"], other["combat"]["blocked_by"][0]["permanent_id"]);
+    let observation = |seat| Observation::current(&game, seat, 0, 0, false, Some(&query),
+        &BTreeMap::new(), &BTreeMap::new(), combat);
+    let opposite = serde_json::to_value(observation(1)).unwrap();
+    let opposite = opposite["battlefield"].as_array().unwrap().iter()
+        .find(|permanent| permanent["permanent_id"] == other["permanent_id"])
+        .expect("both public views use the same replay reference");
+    assert_eq!(opposite["combat"]["defender"]["player"], "opponent");
+    assert!(opposite["combat"]["blocked_by"][0]["card"].is_null());
+
+    let condition: ruleset::Condition = serde_json::from_value(json!({"all":[
+        {"battlefield_count":{"filter":{"attacking":false,"tapped":true,"card":"Monastery Swiftspear"},"at_least":1}},
+        {"battlefield_count":{"filter":{"defender":{"type":"permanent","permanent":{"card":"Karn, Scion of Urza"}}},"at_least":1}},
+        {"battlefield_count":{"filter":{"blocking":{"permanent_id":direct["permanent_id"]}},"at_least":2}},
+        {"battlefield_count":{"filter":{"blocking":{"permanent_id":other["permanent_id"]}},"at_least":1}}
+    ]})).unwrap();
+    assert!(condition.matches(&observation(0), &options));
+
+    game.move_to(anonymous, Zone::Graveyard);
+    game.move_to(anonymous, Zone::Battlefield);
+    references.observe(&game);
+    let after = OptionView::new(&game, 0, "block_target", 0, Answer::Obj(planeswalker_attacker), references.during(&game));
+    let after = serde_json::to_value(after).unwrap();
+    assert_eq!(after["battlefield"]["combat"]["blocked"], true);
+    assert!(after["battlefield"]["combat"]["blocked_by"].is_null());
+}
+
+#[test]
+fn a_public_combat_reference_survives_other_removals_and_changes_on_reentry() {
+    use playmat_engine::state::Step;
+
+    let db = playmat_engine::cards();
+    let deck = Deck { name: "Fixture".into(), cards: vec!["Mountain".into(); 60] };
+    let mut game = new_duel(&db, [&deck, &deck], 21, 0).unwrap();
+    game.step = Some(Step::BeginCombat);
+    let def = db.get("Monastery Swiftspear").unwrap();
+    let earlier = game.create_obj(def.clone(), 0, Zone::Hand);
+    let tracked = game.create_obj(def, 0, Zone::Hand);
+    game.move_to(earlier, Zone::Battlefield);
+    game.move_to(tracked, Zone::Battlefield);
+    let mut references = CombatReferences::default();
+    let id_of = |game: &Game, seat, references: &mut CombatReferences| {
+        references.observe(game);
+        let candidate = OptionView::new(game, seat, "attackers", 0, Answer::Obj(tracked), references.during(game));
+        serde_json::to_value(candidate).unwrap()["battlefield"]["permanent_id"].as_u64()
+    };
+    let first = id_of(&game, 0, &mut references).expect("a combat candidate exposes a replay-local public reference");
+    game.move_to(earlier, Zone::Graveyard);
+    assert_eq!(id_of(&game, 1, &mut references), Some(first));
+    game.move_to(tracked, Zone::Graveyard);
+    assert_eq!(id_of(&game, 0, &mut references), None);
+    game.move_to(tracked, Zone::Battlefield);
+    assert_ne!(id_of(&game, 0, &mut references).unwrap(), first);
+    game.step = Some(Step::PostcombatMain);
+    assert_eq!(id_of(&game, 0, &mut references), None);
 }
 
 #[test]

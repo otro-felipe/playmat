@@ -1,8 +1,8 @@
 use playmat_engine::card::{AbilityDef, CardDef, CardType};
 use playmat_engine::decide::{Answer, Query};
-use playmat_engine::state::{Game, ObjId, Seat, StackItem, Zone};
+use playmat_engine::state::{Game, ObjId, Seat, StackItem, Step, Zone};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub fn relative(seat: Seat, other: Seat) -> &'static str {
     if seat == other {
@@ -59,6 +59,112 @@ fn has_prowess(game: &Game, id: ObjId) -> bool {
         || game.granted_abilities(id).iter().any(effective_prowess)
 }
 
+/// Allocate references in public battlefield order, independent of raw IDs allocated in hidden zones.
+#[derive(Default)]
+pub struct CombatReferences {
+    seen: HashMap<(ObjId, u32), usize>,
+}
+
+impl CombatReferences {
+    pub fn observe(&mut self, game: &Game) {
+        if self.during(game).is_none() {
+            return;
+        }
+        for &id in game.battlefield.iter() {
+            let next = self.seen.len() + 1;
+            self.seen.entry((id, game.obj(id).zcc)).or_insert(next);
+        }
+    }
+
+    pub fn during(&self, game: &Game) -> Option<&Self> {
+        game.step
+            .is_some_and(|step| (Step::BeginCombat..=Step::EndCombat).contains(&step))
+            .then_some(self)
+    }
+
+    fn id(&self, game: &Game, id: ObjId) -> Option<usize> {
+        let object = game.obj(id);
+        if object.zone != Zone::Battlefield || object.phased_out {
+            return None;
+        }
+        self.seen.get(&(id, object.zcc)).copied()
+    }
+
+    fn permanent(&self, game: &Game, seat: Seat, id: ObjId) -> Option<CombatPermanent> {
+        Some(CombatPermanent {
+            permanent_id: self.id(game, id)?,
+            card: visible_name(game, seat, id).map(str::to_string),
+            controller: relative(seat, game.obj(id).controller),
+        })
+    }
+
+    fn roles(&self, game: &Game, seat: Seat, id: ObjId) -> Option<CombatRoles> {
+        let object = game.obj(id);
+        let attacking = object.attacking.is_some() || object.attacking_pw.is_some();
+        if !attacking && object.blocking.is_empty() && object.blocked_by.is_empty() {
+            return None;
+        }
+        let defender = object.attacking.and_then(|player| {
+            let player = relative(seat, player);
+            match object.attacking_pw {
+                Some((id, zcc)) if game.obj(id).zcc == zcc => self
+                    .permanent(game, seat, id)
+                    .map(|permanent| CombatDefender::Permanent { player, permanent }),
+                Some(_) => None,
+                None => Some(CombatDefender::Player { player }),
+            }
+        });
+        // A zone change clears the departing permanent's side of a block before the old references are discarded.
+        let blocking = object
+            .blocking
+            .iter()
+            .filter(|attacker| game.obj(**attacker).blocked_by.contains(&id))
+            .filter_map(|attacker| self.permanent(game, seat, *attacker))
+            .collect::<Vec<_>>();
+        let blocked_by = object
+            .blocked_by
+            .iter()
+            .filter(|blocker| game.obj(**blocker).blocking.contains(&id))
+            .filter_map(|blocker| self.permanent(game, seat, *blocker))
+            .collect::<Vec<_>>();
+        (attacking || !blocking.is_empty() || !blocked_by.is_empty()).then_some(CombatRoles {
+            attacking,
+            defender,
+            blocked: attacking.then_some(object.blocked),
+            blocking,
+            blocked_by,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CombatPermanent {
+    pub permanent_id: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    pub controller: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum CombatDefender {
+    Player { player: &'static str },
+    Permanent { player: &'static str, permanent: CombatPermanent },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CombatRoles {
+    pub attacking: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defender: Option<CombatDefender>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocking: Vec<CombatPermanent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<CombatPermanent>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct PublicCard {
     pub card: Option<String>,
@@ -75,6 +181,10 @@ pub struct PublicCard {
     pub toughness: Option<i32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keywords: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permanent_id: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combat: Option<CombatRoles>,
 }
 
 impl PublicCard {
@@ -125,10 +235,12 @@ impl PublicCard {
             power: None,
             toughness: None,
             keywords: Vec::new(),
+            permanent_id: None,
+            combat: None,
         }
     }
 
-    fn object(game: &Game, seat: Seat, id: ObjId) -> Self {
+    fn object(game: &Game, seat: Seat, id: ObjId, combat: Option<&CombatReferences>) -> Self {
         let object = game.obj(id);
         let name = visible_name(game, seat, id);
         let def = (name.is_some()
@@ -161,6 +273,12 @@ impl PublicCard {
             .collect();
             if has_prowess(game, id) {
                 public.keywords.push("prowess");
+            }
+        }
+        if let Some(references) = combat {
+            public.permanent_id = references.id(game, id);
+            if public.permanent_id.is_some() {
+                public.combat = references.roles(game, seat, id);
             }
         }
         public
@@ -228,6 +346,7 @@ impl Observation {
         query: Option<&Query>,
         played: &BTreeMap<String, PublicCard>,
         revealed: &BTreeMap<String, PublicCard>,
+        combat: Option<&CombatReferences>,
     ) -> Self {
         let opponent = game.opponent(seat);
         let player = game.player(seat);
@@ -283,12 +402,12 @@ impl Observation {
             battlefield: game
                 .battlefield
                 .iter()
-                .map(|object| PublicCard::object(game, seat, *object))
+                .map(|object| PublicCard::object(game, seat, *object, combat))
                 .collect(),
             graveyard: [player, other]
                 .iter()
                 .flat_map(|player| player.graveyard.iter())
-                .map(|object| PublicCard::object(game, seat, *object))
+                .map(|object| PublicCard::object(game, seat, *object, None))
                 .collect(),
             source_card: source,
             enter_untapped_life: entry_payment.map(|(_, life)| life),
@@ -347,7 +466,14 @@ pub struct OptionView {
 }
 
 impl OptionView {
-    pub fn new(game: &Game, seat: Seat, decision: &str, ordinal: usize, answer: Answer) -> Self {
+    pub fn new(
+        game: &Game,
+        seat: Seat,
+        decision: &str,
+        ordinal: usize,
+        answer: Answer,
+        combat: Option<&CombatReferences>,
+    ) -> Self {
         let mut choice = Self {
             id: format!("option-{}", ordinal + 1),
             kind: "unknown",
@@ -368,7 +494,7 @@ impl OptionView {
                 choice.zone = Some(zone_name(object.zone));
                 choice.controller = Some(relative(seat, object.controller));
                 if object.zone == Zone::Battlefield {
-                    choice.battlefield = Some(PublicCard::object(game, seat, *id));
+                    choice.battlefield = Some(PublicCard::object(game, seat, *id, combat));
                 }
                 choice.kind = if let Answer::Ability(_, index) = choice.answer {
                     choice.index = Some(index);

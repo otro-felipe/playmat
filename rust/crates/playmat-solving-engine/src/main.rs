@@ -6,7 +6,7 @@ mod ruleset;
 mod tests;
 
 use native_replay::{Capture, NativeReplay};
-use observation::{hand_names, visible_name, Observation, OptionView, PublicCard};
+use observation::{hand_names, visible_name, CombatReferences, Observation, OptionView, PublicCard};
 use playmat_ai::duel::{new_duel, Deck};
 use playmat_ai::{
     mulligan,
@@ -145,6 +145,7 @@ struct GamePlayer<'a> {
     declared: [Option<String>; 2],
     played: [BTreeMap<String, PublicCard>; 2],
     revealed: [BTreeMap<String, PublicCard>; 2],
+    combat_references: CombatReferences,
     event_cursor: usize,
     mulligans: [usize; 2],
     policies: [Policy; 2],
@@ -238,6 +239,7 @@ impl GamePlayer<'_> {
             query,
             &self.played[seat],
             &self.revealed[seat],
+            self.combat_references.during(game),
         );
         let profile = self.rulesets[seat].profile(&view, self.declared[seat].as_deref());
         view.opponent_archetype = profile.archetype.clone();
@@ -263,11 +265,13 @@ impl GamePlayer<'_> {
         let id = self.next_id;
         self.next_id += 1;
         let capture_frame = decision != "priority" || answers.len() > 1;
+        self.combat_references.observe(game);
         let (view, _) = self.view(game, seat, query.is_none(), query);
+        let combat = self.combat_references.during(game);
         let options: Vec<_> = answers
             .into_iter()
             .enumerate()
-            .map(|(i, answer)| OptionView::new(game, seat, decision, i, answer))
+            .map(|(i, answer)| OptionView::new(game, seat, decision, i, answer, combat))
             .collect();
         let mut excluded = BTreeSet::new();
         let mut excluded_by = Vec::new();
@@ -372,7 +376,7 @@ impl GamePlayer<'_> {
                 .find(|option| option.answer == guarded)
                 .cloned()
                 .unwrap_or_else(|| {
-                    OptionView::new(game, seat, decision, options.len(), guarded.clone())
+                    OptionView::new(game, seat, decision, options.len(), guarded.clone(), combat)
                 });
             let changed = guarded != chosen;
             let record = DecisionRecord {
@@ -708,6 +712,7 @@ fn play<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mut dyn
         declared,
         played,
         revealed: Default::default(),
+        combat_references: CombatReferences::default(),
         event_cursor: 0,
         mulligans: [0, 0],
         policies: [Policy::version(2), Policy::version(2)],

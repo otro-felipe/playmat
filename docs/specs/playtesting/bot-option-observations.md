@@ -56,3 +56,11 @@ The R1 position in `3c5db28d-1587-4ab3-bb32-44f326e52e74-g3`, decisions 130–14
 The quick policy prefers an offered opposing creature within Fatal Push's current mana-value limit. It uses the spell effect's limits and the engine's revolt condition for its controller. When none of the targets meets the limit, the existing target preference applies. Legal targets remain available to human players and explicit ruleset choices. The engine evaluates revolt again when the spell resolves.
 
 `rust/crates/playmat-ai/tests/fatal_push.rs` covers the mixed Mutavault and Screaming Nemesis position from R1 game `3dbf1ef3-65eb-4334-8880-b0d4c1db2dd1-g1`, decisions 167–169. The tests also cover opposing departures, own revolt against three- and four-mana threats, keeping the prior preference with no effective target, and accepting an explicit target outside the current limit.
+
+## BOT-OBS-AC-005 — Distinguish combat roles and visible permanent references
+
+During combat, battlefield observations and legally offered battlefield options give each visible permanent incarnation a replay-local `permanent_id` allocated in public battlefield order. A face-down permanent can be referenced anonymously. These IDs remain stable while other permanents move, advance for new incarnations, and are absent for objects outside the battlefield. Filters can distinguish a tapped nonattacker, direct attacks on a player, attacks on a planeswalker or battle, and current blockers. A creature that has lost its last blocker still exposes its blocked status.
+
+For example, `"battlefield": {"attacking": true, "defender": {"type": "player", "player": "self"}}` selects an offered attacker aimed directly at the choosing seat. Set `"type": "permanent"` and use `"permanent": {"card": "Karn, Scion of Urza"}` to match a particular kind of defended permanent. `blocking` and `blocked_by` take filters over `permanent_id`, `card` and relative `controller`.
+
+The cases `a_ruleset_can_distinguish_combat_targets_and_track_blockers` and `a_public_combat_reference_survives_other_removals_and_changes_on_reentry` in `rust/crates/playmat-solving-engine/src/tests.rs` use the same name on both attackers, a tapped nonattacker, multiple blocking relations and an anonymous permanent. R1 game `9184747b-5539-48e2-8ade-08e8c42bb2dd-g1`, decision 278, motivated the feature.
