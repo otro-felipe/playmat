@@ -59,6 +59,8 @@ struct DeckList {
     main: BTreeMap<String, usize>,
     #[serde(default)]
     sideboard: BTreeMap<String, usize>,
+    #[serde(default)]
+    companion: Option<String>,
 }
 
 impl DeckList {
@@ -76,6 +78,14 @@ impl DeckList {
         let count: usize = self.main.values().sum();
         if !(7..=250).contains(&count) || self.sideboard.values().sum::<usize>() > 15 {
             return Err(format!("seat {seat}: unsupported deck size"));
+        }
+        if let Some(companion) = &self.companion {
+            if companion != "Yorion, Sky Nomad" {
+                return Err(format!("seat {seat}: unsupported declared companion '{companion}'"));
+            }
+            if count < 80 || !self.sideboard.contains_key(companion) {
+                return Err(format!("seat {seat}: Yorion requires 80 main cards and a sideboard copy as companion"));
+            }
         }
         Ok(Deck {
             name: format!("Seat {seat}"),
@@ -802,7 +812,11 @@ fn play<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mut dyn
                 .ok_or_else(|| format!("missing sideboard card '{name}'"))?;
             for _ in 0..*count {
                 let card = game.create_obj(def.clone(), seat, Zone::Outside);
-                game.player_mut(seat).outside.push(card);
+                let player = game.player_mut(seat);
+                player.outside.push(card);
+                if deck.companion.as_ref() == Some(name) && player.companion.is_none() {
+                    player.companion = Some(card);
+                }
             }
         }
     }
@@ -823,13 +837,18 @@ fn play<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mut dyn
             })
             .collect()
     });
+    let revealed = std::array::from_fn(|seat| {
+        request.decks[1 - seat].companion.iter()
+            .filter_map(|name| db.get(name).map(|def| (name.clone(), PublicCard::seen(name, &def))))
+            .collect()
+    });
     let mut player = GamePlayer {
         db,
         first: request.first,
         rulesets: request.rulesets,
         declared,
         played,
-        revealed: Default::default(),
+        revealed,
         combat_references: CombatReferences::default(),
         event_cursor: 0,
         mulligans: [0, 0],

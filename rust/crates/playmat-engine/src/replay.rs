@@ -417,6 +417,11 @@ pub fn reference(game: &Game, id: ObjId) -> String {
         }
     }
     for (s, p) in game.players.iter().enumerate() {
+        if p.companion == Some(id) {
+            if let Some(i) = p.outside.iter().position(|card| *card == id) {
+                return format!("O{s}.{i}");
+            }
+        }
         for (prefix, zone) in [("H", &p.hand), ("L", &p.library), ("G", &p.graveyard)] {
             if let Some(i) = zone.iter().position(|x| *x == id) {
                 return format!("{}{}.{}", prefix, s, i);

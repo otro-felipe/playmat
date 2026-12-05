@@ -61,7 +61,7 @@ pub fn game_view(game: &Game, seat: Seat, names: &[&str]) -> Value {
         "combat": combat_view(game, names),
         "revealed": revealed_view(game),
         "lookedAt": looked_at_view(game, seat),
-        "companion": [],
+        "companion": companion_view(game, names),
     });
     if let (Some(_), true) = (game.step, game.priority == Some(seat)) {
         v["canPlayObjects"] = can_play_objects(game, seat);
@@ -329,6 +329,7 @@ fn can_play_objects(game: &Game, seat: Seat) -> Value {
         };
         let text = match kind {
             PlayKind::Cast => format!("Cast {}", name),
+            PlayKind::Companion => format!("Pay {{3}} to put {} into your hand", name),
             PlayKind::RoomHalf if k == 2 && o.def.fused => format!("Cast {} fused", o.def.name),
             PlayKind::RoomHalf => format!("Cast {}", o.def.room.get(k).map_or("", |h| h.name.as_str())),
             PlayKind::Adventure => format!("Cast {}", o.def.adventure.as_ref().map_or("", |a| a.name.as_str())),
@@ -432,7 +433,7 @@ fn can_play_objects(game: &Game, seat: Seat) -> Value {
             PlayKind::BasicMana => "basicManaAbilities",
             PlayKind::Land => "basicPlayAbilities",
             PlayKind::Cast | PlayKind::Plotted | PlayKind::Foretold => "basicCastAbilities",
-            PlayKind::Other | PlayKind::RoomHalf | PlayKind::Adventure => "other",
+            PlayKind::Other | PlayKind::RoomHalf | PlayKind::Adventure | PlayKind::Companion => "other",
         };
         // Sunken Citadel's: the chosen color's symbol in its text
         if let (Some(crate::card::AbilityDef::ColoredManaAbility { color, .. }), true) =
@@ -581,6 +582,21 @@ fn revealed_view(game: &Game) -> Vec<Value> {
                 cards.insert(rf, v);
             }
             json!({"name": format!("{} [{}] {}", game.obj(r.source).def.name, source, zcc), "cards": cards})
+        })
+        .collect()
+}
+
+fn companion_view(game: &Game, names: &[&str]) -> Vec<Value> {
+    (0..game.seats())
+        .filter_map(|seat| {
+            let id = game.player(seat).companion?;
+            if game.obj(id).zone != Zone::Outside {
+                return None;
+            }
+            let key = reference(game, id);
+            let mut card = card_view(game, id, &key, true);
+            card["zone"] = json!(zone_name(Zone::Outside));
+            Some(json!({"name": names.get(seat).copied().unwrap_or_default(), "cards": { (key): card }}))
         })
         .collect()
 }

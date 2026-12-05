@@ -514,6 +514,8 @@ pub struct Player {
     /// the sideboard's cards, when the game knows them (shadow games' `sideboardCards`), in Java's order: what
     /// Learn can reveal
     pub outside: Vec<ObjId>,
+    /// The declared companion's public sideboard object, until its once-per-game action succeeds.
+    pub companion: Option<ObjId>,
     pub life: i32,
     pub counters: Vec<(String, i32)>,
     pub hand: Vec<ObjId>,
