@@ -49,7 +49,10 @@ function Format({ cup }: { cup: TournamentSummary }) {
 
 function TournamentStatus({ cup }: { cup: TournamentSummary }) {
   const t = useT();
-  return <span className={styles.status} data-status={cup.status}>{t(`botCup.status.${cup.status}`)}</span>;
+  return <>
+    <span className={styles.status} data-status={cup.status}>{t(`botCup.status.${cup.status}`)}</span>
+    {cup.source === 'local' && <span className={styles.status}>{t('botCup.source.local')}</span>}
+  </>;
 }
 
 function CreateDraft({ close }: { close(): void }) {
@@ -203,7 +206,8 @@ function RoundGames({ cup, round }: { cup: TournamentDetail; round: RoundSummary
       endpoint + '?limit=30' + (pageParam ? '&after=' + encodeURIComponent(pageParam) : ''), undefined, signal),
     initialPageParam: '',
     getNextPageParam: (page) => page.nextCursor ?? undefined,
-    refetchInterval: round.status === 'running' ? 5000 : false,
+    refetchInterval: ({ state }) => round.status === 'running'
+      || state.data?.pages.some((page) => page.games.some((game) => game.replayAvailable === false)) ? 5000 : false,
   });
   const entries = [...new Map<string, GameSummary>(
     (games.data?.pages ?? []).flatMap((page) => page.games.map((item) => [item.id, item])),
@@ -211,14 +215,21 @@ function RoundGames({ cup, round }: { cup: TournamentDetail; round: RoundSummary
   return <section className={styles.panel}>
     <h2>{t('botCup.games')}</h2>
     {!games.data ? <LoadState error={games.error} retry={() => void games.refetch()} /> : <>
-      {entries.length ? <ul className={styles.games}>{entries.map((game) => <li key={game.id}>
-        <Link to={botGameUrl(cup.id, game.id)}>
+      {entries.length ? <ul className={styles.games}>{entries.map((game) => {
+        const gameLabel = <>
           <strong>{game.bots.map((bot) => bot.name).join(' vs ')}</strong>
           <span>{t('botCup.game', { match: game.matchNumber, game: game.gameNumber })}</span>
-          {game.status === 'running' && <span className={styles.live}>{t('botCup.live')}</span>}
-          <ArrowUpRight size={16} aria-hidden="true" />
-        </Link>
-      </li>)}</ul> : <p className={styles.muted}>{t('botCup.gamePending')}</p>}
+        </>;
+        return <li key={game.id}>
+          {game.replayAvailable === false ? <div className={styles.pendingGame}>
+            {gameLabel}<span>{t('botCup.replayPendingUpload')}</span>
+          </div> : <Link to={botGameUrl(cup.id, game.id)}>
+            {gameLabel}
+            {game.status === 'running' && <span className={styles.live}>{t('botCup.live')}</span>}
+            <ArrowUpRight size={16} aria-hidden="true" />
+          </Link>}
+        </li>;
+      })}</ul> : <p className={styles.muted}>{t('botCup.gamePending')}</p>}
       {games.hasNextPage && <div><Button busy={games.isFetchingNextPage} onClick={() => void games.fetchNextPage()}>{t('botCup.moreGames')}</Button></div>}
       {games.isFetchNextPageError && <p role="alert">{games.error?.message}</p>}
     </>}
@@ -235,11 +246,11 @@ function TournamentRound({ cup, round }: { cup: TournamentDetail; round: RoundSu
   const previous = useQuery({
     queryKey: ['bot-round', cup.id, round.number - 1],
     queryFn: ({ signal }) => request<FrozenRound>(roundEndpoint(cup.id, round.number - 1), undefined, signal),
-    enabled: round.number > 1,
+    enabled: round.number > 1 && cup.source !== 'local',
   });
   if (!data.data) return <LoadState error={data.error} retry={() => void data.refetch()} />;
   const versions = data.data.versions;
-  const names = new Map(versions.map((version) => [version.botId, version.name]));
+  const names = new Map([...cup.entries, ...versions].map(({ botId, name }) => [botId, name]));
   return <>
     <div className={styles.roundMeter}>
       <progress max={Math.max(1, round.totalJobs)} value={round.completedJobs}
@@ -254,7 +265,7 @@ function TournamentRound({ cup, round }: { cup: TournamentDetail; round: RoundSu
       </li>)}</ul>
     </section>}
     <RoundGames cup={cup} round={round} />
-    <FrozenVersions versions={versions} previous={previous.data?.versions} />
+    {(versions.length > 0 || cup.source !== 'local') && <FrozenVersions versions={versions} previous={previous.data?.versions} />}
   </>;
 }
 

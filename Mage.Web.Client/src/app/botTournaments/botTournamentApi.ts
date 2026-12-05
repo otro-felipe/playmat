@@ -13,6 +13,7 @@ export type Viewer = { isAdmin: boolean; username: string };
 export type TournamentStatus = 'draft' | 'open' | 'running' | 'preparing' | 'finished' | 'failed';
 export type TournamentSummary = {
   id: string; name: string; capacity: number; entryCount: number; matchesPerPair: number; bestOf: number; status: TournamentStatus;
+  source?: 'local' | 'server';
 };
 export type RoundSummary = {
   number: number; kind: 'practice' | 'final'; status: string; completedJobs: number; totalJobs: number;
@@ -37,16 +38,17 @@ export type FrozenVersion = Entry & {
 type Pairing = { a: string; b: string; aWins: number; bWins: number; draws: number; completed: number; total: number };
 export type FrozenRound = Pick<RoundSummary, 'number' | 'kind' | 'status'> & { versions: FrozenVersion[]; pairings: Pairing[] };
 export type GameBot = { id: string; name: string; archetype?: string; versionId?: string };
+type ReplayEncoding = 'zstd' | 'gzip';
 export type PageArtifact = {
-  url: string; sha256: string; bytes: number; rawBytes: number; firstCursor: number; frameCount: number; encoding: 'zstd';
+  url: string; sha256: string; bytes: number; rawBytes: number; firstCursor: number; frameCount: number; encoding: ReplayEncoding;
 };
 export type ReplayPage = { pageNumber: number; artifact: PageArtifact };
 export type GameSummary = {
   id: string; roundNumber: number; matchNumber: number; gameNumber: number; bots: GameBot[];
-  status: 'running' | 'finished'; result?: unknown;
+  status: 'running' | 'finished'; result?: unknown; replayAvailable?: boolean;
 };
 export type GameDetail = GameSummary & {
-  artifact?: { encoding: 'zstd'; pageCount: number; frameCount: number; decisionCount: number; gameId: string; basePolicy?: string } | null;
+  artifact?: { encoding: ReplayEncoding; pageCount: number; frameCount: number; decisionCount: number; gameId: string; basePolicy?: string } | null;
   pages: ReplayPage[];
 };
 type Selected = string | { name?: string; label?: string; kind?: string };

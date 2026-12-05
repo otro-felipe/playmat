@@ -166,7 +166,7 @@
   margin: 0;
 }
 
-.tournamentLink, .games a, .pairings li {
+.tournamentLink, .games a, .pendingGame, .pairings li {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -178,7 +178,7 @@
   border: 1px solid var(--ink-ghost);
 }
 
-.tournamentLink > div, .games a > strong {
+.tournamentLink > div, .games a > strong, .pendingGame > strong {
   flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -196,7 +196,7 @@
   text-decoration: underline;
 }
 
-.tournamentLink p, .games a > span {
+.tournamentLink p, .games a > span, .pendingGame > span {
   margin: 0;
   color: var(--ink-soft);
 }
@@ -204,7 +204,7 @@
 .roster li { display: flex; align-items: center; gap: .45rem; }
 .roster li > span:last-child { color: var(--ink-soft); }
 
-.games a { background: var(--mat-950); }
+.games a, .pendingGame { background: var(--mat-950); }
 .games a > .live { color: var(--sage); }
 .pairings li { justify-content: space-between; background: var(--mat-950); }
 

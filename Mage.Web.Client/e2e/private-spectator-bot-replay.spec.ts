@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { zstdCompressSync } from 'node:zlib';
+import { gzipSync, zstdCompressSync } from 'node:zlib';
 import { expect, test } from '@playwright/test';
 import { spectatorSnapshot } from './fixtures/spectatorSnapshot';
 
@@ -14,15 +14,15 @@ const event = (cursor: number) => ({
     selected: cursor ? 'Lightning Bolt' : 'Keep', explanation: 'Focus on the available line', source: 'rule',
   },
 });
-const payload = (cursor: number) => {
+const payload = (cursor: number, encoding: 'zstd' | 'gzip' = 'zstd') => {
   const raw = Buffer.from(JSON.stringify({ events: [event(cursor)], decisions: [] }));
-  const compressed = zstdCompressSync(raw);
+  const compressed = encoding === 'gzip' ? gzipSync(raw) : zstdCompressSync(raw);
   return {
     pageNumber: cursor,
     compressed,
     artifact: {
       url: endpoint + '/pages/' + cursor, sha256: createHash('sha256').update(compressed).digest('hex'),
-      bytes: compressed.length, rawBytes: raw.length, firstCursor: cursor, frameCount: 1, encoding: 'zstd',
+      bytes: compressed.length, rawBytes: raw.length, firstCursor: cursor, frameCount: 1, encoding,
     },
   };
 };
@@ -76,6 +76,51 @@ test('[BOT-WEB-04] a mismatched replay checksum reports failure without renderin
     const bytes = Buffer.from(pages[0].compressed);
     bytes[bytes.length - 1] ^= 1;
     return route.fulfill({ contentType: 'application/octet-stream', body: bytes });
+  });
+  await page.goto('/tournaments/bots/pilot/replay/g1');
+  await expect(page.getByRole('alert')).toContainText('Replay block unavailable');
+  await expect(page.getByRole('region', { name: 'Bot decision' })).toHaveCount(0);
+});
+
+test('[BOT-WEB-08] a pending local replay can retry and display both hands and the uploaded decision', async ({ page }) => {
+  const localPages = [payload(0, 'gzip'), payload(1, 'gzip')];
+  let replayAvailable = false;
+  const downloaded: number[] = [];
+  await page.route('**/api/playtesting/bot-tournaments/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === endpoint) return route.fulfill({ json: {
+      ...manifest, source: 'local', replayAvailable,
+      artifact: replayAvailable ? { ...manifest.artifact, encoding: 'gzip' } : null,
+      pages: replayAvailable ? localPages.map(({ pageNumber, artifact }) => ({ pageNumber, artifact })) : [],
+    } });
+    const block = localPages.find(item => item.artifact.url === path);
+    if (!block) return route.fulfill({ status: 404, json: {} });
+    downloaded.push(block.pageNumber);
+    return route.fulfill({ contentType: 'application/gzip', body: block.compressed });
+  });
+
+  await page.goto('/tournaments/bots/pilot/replay/g1?frame=1');
+  const waiting = page.getByRole('status').filter({ hasText: 'Replay awaiting upload' });
+  await expect(waiting).toBeVisible();
+  expect(downloaded).toEqual([]);
+  replayAvailable = true;
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByRole('region', { name: 'Bot decision' })).toContainText('Hold the bolt');
+  await expect(page.getByRole('group', { name: 'Bob’s hand' }).getByRole('button', { name: 'Lightning Bolt' })).toBeVisible();
+  await expect(page.getByRole('list', { name: 'Alice’s hand, 1 card' }).getByRole('listitem', { name: 'Forest' })).toBeVisible();
+  expect([...new Set(downloaded)]).toEqual([1]);
+});
+
+test('[BOT-WEB-08] gzip output exceeding the advertised length is rejected even with a valid checksum', async ({ page }) => {
+  const block = payload(0, 'gzip');
+  const artifact = { ...block.artifact, rawBytes: block.artifact.rawBytes - 1 };
+  await page.route('**/api/playtesting/bot-tournaments/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === endpoint) return route.fulfill({ json: {
+      ...manifest, replayAvailable: true, artifact: { ...manifest.artifact, encoding: 'gzip' },
+      pages: [{ pageNumber: 0, artifact }],
+    } });
+    return route.fulfill({ contentType: 'application/gzip', body: block.compressed });
   });
   await page.goto('/tournaments/bots/pilot/replay/g1');
   await expect(page.getByRole('alert')).toContainText('Replay block unavailable');

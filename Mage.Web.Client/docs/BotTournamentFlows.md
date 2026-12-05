@@ -9,6 +9,8 @@ The product's authenticated API controls admin access, version ownership and rou
 | BOT-WEB-03 | An observer follows a replay frame link. The browser verifies and decodes the corresponding block only, renders both hands on the original Playmat board and explains the decision at that cursor. |
 | BOT-WEB-04 | Someone downloads an invalid, oversized or corrupt block. The browser displays a recoverable error and renders no substitute state or decision from an adjacent cursor. |
 | BOT-WEB-05 | An admin adds an owned version while registration is sealed. Starting a full draft requires a separate, explicit confirmation, and that confirmation describes the automatic round start. |
+| BOT-WEB-07 | An observer opens a tournament imported from a local run. The catalog and tournament show its origin. Pairings use the registered bot names and the page offers a replay link for each game with an uploaded replay. Games awaiting replay upload show their status while the pairing results remain visible. |
+| BOT-WEB-08 | An observer opens a local replay link. The browser verifies and decodes the uploaded Gzip page, displays both hands and explains the selected decision. A previously shared link whose upload is pending shows that state and can retry. An invalid Gzip page follows the same error recovery as a Zstandard page. |
 
 Component tests live in `src/app/botTournaments/BotTournaments.test.tsx`. Browser coverage for the binary worker and direct seeking lives in `e2e/private-spectator-bot-replay.spec.ts`.
 

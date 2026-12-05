@@ -2,15 +2,32 @@ import { Decompress } from 'fzstd';
 import type { BotFrame, PageArtifact } from './botTournamentApi';
 import { validateReplayPage } from './botReplayMetadata';
 
-function inflate(bytes: Uint8Array, length: number) {
+async function inflate(bytes: Uint8Array<ArrayBuffer>, length: number, encoding: PageArtifact['encoding']) {
   const raw = new Uint8Array(length);
   let offset = 0;
-  const decoder = new Decompress((chunk) => {
+  function append(chunk: Uint8Array) {
     if (offset + chunk.byteLength > length) throw new Error('Replay output exceeds its advertised size.');
     raw.set(chunk, offset);
     offset += chunk.byteLength;
-  });
-  decoder.push(bytes, true);
+  }
+  if (encoding === 'zstd') {
+    new Decompress(append).push(bytes, true);
+  } else {
+    const source = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      start(controller) { controller.enqueue(bytes); controller.close(); },
+    });
+    const reader = source.pipeThrough(new DecompressionStream('gzip')).getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        append(value);
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  }
   if (offset !== length) throw new Error('Incomplete decompressed replay page.');
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)) as { events?: unknown };
 }
@@ -28,7 +45,7 @@ self.onmessage = async ({ data }: MessageEvent<{ artifact: PageArtifact; bytes: 
     validateReplayPage(artifact);
     const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (byte) => byte.toString(16).padStart(2, '0')).join('');
     if (hash !== artifact.sha256) throw new Error('Replay block checksum does not match.');
-    const events = inflate(bytes, artifact.rawBytes).events;
+    const { events } = await inflate(bytes, artifact.rawBytes, artifact.encoding);
     if (!Array.isArray(events) || events.length !== artifact.frameCount
       || !events.every((frame, index) => isFrame(frame, artifact.firstCursor + index))) {
       throw new Error('Replay frame sequence is invalid.');

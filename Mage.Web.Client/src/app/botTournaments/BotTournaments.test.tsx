@@ -77,6 +77,42 @@ test('[BOT-WEB-02] observers can open frozen rules and replays without enrollmen
   expect(fetcher.mock.calls.some(([url]) => url.endsWith('ruleset-bots'))).toBe(false);
 });
 
+test('[BOT-WEB-07] an imported tournament shows local pairings and replay availability', async () => {
+  const imported = {
+    ...draft, id: 'local', name: 'Local Pioneer', source: 'local', status: 'finished', roundNumber: 3, capacity: 2, entryCount: 2,
+    entries: [
+      { botId: 'b-12', name: 'Luna', archetype: 'Waste Not' },
+      { botId: 'r-34', name: 'Red', archetype: 'Mono Red' },
+    ],
+    rounds: [{ number: 3, kind: 'final', status: 'finished', completedJobs: 25, totalJobs: 25 }],
+    viewer: null,
+  };
+  const { view, fetcher } = mount('/tournaments/bots', (path) => {
+    if (path === root) return { tournaments: [imported], viewer: null };
+    if (path.endsWith('/rounds/3')) return {
+      number: 3, status: 'finished', kind: 'final', versions: [],
+      pairings: [{ a: 'b-12', b: 'r-34', aWins: 17, bWins: 8, draws: 0, completed: 25, total: 25 }],
+    };
+    if (path.includes('/rounds/3/games')) return {
+      games: [true, false].map((replayAvailable, index) => ({
+        id: `g${index + 1}`, roundNumber: 3, gameNumber: index + 1, matchNumber: 1,
+        status: 'finished', replayAvailable, bots: [{ id: 'b-12', name: 'Luna' }, { id: 'r-34', name: 'Red' }],
+      })),
+      nextCursor: null,
+    };
+    return imported;
+  });
+  fireEvent.click(await view.findByRole('link', { name: /Local Pioneer.*Run locally/ }));
+  await view.findByRole('heading', { name: imported.name });
+  expect(view.getByText('Run locally')).toBeTruthy();
+  expect((await view.findByText('17–8')).parentElement?.textContent).toBe('Luna17–8Red');
+  expect((await view.findByRole('link', { name: /Luna.*Game 1/i })).getAttribute('href')).toBe('/tournaments/bots/local/replay/g1');
+  expect(view.getByText('Replay awaiting upload')).toBeTruthy();
+  expect(view.queryByRole('link', { name: /Game 2/i })).toBeNull();
+  expect(view.queryByRole('heading', { name: 'Frozen bot versions' })).toBeNull();
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/rounds/2'))).toBe(false);
+});
+
 test('[BOT-WEB-05] a filled draft announces what release does and requires confirmation', async () => {
   let entryCount = 3;
   const { view, fetcher } = mount('/tournaments/bots/pilot', (path, init) => {

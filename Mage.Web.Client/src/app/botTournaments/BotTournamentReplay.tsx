@@ -125,6 +125,8 @@ function BotReplay({ id, gameId }: { id: string; gameId: string }) {
       </> : <div className={styles.replayMessage}>
         {manifest.error || frames.error ? <div role="alert"><p>{t('botCup.replayError')}</p>
           <Button onClick={() => void (manifest.error ? manifest.refetch() : frames.refetch())}>{t('cup.retry')}</Button>
+        </div> : game?.replayAvailable === false ? <div><p role="status">{t('botCup.replayPendingUpload')}</p>
+          <Button busy={manifest.isFetching} onClick={() => void manifest.refetch()}>{t('cup.retry')}</Button>
         </div> : <p role="status">{count ? t('botCup.replayFrame', { number: cursor + 1 }) :
           running ? t('botCup.replayWaiting') : t('cup.loading')}</p>}
       </div>}
