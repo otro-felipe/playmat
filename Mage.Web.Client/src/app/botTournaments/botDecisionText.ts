@@ -1,9 +1,10 @@
 import type { Translate } from '../i18n';
-import type { BotDecision, ReplayOption, ResourceChoice, ResourceCost } from './botTournamentApi';
+import type { BotDecision, CostReduction, ReplayOption, ResourceChoice, ResourceCost } from './botTournamentApi';
 
 export function resourceCostText(t: Translate, cost: ResourceCost): string {
   const count = cost.amount;
   switch (cost.kind) {
+    case 'exile': return count == null ? t('botCup.costExile') : t('botCup.costExileCount', { count });
     case 'discard': return count == null ? t('botCup.costDiscard') : t('botCup.costDiscardCount', { count });
     case 'sacrifice': return count == null ? t('botCup.costSacrifice') : t('botCup.costSacrificeCount', { count });
     case 'mana': return cost.mana ? t('botCup.costMana', { mana: cost.mana }) : t('botCup.costPay');
@@ -14,12 +15,23 @@ export function resourceCostText(t: Translate, cost: ResourceCost): string {
   }
 }
 
+export function reductionReceipt(t: Translate, reduction?: CostReduction) {
+  return [
+    typeof reduction?.generic_saved === 'number' && t('botCup.genericManaSaved', { count: reduction.generic_saved }),
+    typeof reduction?.redundant_cards === 'number' && t('botCup.redundantExiles', { count: reduction.redundant_cards }),
+  ].filter((value): value is string => typeof value === 'string');
+}
+
 export function resourceChoiceText(t: Translate, context: ResourceChoice, options: readonly ReplayOption[]) {
   const [option] = options;
   if (!option) return;
   const response = typeof option.value === 'boolean' ? option.value
     : option.type === 'yes' ? true : option.type === 'decline' ? false : undefined;
   const costs = context.costs ?? [];
+  const kind = option.choice_cost?.kind ?? costs[0]?.kind;
+  if (context.stage === 'select_amount' && kind === 'exile' && typeof option.value === 'number') {
+    return t('botCup.costExileCount', { count: option.value });
+  }
   if (context.stage === 'select_alternative') {
     const cost = option.choice_cost ?? (response === undefined ? undefined : costs[response ? 0 : 1]);
     if (cost) {
@@ -35,7 +47,7 @@ export function resourceChoiceText(t: Translate, context: ResourceChoice, option
   if (context.stage === 'select_cards') {
     const cards = options.flatMap(({ card }) => card ? [`[[${card}]]`] : []).join(', ');
     if (cards) {
-      const kind = costs[0]?.kind;
+      if (kind === 'exile') return t('botCup.selectExile', { cards });
       if (kind === 'discard') return t('botCup.selectDiscard', { cards });
       if (kind === 'sacrifice') return t('botCup.selectSacrifice', { cards });
     }

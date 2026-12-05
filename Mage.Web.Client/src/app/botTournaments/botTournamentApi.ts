@@ -81,12 +81,19 @@ export type GameDetail = GameSummary & {
   pages: ReplayPage[];
 };
 type Selected = string | { name?: string; label?: string; kind?: string };
-export type ResourceCost = { kind: string; amount?: number; mana?: string; alternatives?: readonly ResourceCost[] };
+export type CostReduction = {
+  announced_x: number; generic_before: number; per_card: number; max_useful_exiles: number;
+  generic_saved?: number; redundant_cards?: number;
+};
+export type ResourceCost = {
+  kind: string; amount?: number; mana?: string; alternatives?: readonly ResourceCost[]; reduction?: CostReduction;
+};
 export type ResourceChoice = {
   reason: 'ward' | 'spell_cost' | 'effect';
-  stage: 'offer' | 'select_cards' | 'select_alternative';
+  stage: 'offer' | 'select_amount' | 'select_cards' | 'select_alternative';
   source_controller: 'self' | 'opponent';
   affected_card?: string;
+  offered_cards?: readonly string[];
   costs: readonly ResourceCost[];
 };
 export type ReplayOption = {

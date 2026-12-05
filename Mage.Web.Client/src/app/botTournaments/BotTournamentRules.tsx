@@ -6,7 +6,7 @@ import { DeckListView } from '../ui/DeckListView';
 import { Dialog } from '../ui/Dialog';
 import { IconButton } from '../ui/Button';
 import type { BotDecision, FrozenVersion, Rule, Ruleset } from './botTournamentApi';
-import { replayDecisionText, resourceChoiceText, resourceCostText } from './botDecisionText';
+import { reductionReceipt, replayDecisionText, resourceChoiceText, resourceCostText } from './botDecisionText';
 import styles from './BotTournaments.module.css';
 
 const humanize = (key: string) => key.replaceAll('_', ' ').replace(/^./, (first) => first.toUpperCase());
@@ -204,12 +204,17 @@ export function DecisionCard({ decision, basePolicy }: { decision?: BotDecision;
   const targeting = decision.kind === 'target';
   const costs = resource?.costs ?? choices.flatMap(choice =>
     (targeting ? choice.battlefield?.ward_costs : decision.kind === 'priority' ? choice.additional_costs : undefined) ?? []);
+  const offeredCards = resource?.offered_cards ?? [];
+  const chosenExile = choices.find(choice => choice.choice_cost?.kind === 'exile')?.choice_cost;
+  const reduction = chosenExile?.reduction ?? costs.find(cost => cost.kind === 'exile')?.reduction;
+  const receipt = reductionReceipt(t, reduction);
+  const displayedCosts = resource?.stage === 'select_amount' ? costs.filter(cost => cost.kind !== 'exile') : costs;
   const costLabel = resource?.reason === 'effect' ? 'effectChoice'
     : resource?.reason === 'ward' || (!resource && targeting) ? 'wardCost' : 'spellCost';
   const targets = decision.kind === 'target' || decision.kind === 'block_target'
     ? choices.flatMap((choice) => choice.card ? [choice.card] : choice.player ? [choice.player] : []) : [];
   const card = decision.context?.source_card;
-  const cards = [card, resource?.affected_card, ...choices.map((item) => item.card), ...(decision.options ?? []).map((item) => item.card)]
+  const cards = [card, resource?.affected_card, ...offeredCards, ...choices.map((item) => item.card), ...(decision.options ?? []).map((item) => item.card)]
     .flatMap((name) => name ? [{ name }] : []);
   return <section className={styles.decision} data-seat={decision.actor_seat} aria-label={t('botCup.decision')}>
     <div className={styles.decisionHeader}><strong>{decision.actor}</strong><small>{t(`botCup.${source}`)}</small></div>
@@ -219,9 +224,24 @@ export function DecisionCard({ decision, basePolicy }: { decision?: BotDecision;
     {fallback && !guard && !explanation && <p className={styles.muted}>{t('botCup.baseExplanation')}
       {decision.provenance?.policy || basePolicy ? <> · {decision.provenance?.policy ?? basePolicy}</> : null}</p>}
     <dl className={`${styles.ruleShape} ${styles.decisionMetadata}`}>
-      {costs.length > 0 && <div className={styles.choiceCost}>
-        <dt>{t(`botCup.${costLabel}`)}</dt><dd>{costs.map(cost => resourceCostText(t, cost))
+      {displayedCosts.length > 0 && <div className={styles.choiceCost}>
+        <dt>{t(`botCup.${costLabel}`)}</dt><dd>{displayedCosts.map(cost => resourceCostText(t, cost))
           .join(t(resource?.stage === 'select_alternative' ? 'botCup.costOrSeparator' : 'botCup.costAndSeparator'))}</dd>
+      </div>}
+      {reduction && <div className={styles.choiceCost}>
+        <dt>{t('botCup.exileReduction')}</dt>
+        <dd>{receipt.map(text => <div key={text}>{text}</div>)}
+          <small>{[
+            t('botCup.announcedX', { count: reduction.announced_x }),
+            t('botCup.genericBeforeReduction', { count: reduction.generic_before }),
+            t('botCup.genericReductionPerCard', { count: reduction.per_card }),
+            t('botCup.maxUsefulExiles', { count: reduction.max_useful_exiles }),
+          ].join(' · ')}</small>
+        </dd>
+      </div>}
+      {offeredCards.length > 0 && <div className={styles.choiceCost}>
+        <dt>{t('botCup.offeredExiles')}</dt><dd className={styles.cardCounts}>{offeredCards.map((name, index) =>
+          <CardPreviewName key={`${name}:${index}`} card={{ name }} />)}</dd>
       </div>}
       {card && <div><dt>{t('botCup.sourceCard')}</dt><dd><CardPreviewName card={{ name: card }} />
         {resource && <small>{t(resource.source_controller === 'self' ? 'botCup.sourceSelf' : 'botCup.sourceOpponent')}</small>}
@@ -236,6 +256,7 @@ export function DecisionCard({ decision, basePolicy }: { decision?: BotDecision;
       <ul>{decision.options.map((option, index) => {
         const choice = resource && resourceChoiceText(t, resource, [option]);
         const costs = option.additional_costs ?? option.battlefield?.ward_costs;
+        const reduction = option.choice_cost?.kind === 'exile' ? reductionReceipt(t, option.choice_cost.reduction) : [];
         return <li key={`${option.id ?? ''}:${index}`}>
           {option.mode ? <RuleText cards={cards} text={[
             option.mode.text ?? option.type,
@@ -246,6 +267,7 @@ export function DecisionCard({ decision, basePolicy }: { decision?: BotDecision;
             : option.card ? <CardPreviewName card={{ name: option.card }} />
             : option.player ?? (typeof option.value === 'boolean' ? undefined : option.value) ?? option.type ?? option.id}
           {!!costs?.length && <small className={styles.choiceOptionCost}>{costs.map(cost => resourceCostText(t, cost)).join(t('botCup.costAndSeparator'))}</small>}
+          {reduction.length > 0 && <small className={styles.choiceOptionCost}>{reduction.join(' · ')}</small>}
         </li>;
       })}</ul>
     </details>}

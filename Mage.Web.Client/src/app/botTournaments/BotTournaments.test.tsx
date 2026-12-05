@@ -358,3 +358,44 @@ test('[BOT-WEB-16] targeting previews ward and playing a spell previews its addi
   expect(view.getByText('Spell cost')).toBeTruthy();
   expect(view.getByText('Discard 2 cards')).toBeTruthy();
 });
+
+test('[BOT-WEB-17] March shows zero exiles and the actual generic mana saved by a larger choice', () => {
+  const reduction = { announced_x: 3, generic_before: 3, per_card: 2, max_useful_exiles: 2 };
+  const choose = (value: number, generic_saved?: number, redundant_cards?: number) => ({
+    id: `option-${value}`, type: 'number', value,
+    choice_cost: { kind: 'exile', amount: value, reduction: { ...reduction, generic_saved, redundant_cards } },
+  });
+  const context = { source_card: 'March of Otherworldly Light', choice_context: {
+    reason: 'spell_cost', stage: 'select_amount', source_controller: 'self',
+    costs: [{ kind: 'exile', reduction }], offered_cards: ['Get Lost', 'Temporary Lockdown'],
+  } } as const;
+  const options = [choose(0, 0), choose(3, 3, 1)];
+  const decision = { actor: 'UW', kind: 'amount', selected: '0', context, options };
+  const view = render(<DecisionCard decision={{ ...decision, chosen: options[0] }} />);
+  expect(view.getByRole('heading', { name: 'Exile 0 cards' })).toBeTruthy();
+  const metadata = within(view.getByText('Source card').closest('dl')!);
+  expect(metadata.getByText('0 generic mana saved')).toBeTruthy();
+  expect(metadata.queryByText(/redundant/i)).toBeNull();
+  expect(view.getByText('Get Lost')).toBeTruthy();
+
+  view.rerender(<DecisionCard decision={{ ...decision, selected: '3', chosen: options[1] }} />);
+  expect(view.getByRole('heading', { name: 'Exile 3 cards' })).toBeTruthy();
+  expect(metadata.getByText('3 generic mana saved')).toBeTruthy();
+  expect(metadata.getByText('1 redundant card')).toBeTruthy();
+  expect(metadata.queryByText('6 generic mana saved')).toBeNull();
+  fireEvent.click(view.getByText('Available actions'));
+  const alternatives = view.getAllByRole('listitem');
+  expect(within(alternatives[0]).getByText('0 generic mana saved')).toBeTruthy();
+  expect(within(alternatives[1]).getByText('3 generic mana saved · 1 redundant card')).toBeTruthy();
+});
+
+test('[BOT-WEB-17] March names the selected exile and keeps unrecorded savings out of the frame', () => {
+  const view = render(<DecisionCard decision={{ actor: 'UW', kind: 'cards', selected: 'Get Lost',
+    chosen: { type: 'card', card: 'Get Lost' }, context: { source_card: 'March of Otherworldly Light', choice_context: {
+      reason: 'spell_cost', stage: 'select_cards', source_controller: 'self', costs: [{ kind: 'exile', amount: 1 }],
+      offered_cards: ['Get Lost', 'Temporary Lockdown'],
+    } } }} />);
+  expect(view.getByRole('heading', { name: 'Select Get Lost to exile' })).toBeTruthy();
+  expect(view.getByText('Temporary Lockdown')).toBeTruthy();
+  expect(view.queryByText(/generic mana saved|redundant/i)).toBeNull();
+});
