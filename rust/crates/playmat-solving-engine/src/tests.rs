@@ -438,7 +438,7 @@ fn a_ruleset_can_decline_paying_life_for_a_shockland() {
 }
 
 #[test]
-fn extinction_event_chooses_even_and_preserves_the_odd_creatures() {
+fn extinction_event_runs_named_and_legacy_rules_in_priority_order_and_keeps_its_fallback() {
     let main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true});
     let side_creature = |side: &str, parity: &str, bounds: serde_json::Value| {
         let mut count = bounds;
@@ -457,9 +457,6 @@ fn extinction_event_chooses_even_and_preserves_the_odd_creatures() {
         rule("swamp", "priority", 300, main.clone(), cast("Swamp")),
         rule("develop", "priority", 250, json!({"all":[main.clone(),side_creature("self","odd",json!({"at_most":0}))]}), cast("Graveyard Trespasser")),
         rule("sweep", "priority", 200, json!({"all":[main.clone(),enough_to_choose.clone()]}), cast("Extinction Event")),
-        rule("even", "yes_no", 100, json!({"source_card":"Extinction Event","all":[
-            enough_to_choose,side_creature("self","even",json!({"at_most":0}))
-        ]}), json!({"type":"choose","value":false})),
         rule("pass", "priority", 1, json!({}), json!({"type":"pass"})),
     ]);
     request["turn_cap"] = json!(17);
@@ -474,15 +471,59 @@ fn extinction_event_chooses_even_and_preserves_the_odd_creatures() {
         rule("pass", "priority", 1, json!({}), json!({"type":"pass"})),
     ]);
 
+    let table = [
+        (vec![("named-even", "choice", 100, json!("even")), ("legacy-odd", "yes_no", 99, json!(true))],
+            Some("named-even"), "even"),
+        (vec![("named-odd", "choice", 100, json!("odd")), ("legacy-even", "yes_no", 99, json!(false))],
+            Some("named-odd"), "odd"),
+        (vec![("legacy-even", "yes_no", 100, json!(false)), ("named-odd", "choice", 99, json!("odd"))],
+            Some("legacy-even"), "even"),
+        (vec![("legacy-odd", "yes_no", 100, json!(true))], Some("legacy-odd"), "odd"),
+        (vec![], None, "odd"),
+    ];
+    let parity_condition = json!({"source_card":"Extinction Event","all":[
+        enough_to_choose,side_creature("self","even",json!({"at_most":0}))
+    ]});
+    let mut fallback_id = None;
+    for (parity_rules, expected_rule, expected_parity) in table {
+        let mut request = request.clone();
+        request["rulesets"][0]["rules"].as_array_mut().unwrap().extend(
+            parity_rules.into_iter().map(|(id, decision, priority, value)| {
+                let mut when = parity_condition.clone();
+                when["has_option"] = json!({"value":value});
+                rule(id, decision, priority, when, json!({"type":"choose","value":value}))
+            }),
+        );
+        let result = simulate(request);
+        let rows = result["decisions"].as_array().unwrap();
+        let index = rows.iter().position(|row| {
+            row["decision"] == "choice" && row["observation"]["source_card"] == "Extinction Event"
+        }).expect("Extinction Event offers its named parity choices");
+        let row = &rows[index];
+        assert_eq!(row["rule_id"].as_str(), expected_rule);
+        assert_eq!(row["fallback"], expected_rule.is_none());
+        if expected_rule.is_none() {
+            fallback_id = row["id"].as_u64();
+        }
+        assert_eq!(row["chosen"]["value"], expected_parity);
+        assert_eq!(row["options"].as_array().unwrap().iter().map(|option| option["value"].as_str().unwrap())
+            .collect::<Vec<_>>(), ["even", "odd"]);
+        assert!(row["observation"].get("enter_untapped_life").is_none());
+
+        let afterward = rows[index + 1]["observation"]["battlefield"].as_array().unwrap();
+        let odd_survived = expected_parity == "even";
+        assert_eq!(afterward.iter().any(|card| card["card"] == "Monastery Swiftspear"), odd_survived);
+        assert_eq!(afterward.iter().any(|card| matches!(card["card"].as_str(),
+            Some("Graveyard Trespasser" | "Graveyard Glutton"))), odd_survived);
+        assert_eq!(afterward.iter().any(|card| card["card"] == "Emberheart Challenger"), !odd_survived);
+    }
+
+    let id = fallback_id.unwrap();
+    request["override"] = json!({"decision_id":id,"then":{"type":"choose","value":false}});
     let result = simulate(request);
-    let rows = result["decisions"].as_array().unwrap();
-    let index = rows.iter().position(|row| row["rule_id"] == "even").expect("the test reaches the parity choice");
-    assert_eq!(rows[index]["chosen"]["value"], false);
-    assert!(rows[index]["observation"].get("enter_untapped_life").is_none());
-    let afterward = &rows[index + 1]["observation"]["battlefield"].as_array().unwrap();
-    assert!(afterward.iter().any(|card| card["card"] == "Monastery Swiftspear"));
-    assert!(afterward.iter().any(|card| matches!(card["card"].as_str(), Some("Graveyard Trespasser" | "Graveyard Glutton"))));
-    assert!(!afterward.iter().any(|card| card["card"] == "Emberheart Challenger"));
+    let row = result["decisions"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+    assert_eq!(row["overridden"], true);
+    assert_eq!(row["chosen"]["value"], "even");
 }
 
 #[test]

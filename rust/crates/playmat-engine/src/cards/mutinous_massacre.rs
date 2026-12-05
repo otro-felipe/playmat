@@ -8,7 +8,7 @@ pub const HANDLERS: &[Handler] = &[Handler::effect("MutinousMassacre.MutinousMas
 /// "Odd or even?" (`chooseUse` with Odd as yes), then each creature whose mana value has that parity destroyed, in
 /// battlefield order (`getActivePermanents`)
 fn apply(game: &mut Game, d: &mut dyn Decider, cx: &EffectCx) -> Option<()> {
-    let odd = choose_use(game, d, cx.controller(), "Odd or even?")?;
+    let odd = choose_mana_value_parity(game, d, cx.controller())?;
     let doomed: Vec<ObjId> = game
         .battlefield
         .iter()

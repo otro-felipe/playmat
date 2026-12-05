@@ -376,6 +376,19 @@ impl GamePlayer<'_> {
         let (view, _) = self.view(game, seat, query.is_none(), query);
         let combat = self.combat_references.during(game);
         let mut options = decision_options(game, seat, decision, answers, combat);
+        let legacy_parity_options = (matches!(query, Some(Query::YesNo { .. }))
+            && game.mana_value_parity_chooser == Some(seat)).then(|| options.clone());
+        let decision = if legacy_parity_options.is_some() {
+            for option in &mut options {
+                if let Answer::Bool(odd) = option.answer {
+                    option.kind = "text";
+                    option.value = Some(serde_json::json!(if odd { "odd" } else { "even" }));
+                }
+            }
+            "choice"
+        } else {
+            decision
+        };
         if let Some(Query::Choice { message, choices }) = query {
             if choices.is_empty() {
                 self.offer_card_names(game, seat, message, &view, &mut options);
@@ -407,7 +420,9 @@ impl GamePlayer<'_> {
             .as_ref()
             .filter(|replacement| replacement.decision_id == id)
         {
-            let Some(option) = replacement.response.select(&options, decision) else {
+            let Some(option) = replacement.response.select(&options, decision).or_else(|| {
+                legacy_parity_options.as_ref().and_then(|legacy| replacement.response.select(legacy, "yes_no"))
+            }) else {
                 self.error = Some(format!(
                     "decision override at prompt {id} is illegal or ambiguous"
                 ));
@@ -417,10 +432,15 @@ impl GamePlayer<'_> {
             overridden = true;
         } else {
             for rule in &self.rulesets[seat].rules {
-                if rule.decision != decision
-                    || !rule.when.matches(&view, &options)
-                    || rule.response.is_defer()
-                {
+                let rule_options = match rule.decision.as_str() {
+                    prompt if prompt == decision => &options,
+                    "yes_no" => match &legacy_parity_options {
+                        Some(legacy) => legacy,
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                if !rule.when.matches(&view, rule_options) || rule.response.is_defer() {
                     continue;
                 }
                 if rule.response.is_exclude() {
@@ -446,10 +466,8 @@ impl GamePlayer<'_> {
                         excluded_by.push(rule.id.clone());
                     }
                 } else if let Some(option) = rule.response.select(
-                    options
-                        .iter()
-                        .filter(|option| !excluded.contains(option.id.as_str())),
-                    decision,
+                    rule_options.iter().filter(|option| !excluded.contains(option.id.as_str())),
+                    &rule.decision,
                 ) {
                     proposed = Some(option.answer.clone());
                     applied_rule = Some(rule.id.clone());

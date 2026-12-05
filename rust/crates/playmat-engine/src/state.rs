@@ -1384,6 +1384,8 @@ pub struct Game {
     pub spell_x_payment: Option<SpellXPayment>,
     /// The seat whose pending spell cost plus mana kicker is provably unaffordable.
     pub mana_kicker_unpayable: Option<Seat>,
+    /// The seat currently choosing even or odd mana values through the raw ASK prompt.
+    pub mana_value_parity_chooser: Option<Seat>,
     /// while a library is searched (`TargetCardInLibrary.choose`): the whole library as the client is shown it,
     /// sorted by name, and the cards chosen so far. The question's cards are the ones that can still be picked
     /// (Java's `possibleTargets`).
@@ -1900,6 +1902,7 @@ impl Game {
             next_target_choice_scope: 0,
             spell_x_payment: None,
             mana_kicker_unpayable: None,
+            mana_value_parity_chooser: None,
             searching: None,
             revealed_hand_choice: None,
             looked_card_choice: None,

@@ -15442,13 +15442,8 @@ fn apply_each_effect(
                 }
             }
             EffectDef::ExtinctionEventEffect => {
-                let q = Query::YesNo { message: "Odd or even?".to_string() };
-                let odd = loop {
-                    match ask(game, d, controller, &q) {
-                        Answer::Bool(b) => break b,
-                        Answer::Stop => return,
-                        _ => {}
-                    }
+                let Some(odd) = choose_mana_value_parity(game, d, controller) else {
+                    return;
                 };
                 let exiled: Vec<ObjId> = game
                     .battlefield
@@ -20654,6 +20649,14 @@ fn count(game: &Game, name: &str, you: Seat) -> i32 {
             .count() as i32,
         _ => 0,
     }
+}
+
+/// The Java ASK answer is true for odd and false for even. Give native consumers the semantic scope.
+fn choose_mana_value_parity(game: &mut Game, d: &mut dyn Decider, seat: Seat) -> Option<bool> {
+    let previous = game.mana_value_parity_chooser.replace(seat);
+    let chosen = choose_use(game, d, seat, "Odd or even?");
+    game.mana_value_parity_chooser = previous;
+    chosen
 }
 
 /// `HumanPlayer.chooseUse`: ASK until a yes or a no. None: the decider stopped.
