@@ -3,7 +3,7 @@
 //! the search's answer budget ends any loop).
 
 use crate::eval;
-use playmat_engine::card::{AbilityDef, CardType, CostDef, ManaCost};
+use playmat_engine::card::{AbilityDef, CardType, Condition, CostDef, EffectDef, ManaCost};
 use playmat_engine::decide::{Answer, Query};
 use playmat_engine::rules;
 use playmat_engine::state::{Game, Obj, ObjId, Seat, Step, Zone};
@@ -190,6 +190,13 @@ impl Policy {
             return Answer::Bool(false);
         }
         let opp = game.opponent(seat);
+        let effective_targets = fatal_push_mana_value_bound(game, seat).map(|limit| {
+            objs.iter()
+                .copied()
+                .filter(|o| game.obj(*o).controller == opp && game.obj(*o).def.mana_value() as i32 <= limit)
+                .collect::<Vec<_>>()
+        });
+        let objs = effective_targets.as_deref().filter(|targets| !targets.is_empty()).unwrap_or(objs);
         let harmful = self.harmful(game);
         if self.v2 {
             if let Some(a) = self.target_v2(game, seat, players, objs, harmful) {
@@ -274,6 +281,22 @@ impl Policy {
                 .unwrap_or(Answer::Bool(false)),
         }
     }
+}
+
+/// The live mana-value bound for Fatal Push's fallback target preference.
+fn fatal_push_mana_value_bound(game: &Game, seat: Seat) -> Option<i32> {
+    let item = game.stack.last().filter(|item| item.controller == seat && item.ability.is_none())?;
+    let def = game.item_def(item);
+    if def.name != "Fatal Push" {
+        return None;
+    }
+    def.spell.effects.iter().find_map(|effect| match effect {
+        EffectDef::DestroyTargetIfManaValueEffect { n, revolt_n } => {
+            let revolt = game.condition_holds(Some(&Condition::Revolt), seat, item.card);
+            Some(if revolt { (*n).max(*revolt_n) } else { *n })
+        }
+        _ => None,
+    })
 }
 
 /// Attacks with a creature no untapped opposing creature can block and kill, or with everything when that's lethal.
