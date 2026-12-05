@@ -3,7 +3,7 @@
 //! the search's answer budget ends any loop).
 
 use crate::eval;
-use playmat_engine::card::{CardType, ManaCost};
+use playmat_engine::card::{AbilityDef, CardType, CostDef, ManaCost};
 use playmat_engine::decide::{Answer, Query};
 use playmat_engine::rules;
 use playmat_engine::state::{Game, Obj, ObjId, Seat, Step, Zone};
@@ -384,7 +384,29 @@ fn choose_ability(game: &Game, _seat: Seat, source: ObjId, abilities: &[usize]) 
     let best = abilities.iter().copied().find(|i| {
         def.abilities.get(*i).and_then(|a| a.mana()).is_some_and(|m| (0..5).any(|k| m.colored[k] > 0 && need[k] > 0))
     });
-    Answer::Ability(source, best.or(abilities.first().copied()).unwrap_or(0))
+    let preferred = best.or(abilities.first().copied()).unwrap_or(0);
+    // A free tap for colorless pays a generic cost without spending life on restricted colored mana.
+    let generic_only = game
+        .mana_ability_payment
+        .as_ref()
+        .is_some_and(|cost| cost.generic > 0 && cost.x == 0 && cost.mana_value() == cost.generic);
+    if generic_only
+        && def.abilities.get(preferred).is_some_and(|ability| {
+            matches!(ability, AbilityDef::ConditionalManaAbility { .. })
+                && ability
+                    .mana_costs()
+                    .iter()
+                    .any(|cost| matches!(cost, CostDef::PayLifeCost { amount } if *amount > 0))
+        })
+    {
+        if let Some(index) = abilities.iter().copied().find(|i| {
+            matches!(def.abilities.get(*i), Some(AbilityDef::ColorlessManaAbility { amount, cost, effects, any_color_with: None, .. })
+                if *amount > 0 && cost.is_empty() && effects.is_empty())
+        }) {
+            return Answer::Ability(source, index);
+        }
+    }
+    Answer::Ability(source, preferred)
 }
 
 /// Cards from the seat's own hand go least valuable first (discards); other cards most valuable first.

@@ -2,7 +2,7 @@
 //! `Game` for an AI search node bumps a few reference counts.
 
 use crate::card::{
-    AbilityDef, Amount, CardDef, CardType, Condition, Duration, EffectDef, Filter, Mana, Pred, Trigger, Value,
+    AbilityDef, Amount, CardDef, CardType, Condition, Duration, EffectDef, Filter, Mana, ManaCost, Pred, Trigger, Value,
 };
 use crate::rng::JavaRandom;
 use std::sync::Arc;
@@ -1152,6 +1152,8 @@ pub struct Game {
     /// while a mana payment is asked (`PlayerImpl.isInPayManaMode`): what's playable is worked out even while
     /// attackers are declared, for an attack tax's payment
     pub paying_mana: bool,
+    /// The cost remaining while the decider is choosing among a source's mana abilities.
+    pub mana_ability_payment: Option<ManaCost>,
     /// while a library is searched (`TargetCardInLibrary.choose`): the whole library as the client is shown it,
     /// sorted by name, and the cards chosen so far. The question's cards are the ones that can still be picked
     /// (Java's `possibleTargets`).
@@ -1656,6 +1658,7 @@ impl Game {
             loop_sources: Vec::new(),
             special_mana: false,
             paying_mana: false,
+            mana_ability_payment: None,
             searching: None,
             revealed_hand_choice: None,
             creature_power_payment: None,

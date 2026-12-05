@@ -191,3 +191,95 @@ fn a_player_can_tap_more_creatures_after_meeting_the_crew_cost() {
     assert!(game.has_type(source, CardType::Creature));
     assert!(creatures.iter().all(|o| game.obj(*o).tapped));
 }
+
+struct CastDefeat {
+    spell: ObjId,
+    hall: ObjId,
+    trying: bool,
+    policy: Policy,
+    hall_ability: Option<usize>,
+    choose_life_payment: bool,
+}
+
+impl Decider for CastDefeat {
+    fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+        match query {
+            Query::Priority { playable } if !self.trying => {
+                assert_eq!(seat, 0);
+                assert!(playable.contains(&self.spell));
+                self.trying = true;
+                Answer::Obj(self.spell)
+            }
+            Query::ChooseAbility { source, abilities } if *source == self.hall => {
+                let answer = if self.choose_life_payment {
+                    assert!(abilities.contains(&2), "the restricted mana ability remains available to players");
+                    Answer::Ability(*source, 2)
+                } else {
+                    self.policy.answer(game, seat, query)
+                };
+                if let Answer::Ability(_, index) = answer {
+                    self.hall_ability = Some(index);
+                }
+                answer
+            }
+            Query::PlayMana { .. } | Query::ChooseAbility { .. } => self.policy.answer(game, seat, query),
+            _ => Passer.answer(game, seat, query),
+        }
+    }
+
+    fn stop_after(&mut self, _game: &Game, step: Step) -> bool {
+        step == Step::PrecombatMain
+    }
+}
+
+fn cast_defeat_with_great_hall(other_land: &str, human_pays_life: bool) -> (Game, ObjId, Option<usize>) {
+    let db = playmat_engine::cards();
+    let mut game = Game::new(2, 7);
+    game.turn = 2;
+    game.active = Some(0);
+    game.priority = Some(0);
+    game.step = Some(Step::PrecombatMain);
+    let mut put = |name, owner, zone| {
+        let card = game.create_obj(db.get(name).unwrap(), owner, Zone::Outside);
+        game.move_to(card, zone);
+        card
+    };
+    let spell = put("Inevitable Defeat", 0, Zone::Hand);
+    let target = put("Runeclaw Bear", 1, Zone::Battlefield);
+    for name in ["Plains", "Swamp", other_land] {
+        put(name, 0, Zone::Battlefield);
+    }
+    let hall = put("Great Hall of the Biblioplex", 0, Zone::Battlefield);
+    let mut decider = CastDefeat {
+        spell,
+        hall,
+        trying: false,
+        policy: Policy::version(2),
+        hall_ability: None,
+        choose_life_payment: human_pays_life,
+    };
+    rules::play_from_priority(&mut game, &mut decider, 0);
+    (game, target, decider.hall_ability)
+}
+
+#[test]
+fn quick_uses_great_halls_free_colorless_mana_for_the_last_generic_symbol() {
+    let (game, target, ability) = cast_defeat_with_great_hall("Mountain", false);
+    assert_eq!(ability, Some(1));
+    assert_eq!(game.obj(target).zone, Zone::Exile);
+    assert_eq!(game.player(0).life, 23);
+}
+
+#[test]
+fn quick_keeps_great_halls_life_payment_available_for_a_missing_color() {
+    let (game, target, ability) = cast_defeat_with_great_hall("Wastes", false);
+    assert_eq!(ability, Some(2));
+    assert_eq!(game.obj(target).zone, Zone::Exile);
+    assert_eq!(game.player(0).life, 22);
+}
+
+#[test]
+fn a_player_can_pick_great_halls_life_payment_for_generic_mana() {
+    let (_, _, ability) = cast_defeat_with_great_hall("Mountain", true);
+    assert_eq!(ability, Some(2));
+}

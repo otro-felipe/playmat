@@ -9113,7 +9113,10 @@ fn pay_mana_from(game: &mut Game, d: &mut dyn Decider, seat: Seat, cost: &ManaCo
                             source: id,
                             abilities: choices.iter().map(|(i, _, _)| *i).collect(),
                         };
-                        match ask(game, d, seat, &q) {
+                        let previous = game.mana_ability_payment.replace(unpaid.clone());
+                        let answer = ask(game, d, seat, &q);
+                        game.mana_ability_payment = previous;
+                        match answer {
                             Answer::Ability(o, i) if o == id => choices.iter().find(|(j, _, _)| *j == i).copied(),
                             Answer::Stop => return false,
                             _ => None,

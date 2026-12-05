@@ -20,3 +20,9 @@ The underlying case came from the first Pioneer practice round, game `b36dd0ad-d
 The engine supplies the effective power still owed when asking a seat to select creatures for Crew or Saddle. The quick policy ends the selection once the cost is covered. It prefers a single available creature with the smallest sufficient contribution and considers effective power and toughness-based replacements. A human decision can continue tapping eligible creatures after reaching the required power.
 
 The integrated tests in `rust/crates/playmat-ai/tests/policies.rs` drive activation and resolution. They check `quick_crews_parhelion_with_greasefang_and_leaves_other_creatures_untapped`, `quick_crews_chariot_until_two_of_four_two_power_creatures_are_tapped`, `quick_counts_the_toughness_of_a_creature_that_crews_with_toughness`, `quick_saddles_fortune_without_tapping_extra_creatures` and `a_player_can_tap_more_creatures_after_meeting_the_crew_cost`.
+
+## BOT-AC-009 — The quick policy uses free colorless mana for a generic cost
+
+When the remaining cost is entirely generic, the quick policy picks an offered free, unconditional colorless ability over its previous choice of a restricted mana ability with a life payment. A pending colored symbol preserves the choice of the colored ability. A human can select the life-paying ability whenever the engine offers it.
+
+The integrated tests in `rust/crates/playmat-ai/tests/policies.rs` exercise all three paths with Great Hall of the Biblioplex while casting Inevitable Defeat.
