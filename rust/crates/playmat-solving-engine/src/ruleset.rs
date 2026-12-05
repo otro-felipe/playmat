@@ -556,7 +556,7 @@ impl ResourceFilter {
             && self.amount.is_none_or(|required| Some(required) == amount)
             && self.mana.as_deref().is_none_or(|required| Some(required) == mana)
             && self.reduction.as_ref().is_none_or(|filter| {
-                matches!(resource, ResourceCost::Exile { reduction, .. } if filter.matches(reduction))
+                matches!(resource, ResourceCost::Exile { reduction: Some(reduction), .. } if filter.matches(reduction))
             })
     }
 }
@@ -818,6 +818,23 @@ impl Response {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn exile_effect_matches_amount_but_never_a_mana_reduction_filter() {
+        let effect = ResourceCost::Exile { amount: Some(1), reduction: None };
+        let payment = ResourceCost::Exile {
+            amount: Some(1),
+            reduction: Some(ExileReduction::new(Some(2), 2, 2, 1)),
+        };
+        let exile: ResourceFilter = serde_json::from_value(json!({"kind":"exile","amount":1})).unwrap();
+        let reduction: ResourceFilter = serde_json::from_value(json!({"kind":"exile","reduction":{}})).unwrap();
+        assert!(exile.matches(&effect));
+        assert!(exile.matches(&payment));
+        assert!(!reduction.matches(&effect));
+        assert!(reduction.matches(&payment));
+        assert!(serde_json::to_value(effect).unwrap().get("reduction").is_none());
+        assert!(serde_json::to_value(payment).unwrap().get("reduction").is_some());
+    }
 
     #[test]
     fn mana_value_parity_composes_with_bounds_and_excludes_unknown_values() {

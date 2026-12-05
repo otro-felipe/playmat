@@ -713,7 +713,12 @@ pub enum ResourceStage {
 pub enum ResourceCost {
     Discard { #[serde(skip_serializing_if = "Option::is_none")] amount: Option<usize> },
     Sacrifice { #[serde(skip_serializing_if = "Option::is_none")] amount: Option<usize> },
-    Exile { #[serde(skip_serializing_if = "Option::is_none")] amount: Option<usize>, reduction: ExileReduction },
+    Exile {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        amount: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reduction: Option<ExileReduction>,
+    },
     Mana { mana: String },
     PayLife { #[serde(skip_serializing_if = "Option::is_none")] amount: Option<i32> },
     CollectEvidence { amount: i32 },

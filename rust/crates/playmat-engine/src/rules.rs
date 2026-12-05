@@ -5985,7 +5985,7 @@ fn cast_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, free
             let reduction = ExileReduction::new(announced_x, cost.generic, EXILE_FROM_HAND_REDUCTION_PER_CARD, cards.len());
             let context = ResourceChoice { chooser: seat, source: id, source_controller: seat, affected: None,
                 reason: ResourceReason::SpellCost, stage: ResourceStage::SelectAmount,
-                costs: vec![ResourceCost::Exile { amount: None, reduction }], offered_cards: cards.clone() };
+                costs: vec![ResourceCost::Exile { amount: None, reduction: Some(reduction) }], offered_cards: cards.clone() };
             let Some(n) = with_resource_choice(game, context, |game| {
                 loop {
                     match ask(game, d, seat, &q) {
@@ -6078,7 +6078,7 @@ fn cast_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, free
         let cards: Vec<ObjId> = cards.into_iter().filter(|c| game.obj(*c).zone == Zone::Hand).collect();
         let context = ResourceChoice { chooser: seat, source: id, source_controller: seat, affected: None,
             reason: ResourceReason::SpellCost, stage: ResourceStage::SelectCards,
-            costs: vec![ResourceCost::Exile { amount: Some(n), reduction }], offered_cards: cards.clone() };
+            costs: vec![ResourceCost::Exile { amount: Some(n), reduction: Some(reduction) }], offered_cards: cards.clone() };
         let Some(chosen) = with_resource_choice(game, context, |game| {
             choose_cards(game, d, seat, &cards, &cards, n, n, "exile")
         }) else {
@@ -15327,7 +15327,12 @@ fn apply_each_effect(
                         .filter(|o| game.obj(*o).controller == p && game.has_type(*o, CardType::Creature))
                         .collect();
                     if !creatures.is_empty() {
-                        match choose_cards(game, d, p, &creatures, &creatures, 1, 1, "exile") {
+                        let cost = ResourceCost::Exile { amount: Some(1), reduction: None };
+                        let context = effect_resource_choice(p, source.0, controller, cost);
+                        let chosen = with_resource_choice(game, context, |game| {
+                            choose_cards(game, d, p, &creatures, &creatures, 1, 1, "exile")
+                        });
+                        match chosen {
                             Some(c) => cards.extend(c),
                             None => return,
                         }
@@ -26912,6 +26917,81 @@ mod tests {
         let mut payer = ManaProbe::default();
         assert!(!pay_mana(&mut game, &mut payer, 0, &ManaCost::parse("{G}").unwrap()));
         assert_eq!(payer.sources, [town, llanowar, mystic]);
+    }
+
+    struct BetrayalWitness {
+        chooser: Seat,
+        options: Vec<ObjId>,
+        chosen: ObjId,
+        asked: usize,
+    }
+
+    impl Decider for BetrayalWitness {
+        fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+            assert_eq!(seat, self.chooser, "only the affected opponent sees the exile choice");
+            let Query::Cards { objs, required } = query else { panic!("unexpected choice {query:?}") };
+            assert!(*required);
+            assert_eq!(objs, &self.options);
+            assert!(objs.iter().all(|id| game.obj(*id).controller == seat));
+            let context = game.resource_choice.as_ref().expect("the exile prompt has effect context");
+            assert_eq!(context.chooser, seat);
+            assert_ne!(context.source_controller, seat);
+            assert_eq!(game.obj(context.source).name(), "Strategic Betrayal");
+            assert_eq!(context.reason, ResourceReason::Effect);
+            assert_eq!(context.stage, ResourceStage::SelectCards);
+            assert_eq!(serde_json::to_value(&context.costs).unwrap(), serde_json::json!([{"kind":"exile","amount":1}]));
+            self.asked += 1;
+            Answer::Obj(self.chosen)
+        }
+    }
+
+    #[test]
+    fn strategic_betrayal_tags_only_the_opponents_creature_exile_choice() {
+        let db = crate::cards();
+        for (seed, chooser, has_creatures) in [
+            (-8_205_921_500_048_146_322, 0, true),
+            (-6_735_598_306_725_131_740, 1, true),
+            (0, 1, false),
+        ] {
+            let mut game = Game::new(2, seed);
+            let caster = game.opponent(chooser);
+            let decoy = on_battlefield(&mut game, &db, "Greasefang, Okiba Boss", caster);
+            let (chosen, options) = if has_creatures {
+                let first = on_battlefield(&mut game, &db, "Professor of Symbology", chooser);
+                let second = on_battlefield(&mut game, &db, "Llanowar Elves", chooser);
+                (first, vec![first, second])
+            } else {
+                (decoy, Vec::new())
+            };
+            let add = |game: &mut Game, name, seat, zone| {
+                let id = game.create_obj(db.get(name).unwrap(), seat, Zone::Library);
+                game.move_to(id, zone);
+                id
+            };
+            let grave = add(&mut game, "Swamp", chooser, Zone::Graveyard);
+            let other_grave = add(&mut game, "Forest", caster, Zone::Graveyard);
+            let betrayal = add(&mut game, "Strategic Betrayal", caster, Zone::Stack);
+            Arc::make_mut(&mut game.stack).push(StackItem {
+                targets: vec![vec![Target::Player(chooser)]],
+                target_zcc: vec![vec![0]],
+                ..StackItem::spell(betrayal, caster)
+            });
+            let mut witness = BetrayalWitness { chooser, options, chosen, asked: 0 };
+
+            resolve_top(&mut game, &mut witness);
+
+            assert_eq!(witness.asked, usize::from(has_creatures));
+            assert_eq!(game.obj(grave).zone, Zone::Exile);
+            assert_eq!(game.obj(other_grave).zone, Zone::Graveyard);
+            assert!(game.player(chooser).graveyard.is_empty());
+            assert_eq!(game.obj(decoy).zone, Zone::Battlefield);
+            if has_creatures {
+                assert_eq!(game.obj(chosen).zone, Zone::Exile);
+                assert_eq!(game.obj(witness.options[1]).zone, Zone::Battlefield);
+                assert_eq!(game.player(chooser).sacrificed, 0);
+            }
+            assert!(game.resource_choice.is_none());
+        }
     }
 
     struct HallPayer {

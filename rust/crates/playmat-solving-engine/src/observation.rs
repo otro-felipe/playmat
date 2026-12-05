@@ -649,8 +649,13 @@ impl OptionView {
                 if let Some(context) = game.resource_choice.as_ref().filter(|context| {
                     context.chooser == seat && context.stage == ResourceStage::SelectAmount
                 }) {
-                    if let (Ok(amount), [ResourceCost::Exile { reduction, .. }]) = (usize::try_from(*value), context.costs.as_slice()) {
-                        choice.choice_cost = Some(ResourceCost::Exile { amount: Some(amount), reduction: reduction.for_amount(amount) });
+                    if let (Ok(amount), [ResourceCost::Exile { reduction: Some(reduction), .. }]) =
+                        (usize::try_from(*value), context.costs.as_slice())
+                    {
+                        choice.choice_cost = Some(ResourceCost::Exile {
+                            amount: Some(amount),
+                            reduction: Some(reduction.for_amount(amount)),
+                        });
                     }
                 }
             }
