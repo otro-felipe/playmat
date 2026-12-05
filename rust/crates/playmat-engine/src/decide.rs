@@ -39,8 +39,8 @@ pub enum Query {
     PickTrigger { count: usize, triggers: Vec<(ObjId, String)> },
     /// ASK: yes or no
     YesNo { message: String },
-    /// CHOOSE_MODE: one of a modal spell's modes (by index)
-    ChooseMode { modes: Vec<usize> },
+    /// CHOOSE_MODE: a mode by index, or finish when the native prompt offers it
+    ChooseMode { modes: Vec<usize>, can_finish: bool },
     /// AMOUNT: a number between `min` and `max` (announcing X)
     Amount { min: i32, max: i32 },
     /// CHOOSE_CHOICE: one of some texts (a color of mana), answered as a string

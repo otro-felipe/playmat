@@ -1699,6 +1699,16 @@ fn march_reports_the_announced_x_cost_and_redundant_exiles_before_spending_a_car
 }
 
 #[test]
+fn march_cannot_announce_x_below_every_legal_targets_mana_value() {
+    let result = march_fixture(2, json!({"kind":"exile","amount":1}), "Plains");
+    let trace = result["decisions"].as_array().unwrap();
+    let announcement = trace.iter().find(|row| row["rule_id"] == "choose-x").unwrap();
+    let amounts = announcement["options"].as_array().unwrap();
+    assert!(amounts.iter().all(|row| row["value"].as_i64().unwrap() >= 1));
+    assert!(amounts.iter().any(|row| row["value"] == 1));
+}
+
+#[test]
 fn march_reduces_two_generic_mana_and_keeps_the_colored_symbol() {
     let result = march_fixture(3, json!({"kind":"exile","amount":1}), "Plains");
     let trace = result["decisions"].as_array().unwrap();
@@ -1870,14 +1880,21 @@ fn the_repeat_guard_still_handles_equal_retries_within_one_target_selection() {
     assert_eq!(guard_response(&mut repeats, &game, 0, &target, &choose, &options), choose);
 }
 
-#[test]
-fn collective_brutality_can_target_the_same_opponent_from_two_selected_modes() {
+fn collective_brutality_fixture(mode_count: usize) -> serde_json::Value {
     let brutality = "Collective Brutality";
     let creature = "Serrated Scorpion";
     let mut caster = resource_fixture_rules(&["Swamp"]);
     caster.push(resource_cast(brutality, 200, json!({"battlefield_count":{
         "filter":{"card":creature,"controller":"opponent"},"at_least":1
     }})));
+    for index in 0..mode_count {
+        caster.push(rule(&format!("choose-brutality-mode-{index}"), "mode", 200 - index as i32,
+            json!({"source_card":brutality}), json!({"type":"choose","index":index})));
+    }
+    if mode_count > 0 {
+        caster.push(rule("finish-brutality-modes", "mode", 100, json!({"source_card":brutality}),
+            json!({"type":"done"})));
+    }
     let mut defender = resource_fixture_rules(&["Swamp"]);
     defender.push(resource_cast(creature, 200, json!({})));
     let mut request = game_request(caster);
@@ -1887,7 +1904,33 @@ fn collective_brutality_can_target_the_same_opponent_from_two_selected_modes() {
     request["decks"][0]["main"] = json!({"Swamp":13,(brutality):6});
     request["decks"][1]["main"] = json!({"Swamp":13,(creature):6});
     request["rulesets"][1]["rules"] = json!(defender);
-    let game = simulate(request);
+    simulate(request)
+}
+
+#[test]
+fn collective_brutality_only_pays_for_the_number_of_selected_modes() {
+    for explicit_count in 0..=3 {
+        let game = collective_brutality_fixture(explicit_count);
+        let count = explicit_count.max(1);
+        let trace = game["decisions"].as_array().unwrap();
+        let cast = trace.iter().position(|d| d["rule_id"] == "Collective Brutality").expect("legal Escalate cast");
+        let announced: Vec<_> = trace.iter().skip(cast + 1).take_while(|d| d["decision"] != "priority").collect();
+        let prompts: Vec<_> = announced.iter().filter(|d| d["decision"] == "mode").collect();
+        assert!(prompts[0]["options"].as_array().unwrap().iter().all(|o| o["type"] != "done"));
+        assert!(prompts[1]["options"].as_array().unwrap().iter().any(|o| o["type"] == "done"));
+        let chosen: Vec<_> = prompts.iter().filter_map(|d| d["chosen"]["index"].as_u64()).collect();
+        assert_eq!(chosen, (0..count as u64).collect::<Vec<_>>());
+        assert_eq!(announced.iter().filter(|d| d["decision"] == "cards").count(), count - 1);
+        assert_eq!(prompts.last().unwrap()["chosen"]["type"] == "done", count < 3);
+        assert!(game["spell_mana_payments"].as_array().unwrap().iter().any(|p|
+            p["card"] == "Collective Brutality" && p["status"] == "paid"));
+    }
+}
+
+#[test]
+fn collective_brutality_can_target_the_same_opponent_from_two_selected_modes() {
+    let brutality = "Collective Brutality";
+    let game = collective_brutality_fixture(3);
     let trace = game["decisions"].as_array().unwrap();
     let cast = trace.iter().position(|d| d["rule_id"] == brutality).expect("one legal Escalate cast");
     let announced: Vec<_> = trace.iter().skip(cast + 1).take_while(|d| d["decision"] != "priority").collect();

@@ -494,7 +494,7 @@ impl<'a> Decider for Scripted<'a> {
                     }
                 }
             }
-            Query::ChooseMode { modes } => {
+            Query::ChooseMode { modes, .. } => {
                 if self.modes[seat].is_empty() {
                     return Answer::ModeDone;
                 }

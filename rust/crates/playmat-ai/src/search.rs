@@ -588,7 +588,10 @@ pub fn candidates(game: &Game, seat: Seat, q: &Query, quick: &Answer, width: usi
                 add(Answer::Bool(false));
             }
         }
-        Query::ChooseMode { modes } => {
+        Query::ChooseMode { modes, can_finish } => {
+            if *can_finish {
+                add(Answer::ModeDone);
+            }
             for m in modes {
                 add(Answer::Mode(*m));
             }

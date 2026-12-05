@@ -172,7 +172,7 @@ pub fn prompt(game: &Game, seat: Seat, q: &Query) -> Value {
                 "cardsView1": cards, "targets": targets, "min": 0, "max": 0,
                 "options": {"queryType": "PICK_ABILITY"}}})
         }
-        Query::ChooseMode { modes } => {
+        Query::ChooseMode { modes, can_finish } => {
             let item = game.unpaid.and_then(|at| game.stack.get(at)).or(game.resolving_item.as_ref());
             // a triggered ability going on the stack chooses its mode before it's there: named by its source
             let (item, r) = match (item, game.moding.as_ref()) {
@@ -184,6 +184,9 @@ pub fn prompt(game: &Game, seat: Seat, q: &Query) -> Value {
             for k in modes {
                 let text = texts.get(*k).cloned().unwrap_or_else(|| format!("Mode {}", k + 1));
                 choices.insert(format!("{r}sm{k}"), json!(text));
+            }
+            if *can_finish {
+                choices.insert("MD".into(), json!("Done"));
             }
             json!({"method": "GAME_CHOOSE_ABILITY", "data": {"choices": choices, "message": "Choose mode"}})
         }
@@ -311,12 +314,17 @@ mod tests {
             ability: Some((k, zcc)),
             ..playmat_engine::state::StackItem::spell(kavu, 0)
         });
-        let p = prompt(&game, 0, &Query::ChooseMode { modes: vec![0, 1] });
+        let p = prompt(&game, 0, &Query::ChooseMode { modes: vec![0, 1], can_finish: false });
         let choices = p["data"]["choices"].as_object().unwrap();
         let r = playmat_engine::replay::reference(&game, kavu);
         assert_eq!(choices[&format!("{r}sm0")], "discard a card. If you do, draw a card.");
         assert_eq!(choices[&format!("{r}sm1")], "exile up to one target card from a graveyard.");
         assert!(crate::ids::is_ref(&format!("{r}sm1")));
+        assert!(!choices.contains_key("MD"));
+
+        let optional = prompt(&game, 0, &Query::ChooseMode { modes: vec![1], can_finish: true });
+        assert_eq!(optional["data"]["choices"]["MD"], "Done");
+        assert!(crate::ids::is_ref("MD"));
     }
 
     /// The color of mana being made is a mana color choice, which the client's auto-pay answers

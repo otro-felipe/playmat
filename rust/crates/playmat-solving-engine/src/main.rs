@@ -895,7 +895,9 @@ fn legal_answers(game: &Game, query: &Query) -> Vec<Answer> {
             .collect(),
         Query::PickTrigger { count, .. } => (0..*count).map(Answer::Trigger).collect(),
         Query::YesNo { .. } => vec![Answer::Bool(false), Answer::Bool(true)],
-        Query::ChooseMode { modes } => modes.iter().copied().map(Answer::Mode).collect(),
+        Query::ChooseMode { modes, can_finish } => {
+            modes.iter().copied().map(Answer::Mode).chain(can_finish.then_some(Answer::ModeDone)).collect()
+        }
         Query::Amount { min, max } => (*min..=(*max).min(min.saturating_add(63)))
             .map(Answer::Int)
             .collect(),

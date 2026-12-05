@@ -2327,6 +2327,24 @@ fn or_cost_payable(game: &Game, seat: Seat, id: ObjId, c: &CostDef) -> bool {
     matches!(c, CostDef::ManaCost { .. }) || can_pay_cost(game, seat, id, c)
 }
 
+fn available_spell_discards(game: &Game, seat: Seat, spell: ObjId, filter: &crate::card::Filter) -> usize {
+    game.player(seat)
+        .hand
+        .iter()
+        .filter(|card| **card != spell && game.filter_matches(filter, seat, Some(spell), **card))
+        .count()
+}
+
+/// A spell is already on the stack when its additional costs are paid.
+fn spell_resource_payable(game: &Game, seat: Seat, spell: ObjId, cost: &CostDef) -> bool {
+    match cost {
+        CostDef::ManaCost { .. } => true,
+        CostDef::DiscardCardCost { filter, amount } => available_spell_discards(game, seat, spell, filter) >= *amount,
+        CostDef::OrCost { costs } => costs.iter().any(|cost| spell_resource_payable(game, seat, spell, cost)),
+        cost => can_pay_cost(game, seat, spell, cost),
+    }
+}
+
 fn ability_mana_cost(costs: &[CostDef]) -> ManaCost {
     costs
         .iter()
@@ -2499,13 +2517,20 @@ fn castable(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> bool {
                         _ => true,
                     })
                 });
-            let ok = pays(game, def.cost.clone())
+            let x_floor = if !java && def.cost.x > 0 {
+                minimum_target_mana_value(game, seat, id, def).unwrap_or(0)
+            } else {
+                0
+            };
+            let mut base_cost = def.cost.clone();
+            base_cost.generic = base_cost.generic.saturating_add(x_floor.saturating_mul(base_cost.x));
+            let ok = pays(game, base_cost)
                 || evoke.is_some_and(|cost| pays(game, cost))
                 || alternative
                 // an alternate mana cost an effect set (`getCastSourceIdWithAlternateMana`): `ManaCosts.canPay`
                 // doesn't count the mana available, so it's playable whatever there is to pay with
                 || game.obj(id).pay_tax > 0
-                || free_cast_playable(game, seat, id, def, game.obj(id).zone)
+                || x_floor == 0 && free_cast_playable(game, seat, id, def, game.obj(id).zone)
                 || !java && def.abilities.iter().any(|ability| {
                     let AbilityDef::KickerAbility { cost, costs, .. } = ability else { return false };
                     // Mana restricted to kicked spells may fund a cast even when its non-kicked cost cannot be paid.
@@ -2534,7 +2559,13 @@ fn castable(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> bool {
             ok
         }
         // (mana among the other costs, a `CompositeCost`'s, isn't mana to Java's playable check)
-        && def.spell.costs.iter().all(|c| matches!(c, CostDef::ManaCost { .. }) || can_pay_cost(game, seat, id, c))
+        && def.spell.costs.iter().all(|c| {
+            if game.java_prompt_protocol {
+                or_cost_payable(game, seat, id, c)
+            } else {
+                spell_resource_payable(game, seat, id, c)
+            }
+        })
         && has_targets(game, seat, id, def)
 }
 
@@ -2600,8 +2631,9 @@ const EXILE_FROM_HAND_REDUCTION_PER_CARD: u32 = 2;
 fn exile_from_hand_reduced(game: &Game, seat: Seat, id: ObjId, def: &CardDef, mut cost: ManaCost) -> ManaCost {
     for a in &def.abilities {
         if let AbilityDef::ExileCardsFromHandAdjusterAbility { filter, .. } = a {
-            // (the card itself counts, still in hand)
-            let n = game.player(seat).hand.iter().filter(|c| game.filter_matches(filter, seat, Some(id), **c)).count();
+            let n = game.player(seat).hand.iter().filter(|c| {
+                (game.java_prompt_protocol || **c != id) && game.filter_matches(filter, seat, Some(id), **c)
+            }).count();
             cost.generic = cost.generic.saturating_sub(EXILE_FROM_HAND_REDUCTION_PER_CARD * n as u32);
         }
     }
@@ -3186,6 +3218,24 @@ fn spectacle(game: &Game, seat: Seat, id: ObjId) -> Option<(usize, CardDef)> {
     let (k, def) = game.obj(id).def.spectacle()?;
     (game.condition_holds(Some(&Condition::OpponentsLostLife), seat, id) && castable(game, seat, id, &def))
         .then_some((k, def))
+}
+
+/// The smallest X that allows a mandatory permanent target with mana value X or less (March).
+fn minimum_target_mana_value(game: &Game, seat: Seat, spell: ObjId, def: &CardDef) -> Option<u32> {
+    if !def.spell.modes.is_empty() {
+        return None;
+    }
+    let [target] = def.spell.targets.as_slice() else { return None };
+    let TargetDef::TargetPermanent { filter, min: 1, x_count: false, count: None, .. } = target else { return None };
+    let bounded_by_x = |pred: &Pred| matches!(pred, Pred::ManaValueX { cmp: Cmp::OrLess, ability: false });
+    if !filter.0.iter().any(bounded_by_x) {
+        return None;
+    }
+    let mut candidates = target.clone();
+    if let TargetDef::TargetPermanent { filter, .. } = &mut candidates {
+        filter.0.retain(|pred| !bounded_by_x(pred));
+    }
+    possible_targets(game, seat, &candidates, Some(spell)).1.into_iter().map(|id| game.mana_value(id)).min()
 }
 
 /// Whether the spell has its targets: for a modal spell, whether some mode does.
@@ -6037,12 +6087,17 @@ fn cast_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, free
     game.obj_mut(id).phyrexian_paid = phyrexian_life / 2;
     // X: `announceX` (AMOUNT) asks until an answer is in range; X's mana is then generic
     if cost.x > 0 {
-        let q = Query::Amount { min: 0, max: i32::MAX };
+        let min = if game.java_prompt_protocol {
+            0
+        } else {
+            minimum_target_mana_value(game, seat, id, &def).unwrap_or(0) as i32
+        };
+        let q = Query::Amount { min, max: i32::MAX };
         let payment = spell_x_payment(game, seat, id, &def, &cost);
         let previous = game.spell_x_payment.replace(payment);
         let x = loop {
             match ask(game, d, seat, &q) {
-                Answer::Int(n) if n >= 0 => break Some(n),
+                Answer::Int(n) if n >= min => break Some(n),
                 Answer::Stop => break None,
                 _ => {}
             }
@@ -6067,6 +6122,17 @@ fn cast_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, free
                 max = (*more).min(n);
             }
         }
+        if !game.java_prompt_protocol {
+            for ability in &def.abilities {
+                let AbilityDef::EscalateAbility { cost, .. } = ability else { continue };
+                if let [CostDef::DiscardCardCost { filter, amount }] = cost.as_slice() {
+                    if *amount > 0 {
+                        let additional_modes = available_spell_discards(game, seat, id, filter) / amount;
+                        max = max.min(1 + additional_modes);
+                    }
+                }
+            }
+        }
         // (an X-count target is an adjuster's, added after the mode is chosen: Heliod's Intervention's mode has none
         // to check yet)
         let possible = |game: &Game, k: usize| {
@@ -6081,7 +6147,11 @@ fn cast_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, free
                     break;
                 }
                 let previous = game.spell_mode_payment.replace((id, cost.clone()));
-                let answer = ask(game, d, seat, &Query::ChooseMode { modes: available.clone() });
+                let query = Query::ChooseMode {
+                    modes: available.clone(),
+                    can_finish: !game.java_prompt_protocol && modes.len() >= min,
+                };
+                let answer = ask(game, d, seat, &query);
                 game.spell_mode_payment = previous;
                 match answer {
                     Answer::Mode(k) if available.contains(&k) => {
@@ -7108,7 +7178,11 @@ fn choose_ability_modes(
                     break 'choose;
                 }
                 let can_end = selected.len() >= count.min || (count.none && selected.is_empty());
-                match ask(game, d, seat, &Query::ChooseMode { modes: available.clone() }) {
+                let query = Query::ChooseMode {
+                    modes: available.clone(),
+                    can_finish: !game.java_prompt_protocol && can_end,
+                };
+                match ask(game, d, seat, &query) {
                     Answer::Mode(k) if available.contains(&k) => {
                         selected.push(k);
                         break;
@@ -23527,7 +23601,8 @@ fn check_state_and_triggered(game: &mut Game, d: &mut dyn Decider) -> bool {
                             break None;
                         }
                         game.moding = Some(t.clone());
-                        let answer = ask(game, d, seat, &Query::ChooseMode { modes: available.clone() });
+                        let query = Query::ChooseMode { modes: available.clone(), can_finish: false };
+                        let answer = ask(game, d, seat, &query);
                         game.moding = None;
                         match answer {
                             Answer::Mode(k) if available.contains(&k) => break Some(k),
@@ -27351,6 +27426,41 @@ mod tests {
         let id = game.create_obj(db.get(name).unwrap_or_else(|| panic!("missing fixture card {name}")), 0, Zone::Library);
         game.move_to(id, Zone::Hand);
         id
+    }
+
+    #[test]
+    fn bitter_triumph_cannot_discard_itself_or_spend_life_it_does_not_have() {
+        let db = crate::cards();
+        let mut game = mana_fixture(0);
+        game.player_mut(0).life = 2;
+        on_battlefield(&mut game, &db, "Serrated Scorpion", 1);
+        on_battlefield(&mut game, &db, "Swamp", 0);
+        on_battlefield(&mut game, &db, "Swamp", 0);
+        let triumph = mana_card_in_hand(&mut game, &db, "Bitter Triumph");
+        assert!(!playable(&game, 0).contains(&triumph));
+        game.player_mut(0).life = 3;
+        assert!(playable(&game, 0).contains(&triumph), "paying all three life is legal");
+        game.player_mut(0).life = 2;
+        mana_card_in_hand(&mut game, &db, "Swamp");
+        assert!(playable(&game, 0).contains(&triumph), "another card can be discarded");
+    }
+
+    #[test]
+    fn march_preview_requires_enough_mana_for_a_legal_target_and_thalias_tax() {
+        let db = crate::cards();
+        let mut game = mana_fixture(0);
+        on_battlefield(&mut game, &db, "Serrated Scorpion", 1);
+        on_battlefield(&mut game, &db, "Plains", 0);
+        let march = mana_card_in_hand(&mut game, &db, "March of Otherworldly Light");
+        assert!(!playable(&game, 0).contains(&march), "targeting Scorpion needs at least X=1");
+        on_battlefield(&mut game, &db, "Plains", 0);
+        assert!(playable(&game, 0).contains(&march));
+        on_battlefield(&mut game, &db, "Thalia, Guardian of Thraben", 0);
+        assert!(!playable(&game, 0).contains(&march), "Thalia adds one generic to the legal proposal");
+        mana_card_in_hand(&mut game, &db, "Plains");
+        assert!(!playable(&game, 0).contains(&march), "the land in hand is not white");
+        mana_card_in_hand(&mut game, &db, "Portable Hole");
+        assert!(playable(&game, 0).contains(&march), "one eligible pitch pays both generic mana");
     }
 
     #[derive(Default)]
