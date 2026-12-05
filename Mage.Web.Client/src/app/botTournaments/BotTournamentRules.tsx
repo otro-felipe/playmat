@@ -110,14 +110,17 @@ function sameJson(a: unknown, b: unknown): boolean {
 }
 
 function ruleDiff(current: Rule[], before: Rule[]) {
-  const indexOf = (items: Rule[]) => new Map(items.map((item, index) => [item.id ?? item.archetype ?? String(index), { item, index }]));
+  const indexOf = (items: Rule[]) => new Map(items.map((item, index) => [item.id ?? item.archetype ?? String(index), item]));
   const next = indexOf(current);
   const prior = indexOf(before);
+  const beforeOrder = [...prior.keys()].filter((id) => next.has(id));
+  const afterOrder = [...next.keys()].filter((id) => prior.has(id));
+  const reordered = new Set(afterOrder.filter((id, index) => beforeOrder[index] !== id));
   return [...new Set([...next.keys(), ...prior.keys()])].flatMap((id) => {
     const from = prior.get(id);
     const to = next.get(id);
-    const item = to?.item ?? from?.item;
-    if (!item || (from && to && from.index === to.index && sameJson(from.item, to.item))) return [];
+    const item = to ?? from;
+    if (!item || (from && to && !reordered.has(id) && sameJson(from, to))) return [];
     return [{ id, item, kind: from && to ? 'changed' as const : from ? 'removed' as const : 'added' as const }];
   });
 }
@@ -136,10 +139,14 @@ function VersionDelta({ current, previous }: { current: FrozenVersion; previous:
   const groups = (['rules', 'profiles', 'sideboard'] as const).map((key) =>
     [key, ruleDiff(current.ruleset[key] ?? [], previous.ruleset[key] ?? [])] as const);
   const cards = (['main', 'sideboard'] as const).map((key) => [key, cardDiff(current.deck[key], previous.deck[key])] as const);
-  const count = [...groups, ...cards].reduce((total, [, items]) => total + items.length, 0);
+  const changes = [...groups.flatMap(([, items]) => items.map(({ kind }) => kind)),
+    ...cards.flatMap(([, items]) => items.map(({ count }) => count > 0 ? 'added' as const : 'removed' as const))];
   return <details className={styles.delta}>
-    <summary>{t('botCup.changes')} <small>{count}</small></summary>
-    {!count && <p>{t('botCup.noChanges')}</p>}
+    <summary>{t('botCup.changes')}{(['added', 'removed', 'changed'] as const).map((kind) => {
+      const count = changes.filter((change) => change === kind).length;
+      return count > 0 && <small key={kind} data-change={kind}>{t(`botCup.change.${kind}`)} {count}</small>;
+    })}</summary>
+    {!changes.length && <p>{t('botCup.noChanges')}</p>}
     {groups.map(([group, items]) => items.length > 0 && <div key={group}>
       <strong>{t(`botCup.${group}`)}</strong>
       <ul>{items.map(({ id, item, kind }) => <li key={id}>
@@ -147,7 +154,7 @@ function VersionDelta({ current, previous }: { current: FrozenVersion; previous:
       </li>)}</ul>
     </div>)}
     {cards.map(([zone, items]) => items.length > 0 && <div key={zone}>
-      <strong>{t(zone === 'main' ? 'decklist.group.all' : 'decklist.group.sideboard')}</strong>
+      <strong>{t(zone === 'main' ? 'botCup.mainDeck' : 'botCup.deckSideboard')}</strong>
       <ul>{items.map(({ name, count: delta }) => <li key={name}>
         <span data-change={delta > 0 ? 'added' : 'removed'}>{delta > 0 ? '+' : '−'}{Math.abs(delta)}</span> <CardPreviewName card={{ name }} />
       </li>)}</ul>

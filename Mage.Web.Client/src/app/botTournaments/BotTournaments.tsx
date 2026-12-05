@@ -11,11 +11,12 @@ import { ArchetypeMark } from '../ui/Archetype';
 import { Button } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
 import {
-  botGameUrl, botTournamentApi, botTournamentPath, ownedBotsApi, publishedRoundPath, roundEndpoint,
-  tournamentEndpoint, tournamentUrl, type Entry, type FrozenRound, type GameSummary, type OwnedBot, type RoundSummary,
+  botGameUrl, botTournamentApi, botTournamentPath, normalizeRound, ownedBotsApi, publishedRoundPath, roundEndpoint,
+  tournamentEndpoint, tournamentUrl, type Entry, type FrozenRoundResponse, type GameSummary, type OwnedBot, type RoundSummary,
   type TournamentDetail, type TournamentSummary, type Viewer,
 } from './botTournamentApi';
 import { FrozenVersions } from './BotTournamentRules';
+import { CardWinrates, RoundPairings } from './BotRoundStatistics';
 import { BotPublisher } from './BotPublisher';
 import styles from './BotTournaments.module.css';
 
@@ -115,8 +116,11 @@ export function BotTournamentsScreen() {
       {list.data.tournaments.length ? <ul className={styles.catalog}>
         {list.data.tournaments.map((cup) => <li key={cup.id}>
           <Link className={styles.tournamentLink} to={tournamentUrl(cup.id)}>
-            <div><strong>{cup.name}</strong><p><Format cup={cup} /></p></div>
-            <TournamentStatus cup={cup} /><ArrowUpRight aria-hidden="true" size={18} />
+            <div><strong>{cup.name}</strong>{!!cup.winners?.length && <p className={styles.catalogWinner}>
+              <Trophy size={15} aria-hidden="true" />
+              {t(cup.winners.length === 1 ? 'botCup.winner' : 'botCup.winners', { names: cup.winners.map(({ name }) => name).join(', ') })}
+            </p>}</div>
+            <ArrowUpRight aria-hidden="true" size={18} />
           </Link>
         </li>)}
       </ul> : <p>{t('botCup.empty')}</p>}
@@ -222,8 +226,7 @@ function RoundGames({ cup, round }: { cup: TournamentDetail; round: RoundSummary
   const entries = [...new Map<string, GameSummary>(
     (games.data?.pages ?? []).flatMap((page) => page.games.map((item) => [item.id, item])),
   ).values()];
-  return <section className={styles.panel}>
-    <h2>{t('botCup.games')}</h2>
+  return <div className={styles.replayHistory}>
     {!games.data ? <LoadState error={games.error} retry={() => void games.refetch()} /> : <>
       {entries.length ? <ul className={styles.games}>{entries.map((game) => {
         const gameLabel = <>
@@ -243,38 +246,48 @@ function RoundGames({ cup, round }: { cup: TournamentDetail; round: RoundSummary
       {games.hasNextPage && <div><Button busy={games.isFetchingNextPage} onClick={() => void games.fetchNextPage()}>{t('botCup.moreGames')}</Button></div>}
       {games.isFetchNextPageError && <p role="alert">{games.error?.message}</p>}
     </>}
-  </section>;
+  </div>;
+}
+
+function RoundGameHistory({ cup, round }: { cup: TournamentDetail; round: RoundSummary }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const history = useRef<HTMLButtonElement>(null);
+  return <>
+    <Button ref={history} onClick={() => setOpen(true)}>{t('botCup.games')}</Button>
+    <Dialog open={open} onOpenChange={setOpen} title={t('botCup.games')} width="lg" returnFocusRef={history}>
+      {open && <RoundGames cup={cup} round={round} />}
+    </Dialog>
+  </>;
 }
 
 function TournamentRound({ cup, round }: { cup: TournamentDetail; round: RoundSummary }) {
   const t = useT();
   const data = useQuery({
     queryKey: ['bot-round', cup.id, round.number],
-    queryFn: ({ signal }) => request<FrozenRound>(roundEndpoint(cup.id, round.number), undefined, signal),
+    queryFn: async ({ signal }) => normalizeRound(await request<FrozenRoundResponse>(roundEndpoint(cup.id, round.number), undefined, signal)),
     refetchInterval: round.status === 'running' ? 5000 : false,
   });
   const previous = useQuery({
     queryKey: ['bot-round', cup.id, round.number - 1],
-    queryFn: ({ signal }) => request<FrozenRound>(roundEndpoint(cup.id, round.number - 1), undefined, signal),
-    enabled: round.number > 1 && cup.source !== 'local',
+    queryFn: async ({ signal }) => normalizeRound(await request<FrozenRoundResponse>(roundEndpoint(cup.id, round.number - 1), undefined, signal)),
+    enabled: cup.rounds.some(({ number }) => number === round.number - 1) && (cup.source !== 'local' || !!data.data?.versions.length),
   });
   if (!data.data) return <LoadState error={data.error} retry={() => void data.refetch()} />;
   const versions = data.data.versions;
   const names = new Map([...cup.entries, ...versions].map(({ botId, name }) => [botId, name]));
   return <>
-    <div className={styles.roundMeter}>
-      <progress max={Math.max(1, round.totalJobs)} value={round.completedJobs}
-        aria-label={t('botCup.progress', { count: round.completedJobs, total: round.totalJobs })} />
-      <span>{t('botCup.progress', { count: round.completedJobs, total: round.totalJobs })}</span>
+    <div className={styles.sectionHead}>
+      <div className={styles.roundMeter}>
+        <progress max={Math.max(1, round.totalJobs)} value={round.completedJobs}
+          aria-label={t('botCup.progress', { count: round.completedJobs, total: round.totalJobs })} />
+        <span>{t('botCup.progress', { count: round.completedJobs, total: round.totalJobs })}</span>
+      </div>
+      <RoundGameHistory cup={cup} round={round} />
     </div>
-    {!!data.data.pairings.length && <section className={styles.panel}>
-      <h2>{t('botCup.pairings')}</h2>
-      <ul className={styles.pairings}>{data.data.pairings.map((pair) => <li key={`${pair.a}|${pair.b}`}>
-        <strong>{names.get(pair.a) ?? pair.a}</strong><span>{pair.aWins}–{pair.bWins}{pair.draws > 0 ? ` (${pair.draws})` : ''}</span>
-        <strong>{names.get(pair.b) ?? pair.b}</strong>
-      </li>)}</ul>
-    </section>}
-    <RoundGames cup={cup} round={round} />
+    {!!data.data.pairings.length && <RoundPairings bestOf={cup.bestOf} pairings={data.data.pairings} names={names} />}
+    {!!data.data.pairings.length && (data.data.cardWinratesAvailable ?? (cup.source === 'local' && versions.length > 0)) &&
+      <CardWinrates tournamentId={cup.id} roundNumber={round.number} pairings={data.data.pairings} names={names} />}
     {(versions.length > 0 || cup.source !== 'local') && <FrozenVersions versions={versions} previous={previous.data?.versions} />}
   </>;
 }
@@ -306,15 +319,13 @@ export function BotTournamentScreen() {
       </time>
     </p>}
     {cup.viewer?.isAdmin && (cup.status === 'draft' || cup.status === 'open') && <ManageRegistration cup={cup} />}
-    {cup.status === 'finished' && !!cup.standings.length && <FinalStandings standings={cup.standings} />}
-    {round ? <>
-      <nav aria-label={t('botCup.rounds')} className={styles.rounds}>
+    {round && <nav aria-label={t('botCup.rounds')} className={styles.rounds}>
         {cup.rounds.map((item) => <Link key={item.number} to={publishedRoundPath(cup.id, item.number)}
           aria-current={item.number === round.number ? 'page' : undefined}>
           {item.kind === 'final' ? t('botCup.final') : t('botCup.round', { number: item.number })}
         </Link>)}
-      </nav>
-      <TournamentRound key={round.number} cup={cup} round={round} />
-    </> : <p className={styles.muted}>{t('botCup.roundEmpty')}</p>}
+      </nav>}
+    {cup.status === 'finished' && (!round || round.kind === 'final') && !!cup.standings.length && <FinalStandings standings={cup.standings} />}
+    {round ? <TournamentRound key={round.number} cup={cup} round={round} /> : <p className={styles.muted}>{t('botCup.roundEmpty')}</p>}
   </Frame>;
 }

@@ -14,6 +14,7 @@ export type TournamentStatus = 'draft' | 'open' | 'running' | 'preparing' | 'fin
 export type TournamentSummary = {
   id: string; name: string; capacity: number; entryCount: number; matchesPerPair: number; bestOf: number; status: TournamentStatus;
   source?: 'local' | 'server';
+  winners?: Pick<Entry, 'botId' | 'name' | 'archetype'>[];
 };
 export type RoundSummary = {
   number: number; kind: 'practice' | 'final'; status: string; completedJobs: number; totalJobs: number;
@@ -33,10 +34,36 @@ export type Rule = {
 } & Record<string, unknown>;
 export type Ruleset = { id: string; version: string | number; rules?: Rule[]; sideboard?: Rule[]; profiles?: Rule[] };
 export type FrozenVersion = Entry & {
-  number: number; versionId: string; sha256?: string; deck: { main: Count[]; sideboard: Count[] }; ruleset: Ruleset;
+  number: number | string; versionId: string; sha256?: string; deck: { main: Count[]; sideboard: Count[] }; ruleset: Ruleset;
 };
-type Pairing = { a: string; b: string; aWins: number; bWins: number; draws: number; completed: number; total: number };
-export type FrozenRound = Pick<RoundSummary, 'number' | 'kind' | 'status'> & { versions: FrozenVersion[]; pairings: Pairing[] };
+export type Pairing = {
+  a: string; b: string; aWins: number; bWins: number; draws: number; completed: number; total: number;
+  games?: { aWins: number; bWins: number; draws: number };
+};
+type DeckZoneResponse = Count[] | Record<string, number>;
+type FrozenVersionResponse = Omit<FrozenVersion, 'deck' | 'number'> & {
+  number?: number | string;
+  versionNumber?: number | string;
+  deck: { main: DeckZoneResponse; sideboard: DeckZoneResponse };
+};
+export type FrozenRound = Pick<RoundSummary, 'number' | 'kind' | 'status'> & {
+  versions: FrozenVersion[]; pairings: Pairing[]; cardWinratesAvailable?: boolean;
+};
+export type FrozenRoundResponse = Omit<FrozenRound, 'versions'> & { versions: FrozenVersionResponse[] };
+
+export function normalizeRound({ versions, ...round }: FrozenRoundResponse): FrozenRound {
+  const counts = (zone: DeckZoneResponse) => Array.isArray(zone) ? zone : Object.entries(zone).map(([name, count]) => ({ name, count }));
+  return { ...round, versions: versions.map(({ number, versionNumber, deck, ...version }) => ({
+    ...version, number: number ?? versionNumber ?? version.ruleset.version,
+    deck: { main: counts(deck.main), sideboard: counts(deck.sideboard) },
+  })) };
+}
+
+export type GameOutcomes = { wins: number; losses: number; draws: number };
+export type CardWinratePage = {
+  cards: { name: string; with: GameOutcomes; without: GameOutcomes; unknown?: GameOutcomes }[];
+  nextCursor: string | null;
+};
 export type GameBot = { id: string; name: string; archetype?: string; versionId?: string };
 type ReplayEncoding = 'zstd' | 'gzip';
 export type PageArtifact = {
