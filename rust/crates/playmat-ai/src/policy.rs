@@ -80,7 +80,6 @@ impl Policy {
     pub fn answer(&mut self, game: &Game, seat: Seat, q: &Query) -> Answer {
         match q {
             Query::Priority { playable } => {
-                self.tried_blockers.clear();
                 let playable = self.playable(game, seat, playable);
                 let a = self.priority(game, seat, &playable);
                 self.played(&a);
@@ -131,6 +130,8 @@ impl Policy {
 
     /// The playable objects less those that came straight back last time. Call once per priority question.
     pub fn playable(&mut self, game: &Game, seat: Seat, playable: &[ObjId]) -> Vec<ObjId> {
+        self.tried_blockers.clear();
+        self.blocker = None;
         let now = progress(game, seat);
         match self.last.take() {
             Some((before, Some(played))) if before == now => self.banned.push(played),
@@ -1005,6 +1006,31 @@ fn loyalty_ability(game: &Game, seat: Seat, source: ObjId, abilities: &[usize]) 
 mod tests {
     use super::*;
     use crate::duel::{new_duel, Deck};
+
+    #[test]
+    fn another_priority_window_releases_a_blocker_for_later_combats() {
+        let db = playmat_engine::cards();
+        let mut game = Game::new(2, 0);
+        game.active = Some(1);
+        let attacker = game.create_obj(db.get("Serrated Scorpion").unwrap(), 1, Zone::Hand);
+        let blocker = game.create_obj(db.get("Sheoldred, the Apocalypse").unwrap(), 0, Zone::Hand);
+        game.move_to(attacker, Zone::Battlefield);
+        game.move_to(blocker, Zone::Battlefield);
+        game.obj_mut(attacker).attacking = Some(0);
+
+        let mut policy = Policy::version(2);
+        let block = Query::Blockers { creatures: vec![blocker] };
+        game.step = Some(Step::DeclareBlockers);
+        assert_eq!(policy.answer(&game, 0, &block), Answer::Obj(blocker));
+        assert_eq!(policy.answer(&game, 0, &block), Answer::Bool(true));
+
+        game.step = Some(Step::BeginCombat);
+        let playable = policy.playable(&game, 0, &[]);
+        assert_eq!(policy.priority(&game, 0, &playable), Answer::Bool(false));
+
+        game.step = Some(Step::DeclareBlockers);
+        assert_eq!(policy.answer(&game, 0, &block), Answer::Obj(blocker));
+    }
 
     #[test]
     fn the_ai_can_skip_a_menace_block_but_completes_one_in_progress() {
