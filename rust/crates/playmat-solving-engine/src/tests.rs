@@ -159,6 +159,7 @@ fn native_replay_preserves_conditional_mana_payments() {
 #[test]
 fn repeated_inert_replacement_acknowledgements_do_not_stop_the_game() {
     let mut repeats = Repeats::default();
+    let game = Game::new(2, 7);
     let acknowledgement = Query::Choice {
         message: "Choose a replacement effect to apply first".into(),
         choices: Vec::new(),
@@ -169,10 +170,10 @@ fn repeated_inert_replacement_acknowledgements_do_not_stop_the_game() {
     };
     let answer = Answer::Text(String::new());
     for _ in 0..3 {
-        assert_eq!(guard_response(&mut repeats, 0, &acknowledgement, &answer, &[answer.clone()]), answer);
+        assert_eq!(guard_response(&mut repeats, &game, 0, &acknowledgement, &answer, &[answer.clone()]), answer);
     }
-    assert_eq!(guard_response(&mut repeats, 0, &genuine_choice, &answer, &[answer.clone()]), answer);
-    assert_eq!(guard_response(&mut repeats, 0, &genuine_choice, &answer, &[answer.clone()]), Answer::Stop);
+    assert_eq!(guard_response(&mut repeats, &game, 0, &genuine_choice, &answer, &[answer.clone()]), answer);
+    assert_eq!(guard_response(&mut repeats, &game, 0, &genuine_choice, &answer, &[answer.clone()]), Answer::Stop);
 }
 
 fn rule(
@@ -1138,37 +1139,47 @@ fn ruleset_bots_crew_after_greasefang_resolves_before_declaring_attackers() {
     let fang = "Greasefang, Okiba Boss";
     let parhelion = "Parhelion II";
     let land = "Caves of Koilos";
+    let spare = "Savannah Lions";
     let keep = rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"}));
     let mut request = game_request(vec![keep.clone()]);
-    request["seed"] = json!(1);
+    request["seed"] = json!(46);
     request["first"] = json!(1);
-    request["turn_cap"] = json!(7);
+    request["turn_cap"] = json!(9);
     request["decks"][0]["main"] = json!({"Island":60});
     // Oversample fixture components so the real engine can draw and execute the combo quickly.
-    request["decks"][1]["main"] = json!({"Caves of Koilos":30,"Greasefang, Okiba Boss":10,"Parhelion II":10,"Thoughtseize":10});
+    request["decks"][1]["main"] = json!({
+        (land):26, (fang):8, (parhelion):8, "Thoughtseize":8, (spare):10,
+    });
     let main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN"});
     request["rulesets"][1]["rules"] = json!([
         keep,
         rule("land", "priority", 200, main.clone(), json!({"type":"choose","card":land,"zone":"hand","pick":"first"})),
         rule("seize", "priority", 190,
              json!({"all":[main.clone(),{"hand_has":parhelion}]}),
-             json!({"type":"choose","card":"Thoughtseize","pick":"first"})),
+             json!({"type":"choose","card":"Thoughtseize","zone":"hand","pick":"first"})),
         rule("myself", "target", 100, json!({"source_card":"Thoughtseize"}), json!({"type":"choose","player":"self"})),
         rule("discard", "cards", 100, json!({"source_card":"Thoughtseize"}),
              json!({"type":"choose","card":parhelion,"controller":"self","pick":"first"})),
         rule("fang", "priority", 195,
-             json!({"all":[main,{"graveyard_count":{"filter":{"controller":"self","card":parhelion},"at_least":1}}]}),
-             json!({"type":"choose","card":fang,"pick":"first"})),
+             json!({"all":[main.clone(),{"graveyard_count":{"filter":{"controller":"self","card":parhelion},"at_least":1}}]}),
+             json!({"type":"choose","card":fang,"zone":"hand","pick":"first"})),
+        rule("cast-spare", "priority", 180, main,
+             json!({"type":"choose","card":spare,"zone":"hand","pick":"first"})),
         rule("return", "target", 100, json!({"source_card":fang}), json!({"type":"choose","card":parhelion,"pick":"first"})),
         rule("crew", "priority", 100,
              json!({"your_turn":true,"step":"BEGIN_COMBAT","stack_empty":true,
                     "not":{"battlefield_count":{"filter":{"controller":"self","card":parhelion,"type":"Creature"},"at_least":1}}}),
              json!({"type":"choose","card":parhelion,"zone":"battlefield","controller":"self","pick":"first"})),
+        rule("crew-with-fang", "cards", 100, json!({"source_card":parhelion}),
+             json!({"type":"choose","card":fang,"zone":"battlefield","pick":"first"})),
         rule("attack", "attackers", 100, json!({}),
              json!({"type":"choose","card":parhelion,"zone":"battlefield","controller":"self","pick":"first"})),
+        rule("finish-attack", "attackers", 90,
+             json!({"battlefield_count":{"filter":{"controller":"self","card":parhelion,"attacking":true},"at_least":1}}),
+             json!({"type":"done"})),
     ]);
 
-    let result = simulate(request);
+    let result = simulate(request.clone());
     let decisions = result["decisions"].as_array().unwrap();
     let return_index = decisions.iter().position(|d| d["rule_id"] == "return")
         .expect("Greasefang offers Parhelion in the graveyard as a reanimation target");
@@ -1187,6 +1198,19 @@ fn ruleset_bots_crew_after_greasefang_resolves_before_declaring_attackers() {
     assert_eq!(attack["turn"], crew["turn"]);
     assert_eq!(attack["step"], "DECLARE_ATTACKERS");
     assert_eq!(attack["chosen"]["card"], parhelion);
+    let payment: Vec<_> = decisions[crew_index + 1..attack_index].iter().filter(|row| {
+        row["decision"] == "cards" && row["observation"]["source_card"] == parhelion
+    }).collect();
+    assert_eq!(payment[0]["rule_id"], "crew-with-fang");
+    assert_eq!(payment[0]["chosen"]["card"], fang);
+    assert!(payment.len() >= 2 && payment[1..].iter().all(|row| {
+        row["chosen"]["type"] == "decline" && row["guarded"] == false
+            && row["options"].as_array().unwrap().iter().any(|option| option["card"] == spare)
+    }), "confirming the satisfied payment must not force an extra creature: {:?}",
+        payment.iter().map(|row| (&row["chosen"], &row["guarded"])).collect::<Vec<_>>());
+    assert!(attack["observation"]["battlefield"].as_array().unwrap().iter().any(|card| {
+        card["card"] == spare && card["tapped"] == false
+    }), "the extra creature stays untapped after payment");
     assert!(decisions[crew_index + 1..attack_index].iter().any(|d| {
         d["seat"] == 0 && d["step"] == "BEGIN_COMBAT" && d["decision"] == "priority"
             && d["observation"]["stack"].as_array().is_some_and(Vec::is_empty)
@@ -1196,4 +1220,16 @@ fn ruleset_bots_crew_after_greasefang_resolves_before_declaring_attackers() {
         d["seat"] == 0 && d["turn"] == attack["turn"]
             && d["observation"]["own_life"].as_i64() == Some(life_before_attack - 13)
     }), "the attack deals five vehicle damage plus eight Angel damage");
+
+    request["rulesets"][1]["rules"].as_array_mut().unwrap().push(rule(
+        "crew-with-spare", "cards", 90, json!({"source_card":parhelion}),
+        json!({"type":"choose","card":spare,"zone":"battlefield","pick":"first"}),
+    ));
+    let explicit = simulate(request);
+    let decisions = explicit["decisions"].as_array().unwrap();
+    assert!(decisions.iter().any(|row| row["rule_id"] == "crew-with-spare" && row["chosen"]["card"] == spare));
+    let attack = decisions.iter().find(|row| row["rule_id"] == "attack").unwrap();
+    assert!(attack["observation"]["battlefield"].as_array().unwrap().iter().any(|card| {
+        card["card"] == spare && card["tapped"] == true
+    }), "an explicit ruleset choice may still tap the extra creature");
 }

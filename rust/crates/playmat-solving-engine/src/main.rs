@@ -389,7 +389,7 @@ impl GamePlayer<'_> {
         });
         let guarded = if let Some(query) = query {
             let answers: Vec<_> = allowed.iter().map(|option| option.answer.clone()).collect();
-            guard_response(&mut self.repeats, seat, query, &chosen, &answers)
+            guard_response(&mut self.repeats, game, seat, query, &chosen, &answers)
         } else {
             chosen.clone()
         };
@@ -626,9 +626,24 @@ fn decision_name(query: &Query) -> &'static str {
     }
 }
 
-fn guard_response(repeats: &mut Repeats, seat: Seat, query: &Query, chosen: &Answer, options: &[Answer]) -> Answer {
+fn guard_response(
+    repeats: &mut Repeats,
+    game: &Game,
+    seat: Seat,
+    query: &Query,
+    chosen: &Answer,
+    options: &[Answer],
+) -> Answer {
     // Playmat's settle_owed emits this notification once per applied replacement. It discards the reply.
     if matches!(query, Query::Choice { message, choices } if choices.is_empty() && message == "Choose a replacement effect to apply first") {
+        return chosen.clone();
+    }
+    // Crew and Saddle first commit any selected creatures, then finish on a round without new selections.
+    // Identical Done replies are legitimate after the power cost is covered.
+    if matches!(query, Query::Cards { required: false, .. })
+        && *chosen == Answer::Bool(false)
+        && game.creature_power_payment.is_some_and(|payment| payment.remaining <= 0)
+    {
         return chosen.clone();
     }
     repeats.guard(seat, query, chosen.clone(), options)

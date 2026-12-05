@@ -39,6 +39,8 @@ The engine supplies the effective power still owed when asking a seat to select 
 
 The integrated tests in `rust/crates/playmat-ai/tests/policies.rs` drive activation and resolution. They check `quick_crews_parhelion_with_greasefang_and_leaves_other_creatures_untapped`, `quick_crews_chariot_until_two_of_four_two_power_creatures_are_tapped`, `quick_counts_the_toughness_of_a_creature_that_crews_with_toughness`, `quick_saddles_fortune_without_tapping_extra_creatures` and `a_player_can_tap_more_creatures_after_meeting_the_crew_cost`.
 
+The ruleset runner accepts the repeated confirmations that commit and then finish a satisfied Crew or Saddle payment. A ruleset can still explicitly select an extra eligible creature. `ruleset_bots_crew_after_greasefang_resolves_before_declaring_attackers` verifies both paths through the ruleset runner and the actual attack. Local practice game `r1-c2-m2-g1`, decisions 144–145, exposed the extra tap.
+
 ## BOT-AC-009 — The quick policy uses free colorless mana for a generic cost
 
 When the remaining cost is entirely generic, the quick policy picks an offered free, unconditional colorless ability over its previous choice of a restricted mana ability with a life payment. A pending colored symbol preserves the choice of the colored ability. A human can select the life-paying ability whenever the engine offers it.
