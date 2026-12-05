@@ -1729,12 +1729,13 @@ fn x_amount_distinguishes_payable_numbers_and_optional_hand_exiles() {
     let trace = march["decisions"].as_array().unwrap();
     let announce = trace.iter().find(|d| d["rule_id"] == "choose-x").unwrap();
     let numbers = announce["options"].as_array().unwrap();
+    let at_x = |x| numbers.iter().find(|option| option["value"] == x).expect("expected announced X");
     assert_eq!(announce["observation"]["announcing_x"], true);
-    assert_eq!(numbers[1]["mana_affordable_without_reduction"], true);
-    assert_eq!(numbers[2]["mana_affordable_without_reduction"], false);
-    assert_eq!(numbers[2]["mana_affordable"], true);
-    assert_eq!(numbers[63]["value"], 63);
-    assert_eq!(numbers[63]["mana_affordable"], false);
+    assert_eq!(at_x(1)["mana_affordable_without_reduction"], true);
+    assert_eq!(at_x(2)["mana_affordable_without_reduction"], false);
+    assert_eq!(at_x(2)["mana_affordable"], true);
+    assert_eq!(numbers.len(), 64);
+    assert_eq!(numbers.last().unwrap()["mana_affordable"], false);
     let exile = trace.iter().find(|d| d["rule_id"] == "exile-useful-count").unwrap();
     assert!(exile["observation"].get("announcing_x").is_none());
 
@@ -1764,8 +1765,10 @@ fn x_payment_upper_bound_counts_painlands_without_assuming_damage_is_safe() {
         .find(|d| d["rule_id"] == "choose-x").unwrap();
     assert!(announce["observation"]["battlefield"].as_array().unwrap().iter()
         .any(|permanent| permanent["card"] == "Brushland" && permanent["tapped"] == false));
-    assert!(announce["options"][1].get("mana_affordable_without_reduction").is_none());
-    assert_eq!(announce["options"][63]["mana_affordable"], false);
+    let numbers = announce["options"].as_array().unwrap();
+    let one = numbers.iter().find(|option| option["value"] == 1).expect("X=1 is legal");
+    assert!(one.get("mana_affordable_without_reduction").is_none());
+    assert_eq!(numbers.last().unwrap()["mana_affordable"], false);
 }
 
 #[test]
