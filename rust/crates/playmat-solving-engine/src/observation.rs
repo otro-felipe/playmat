@@ -232,14 +232,7 @@ impl PublicCard {
             token: None,
             ward: None,
             ward_costs: Vec::new(),
-            types: def
-                .map(|def| {
-                    def.types
-                        .iter()
-                        .map(|ty| format!("{ty:?}").to_lowercase())
-                        .collect()
-                })
-                .unwrap_or_default(),
+            types: def.map(card_types).unwrap_or_default(),
             mana_value: def.map(CardDef::mana_value),
             power: None,
             toughness: None,
@@ -480,6 +473,38 @@ pub struct ModeView {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct HandCardView {
+    pub card_types: Vec<String>,
+    pub legendary: bool,
+    pub same_name_on_battlefield: usize,
+    pub same_name_on_battlefield_targeted_by_opponent: bool,
+}
+
+impl HandCardView {
+    fn current(game: &Game, seat: Seat, def: &CardDef) -> Self {
+        let mut same_name_on_battlefield = 0;
+        let mut targeted_by_opponent = false;
+        for id in game.battlefield.iter().copied().filter(|id| {
+            game.obj(*id).controller == seat && visible_name(game, seat, *id) == Some(def.name.as_str())
+        }) {
+            same_name_on_battlefield += 1;
+            targeted_by_opponent =
+                targeted_by_opponent || playmat_engine::rules::battlefield_targeted_by_opponent(game, id);
+        }
+        Self {
+            card_types: card_types(def),
+            legendary: def.supertypes.iter().any(|kind| kind.eq_ignore_ascii_case("legendary")),
+            same_name_on_battlefield,
+            same_name_on_battlefield_targeted_by_opponent: targeted_by_opponent,
+        }
+    }
+}
+
+fn card_types(def: &CardDef) -> Vec<String> {
+    def.types.iter().map(|kind| format!("{kind:?}").to_lowercase()).collect()
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct OptionView {
     pub id: String,
     #[serde(rename = "type")]
@@ -504,6 +529,8 @@ pub struct OptionView {
     pub additional_costs: Vec<ResourceCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choice_cost: Option<ResourceCost>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub hand: Option<HandCardView>,
     #[serde(skip)]
     pub answer: Answer,
 }
@@ -530,6 +557,7 @@ impl OptionView {
             mode: None,
             additional_costs: Vec::new(),
             choice_cost: None,
+            hand: None,
             answer,
         };
         match &choice.answer {
@@ -540,6 +568,14 @@ impl OptionView {
                 choice.controller = Some(relative(seat, object.controller));
                 if object.zone == Zone::Battlefield {
                     choice.battlefield = Some(PublicCard::object(game, seat, *id, combat));
+                }
+                if matches!(decision, "cards" | "bottom")
+                    && matches!(choice.answer, Answer::Obj(_))
+                    && object.zone == Zone::Hand
+                    && object.owner == seat
+                    && choice.card.is_some()
+                {
+                    choice.hand = Some(HandCardView::current(game, seat, &object.def));
                 }
                 if decision == "priority" && matches!(choice.answer, Answer::Obj(_))
                     && object.zone == Zone::Hand && object.controller == seat && choice.card.is_some()

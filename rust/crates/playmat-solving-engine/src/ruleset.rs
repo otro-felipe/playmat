@@ -585,6 +585,11 @@ pub struct Selector {
     mode: Option<ModeFilter>,
     additional_cost: Option<ResourceFilter>,
     choice_cost: Option<ResourceFilter>,
+    card_type: Option<String>,
+    legendary: Option<bool>,
+    same_name_on_battlefield_at_least: Option<usize>,
+    same_name_on_battlefield_at_most: Option<usize>,
+    same_name_on_battlefield_targeted_by_opponent: Option<bool>,
 }
 
 impl Selector {
@@ -596,6 +601,23 @@ impl Selector {
             && self.mode.as_ref().is_none_or(|filter| option.mode.as_ref().is_some_and(|mode| filter.matches(mode)))
             && self.additional_cost.as_ref().is_none_or(|filter| option.additional_costs.iter().any(|cost| filter.matches(cost)))
             && self.choice_cost.as_ref().is_none_or(|filter| option.choice_cost.as_ref().is_some_and(|cost| filter.matches(cost)))
+            && self.card_type.as_ref().is_none_or(|card_type| {
+                option.hand.as_ref().is_some_and(|hand| {
+                    hand.card_types.iter().any(|kind| kind.eq_ignore_ascii_case(card_type))
+                })
+            })
+            && self.legendary.is_none_or(|legendary| {
+                option.hand.as_ref().is_some_and(|hand| hand.legendary == legendary)
+            })
+            && self.same_name_on_battlefield_at_least.is_none_or(|minimum| {
+                option.hand.as_ref().is_some_and(|hand| hand.same_name_on_battlefield >= minimum)
+            })
+            && self.same_name_on_battlefield_at_most.is_none_or(|maximum| {
+                option.hand.as_ref().is_some_and(|hand| hand.same_name_on_battlefield <= maximum)
+            })
+            && self.same_name_on_battlefield_targeted_by_opponent.is_none_or(|targeted| {
+                option.hand.as_ref().is_some_and(|hand| hand.same_name_on_battlefield_targeted_by_opponent == targeted)
+            })
             && self
                 .card
                 .as_ref()
@@ -636,6 +658,11 @@ pub struct Response {
     mode: Option<ModeFilter>,
     additional_cost: Option<ResourceFilter>,
     choice_cost: Option<ResourceFilter>,
+    card_type: Option<String>,
+    legendary: Option<bool>,
+    same_name_on_battlefield_at_least: Option<usize>,
+    same_name_on_battlefield_at_most: Option<usize>,
+    same_name_on_battlefield_targeted_by_opponent: Option<bool>,
     option_id: Option<String>,
     pick: Option<String>,
 }
@@ -667,6 +694,11 @@ impl Response {
             && self.mode.is_none()
             && self.additional_cost.is_none()
             && self.choice_cost.is_none()
+            && self.card_type.is_none()
+            && self.legendary.is_none()
+            && self.same_name_on_battlefield_at_least.is_none()
+            && self.same_name_on_battlefield_at_most.is_none()
+            && self.same_name_on_battlefield_targeted_by_opponent.is_none()
             && self.option_id.is_none()
             && self.pick.is_none()
         {
@@ -700,6 +732,11 @@ impl Response {
             mode: self.mode.clone(),
             additional_cost: self.additional_cost.clone(),
             choice_cost: self.choice_cost.clone(),
+            card_type: self.card_type.clone(),
+            legendary: self.legendary,
+            same_name_on_battlefield_at_least: self.same_name_on_battlefield_at_least,
+            same_name_on_battlefield_at_most: self.same_name_on_battlefield_at_most,
+            same_name_on_battlefield_targeted_by_opponent: self.same_name_on_battlefield_targeted_by_opponent,
         };
         options
             .into_iter()

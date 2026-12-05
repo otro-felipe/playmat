@@ -7049,18 +7049,41 @@ fn stack_target_slots(game: &Game, item: &StackItem) -> Vec<bool> {
     if item.ability.is_some() || item.delayed.is_some() {
         return Vec::new();
     }
-    spell_target_defs(&game.obj(item.card).def, item)
-        .iter()
-        .map(|t| {
-            matches!(
-                t,
-                TargetDef::TargetSpell { .. }
-                    | TargetDef::TargetStackAbility { .. }
-                    | TargetDef::TargetStackObject { .. }
-                    | TargetDef::TargetTriggeredAbilityOrColorlessSpell
-            )
-        })
-        .collect()
+    spell_target_defs(&game.obj(item.card).def, item).iter().map(is_stack_target).collect()
+}
+
+fn is_stack_target(target: &TargetDef) -> bool {
+    matches!(
+        target,
+        TargetDef::TargetSpell { .. }
+            | TargetDef::TargetStackAbility { .. }
+            | TargetDef::TargetStackObject { .. }
+            | TargetDef::TargetTriggeredAbilityOrColorlessSpell
+    )
+}
+
+/// Whether a permanent is a current legal target of an opposing spell or ability on the stack.
+/// A counterspell can store the same object id for its target ability without targeting the permanent itself.
+pub fn battlefield_targeted_by_opponent(game: &Game, id: ObjId) -> bool {
+    let object = game.obj(id);
+    if object.zone != Zone::Battlefield {
+        return false;
+    }
+    game.stack.iter().filter(|item| item.controller != object.controller).any(|item| {
+        item_target_defs(game, item)
+            .iter()
+            .zip(&item.targets)
+            .zip(&item.target_zcc)
+            .any(|((definition, targets), zone_changes)| {
+                if is_stack_target(definition) {
+                    return false;
+                }
+                targets.iter().zip(zone_changes).any(|(target, zone_change)| {
+                    *target == Target::Obj(id)
+                        && target_legal(game, item.controller, definition, Some(item.card), *target, *zone_change)
+                })
+            })
+    })
 }
 
 /// `WardAbility`: the permanents the top of the stack targets whose controller is that object's opponent, each with

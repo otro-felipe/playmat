@@ -1455,3 +1455,95 @@ fn resources_do_not_treat_a_counterspell_tax_as_ward() {
     }).expect("Quench should actually ask the caster to pay its tax");
     assert!(ask["observation"].get("choice_context").is_none());
 }
+
+#[test]
+fn legendary_discard_keeps_the_backup_of_the_land_actually_targeted_by_field_of_ruin() {
+    use playmat_engine::state::{StackItem, Target};
+    use std::sync::Arc;
+
+    let db = playmat_engine::cards();
+    let mut game = Game::new(2, 0);
+    let add = |game: &mut Game, name, seat, to| {
+        let id = game.create_obj(db.get(name).unwrap(), seat, Zone::Library);
+        game.move_to(id, to);
+        id
+    };
+    let legend = "Takenuma, Abandoned Mire";
+    let other_legend = "Boseiju, Who Endures";
+    let backup = add(&mut game, legend, 0, Zone::Hand);
+    let nonlegendary = add(&mut game, "Mutavault", 0, Zone::Hand);
+    let absent = add(&mut game, other_legend, 0, Zone::Hand);
+    let same_name_creature = add(&mut game, "Thalia, Guardian of Thraben", 0, Zone::Hand);
+    let permanent = add(&mut game, legend, 0, Zone::Battlefield);
+    let nonlegendary_on_board = add(&mut game, "Mutavault", 0, Zone::Battlefield);
+    add(&mut game, "Thalia, Guardian of Thraben", 0, Zone::Battlefield);
+    add(&mut game, legend, 1, Zone::Battlefield);
+    add(&mut game, other_legend, 1, Zone::Battlefield);
+    let hidden = add(&mut game, legend, 1, Zone::Hand);
+    let field = add(&mut game, "Field of Ruin", 1, Zone::Graveyard);
+    let ability = game.obj(field).def.abilities.iter()
+        .position(|ability| ability.activated().is_some_and(|(_, _, targets, _, _)| !targets.is_empty()))
+        .expect("Field has a real targeted activated ability");
+    let set_target = |game: &mut Game, target| {
+        let mut pending = StackItem::spell(field, 1);
+        pending.ability = Some((ability, game.obj(field).zcc));
+        pending.targets = vec![vec![Target::Obj(target)]];
+        pending.target_zcc = vec![vec![game.obj(target).zcc]];
+        game.stack = Arc::new(vec![pending]);
+    };
+    let candidate = json!({"card_type":"Land","legendary":true,
+        "same_name_on_battlefield_at_least":1,"same_name_on_battlefield_at_most":1,
+        "same_name_on_battlefield_targeted_by_opponent":false});
+    let mut response = candidate.as_object().unwrap().clone();
+    response.insert("type".into(), json!("choose"));
+    let preference: ruleset::Rule = serde_json::from_value(rule(
+        "discard-redundant-legendary-land", "cards", 100,
+        json!({"has_option":candidate}), json!(response),
+    )).unwrap();
+    let choices = |game: &Game| {
+        [backup, nonlegendary, absent, same_name_creature].into_iter().enumerate().map(|(ordinal, id)| {
+            OptionView::new(game, 0, "cards", ordinal, Answer::Obj(id), None)
+        }).collect::<Vec<_>>()
+    };
+    let select = |game: &Game, options: &[OptionView]| {
+        let query = Query::Cards { objs: vec![backup, nonlegendary, absent, same_name_creature], required: true };
+        let observed = Observation::current(game, 0, 0, 0, false, Some(&query),
+            &BTreeMap::new(), &BTreeMap::new(), None);
+        if preference.when.matches(&observed, options) {
+            return preference.response.select(options, "cards").map(|choice| choice.answer.clone());
+        }
+        None
+    };
+
+    let normal = choices(&game);
+    assert_eq!(select(&game, &normal), Some(Answer::Obj(backup)));
+    let serialized = serde_json::to_value(&normal).unwrap();
+    assert_eq!(serialized[0]["legendary"], true);
+    assert_eq!(serialized[0]["card_types"], json!(["land"]));
+    assert_eq!(serialized[0]["same_name_on_battlefield"], 1);
+    assert_eq!(serialized[1]["legendary"], false);
+    assert_eq!(serialized[1]["same_name_on_battlefield"], 1);
+    assert_eq!(serialized[2]["same_name_on_battlefield"], 0);
+    assert_eq!(serialized[3]["card_types"], json!(["creature"]));
+
+    set_target(&mut game, permanent);
+    let targeted = choices(&game);
+    assert_eq!(select(&game, &targeted), None);
+    assert_eq!(serde_json::to_value(&targeted[0]).unwrap()["same_name_on_battlefield_targeted_by_opponent"], true);
+    set_target(&mut game, nonlegendary_on_board);
+    assert_eq!(select(&game, &choices(&game)), Some(Answer::Obj(backup)));
+
+    set_target(&mut game, permanent);
+    game.move_to(permanent, Zone::Exile);
+    game.move_to(permanent, Zone::Battlefield);
+    assert_eq!(select(&game, &choices(&game)), Some(Answer::Obj(backup)));
+
+    for (id, decision) in [(hidden, "cards"), (backup, "priority")] {
+        let option = OptionView::new(&game, 0, decision, 0, Answer::Obj(id), None);
+        let visible = serde_json::to_value(&option).unwrap();
+        assert!(visible.get("legendary").is_none());
+        assert!(visible.get("same_name_on_battlefield").is_none());
+        assert!(visible.get("same_name_on_battlefield_targeted_by_opponent").is_none());
+        assert!(visible.get("card_types").is_none());
+    }
+}
