@@ -2972,13 +2972,14 @@ class Translator:
         if (m := re.fullmatch(r'(\w+\.[A-Z][A-Z0-9_]*)\.makeEffect\(\)', expr.strip())) \
                 and (h := card_handlers.effect(self, m.group(1), [])) is not None:
             return h
-        # `ConditionalOneShotEffect(effect, otherwise, condition, text).addOtherwiseEffect(more)`: the otherwise
-        # effects in order (Behold the Unspeakable's "Otherwise, scry 2, then draw two cards")
-        m = re.fullmatch(r'\s*(new ConditionalOneShotEffect\(.*\))\.addOtherwiseEffect\((.*)\)\s*', expr, re.S)
-        if m and balanced(m.group(1)) and balanced('x(' + m.group(2) + ')'):
+        # Appended effects are part of the selected branch, evaluated once as the wrapper resolves.
+        m = re.fullmatch(r'\s*(new ConditionalOneShotEffect\(.*\))\.(addEffect|addOtherwiseEffect)\((.*)\)\s*',
+                         self.strip_setters(expr), re.S)
+        if m and balanced(m.group(1)) and balanced('x(' + m.group(3) + ')'):
             e = self.effect(m.group(1))
-            if e.get('class') == 'ConditionalOneShotEffect' and e.get('otherwise'):
-                e['otherwise'] = {'class': 'Effects', 'effects': [e['otherwise'], self.effect(m.group(2))]}
+            branch = 'effect' if m.group(2) == 'addEffect' else 'otherwise'
+            if e.get('class') == 'ConditionalOneShotEffect' and e.get(branch):
+                e[branch] = {'class': 'Effects', 'effects': [e[branch], self.effect(m.group(3))]}
                 return e
         # a handler named for this card's use of a class (`OuterCardClass.Class`, card_handlers.py): before any form
         # of the class the translator knows
@@ -3421,7 +3422,8 @@ class Translator:
         if cls == 'TapSourceUnlessPaysEffect' and len(args) == 1 and (
                 m := re.fullmatch(r'new BeholdCost\(SubType\.(\w+)\)', args[0].strip())):
             return {'class': 'TapSourceUnlessBeholdEffect', 'subtype': subtype_names()[m.group(1)]}
-        if cls == 'TransformSourceEffect' and not args:
+        # The boolean only changes the printed source reference from "this" to "it".
+        if cls == 'TransformSourceEffect' and (not args or len(args) == 1 and args[0].strip() in ('true', 'false')):
             return {'class': cls}
         if cls == 'CreateTwiceThatManyTokensEffect' and not args:
             return {'class': cls}
