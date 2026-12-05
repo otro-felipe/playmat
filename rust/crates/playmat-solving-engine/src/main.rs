@@ -374,8 +374,8 @@ impl GamePlayer<'_> {
         let capture_frame = decision != "priority" || answers.len() > 1;
         self.combat_references.observe(game);
         let (view, _) = self.view(game, seat, query.is_none(), query);
-        let combat = self.combat_references.during(game);
-        let mut options = decision_options(game, seat, decision, answers, combat);
+        let references = Some(&self.combat_references);
+        let mut options = decision_options(game, seat, decision, answers, references);
         let legacy_parity_options = (matches!(query, Some(Query::YesNo { .. }))
             && game.mana_value_parity_chooser == Some(seat)).then(|| options.clone());
         let decision = if legacy_parity_options.is_some() {
@@ -525,7 +525,7 @@ impl GamePlayer<'_> {
                 .find(|option| option.answer == guarded)
                 .cloned()
                 .unwrap_or_else(|| {
-                    OptionView::new(game, seat, decision, options.len(), guarded.clone(), combat)
+                    OptionView::new(game, seat, decision, options.len(), guarded.clone(), references)
                 });
             let changed = guarded != chosen;
             let record = DecisionRecord {
@@ -789,10 +789,10 @@ fn guard_response(
 }
 
 fn decision_options(
-    game: &Game, seat: Seat, decision: &str, answers: Vec<Answer>, combat: Option<&CombatReferences>,
+    game: &Game, seat: Seat, decision: &str, answers: Vec<Answer>, references: Option<&CombatReferences>,
 ) -> Vec<OptionView> {
     let mut options: Vec<_> = answers.into_iter().enumerate()
-        .map(|(i, answer)| OptionView::new(game, seat, decision, i, answer, combat))
+        .map(|(i, answer)| OptionView::new(game, seat, decision, i, answer, references))
         .collect();
     if decision != "priority" {
         return options;
@@ -808,7 +808,7 @@ fn decision_options(
         }
     }
     for (id, index, kind) in concrete {
-        let mut option = OptionView::new(game, seat, decision, options.len(), Answer::PriorityAbility(id, index), combat);
+        let mut option = OptionView::new(game, seat, decision, options.len(), Answer::PriorityAbility(id, index), references);
         option.action_kind = Some(kind);
         if matches!(kind, rules::PriorityActionKind::PlayLand | rules::PriorityActionKind::CastSpell) {
             option.kind = "card";

@@ -83,12 +83,14 @@ pub struct CombatReferences {
 
 impl CombatReferences {
     pub fn observe(&mut self, game: &Game) {
-        if self.during(game).is_none() {
-            return;
-        }
+        let combat = self.during(game).is_some();
         for &id in game.battlefield.iter() {
+            let object = game.obj(id);
+            if object.phased_out || (object.face_down && !combat) {
+                continue;
+            }
             let next = self.seen.len() + 1;
-            self.seen.entry((id, game.obj(id).zcc)).or_insert(next);
+            self.seen.entry((id, object.zcc)).or_insert(next);
         }
     }
 
@@ -670,7 +672,7 @@ impl OptionView {
         decision: &str,
         ordinal: usize,
         answer: Answer,
-        combat: Option<&CombatReferences>,
+        references: Option<&CombatReferences>,
     ) -> Self {
         let mut choice = Self {
             id: format!("option-{}", ordinal + 1),
@@ -699,7 +701,12 @@ impl OptionView {
                 choice.zone = Some(zone_name(object.zone));
                 choice.controller = Some(relative(seat, object.controller));
                 if object.zone == Zone::Battlefield {
-                    choice.battlefield = Some(PublicCard::object(game, seat, *id, combat));
+                    let combat = references.and_then(|refs| refs.during(game));
+                    let mut permanent = PublicCard::object(game, seat, *id, combat);
+                    if !object.face_down && choice.card.is_some() {
+                        permanent.permanent_id = references.and_then(|refs| refs.id(game, *id));
+                    }
+                    choice.battlefield = Some(permanent);
                 }
                 if matches!(decision, "cards" | "bottom")
                     && matches!(choice.answer, Answer::Obj(_))

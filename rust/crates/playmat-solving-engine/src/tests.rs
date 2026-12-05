@@ -2464,3 +2464,53 @@ fn teferi_can_choose_two_distinct_copies_without_a_repeat_guard_or_stop_after_on
     ]));
     assert_eq!(finish["chosen"]["type"], "decline");
 }
+
+#[test]
+fn duplicate_public_mana_sources_keep_distinct_permanent_ids_across_prompts() {
+    let cards = playmat_engine::cards();
+    let mut game = Game::new(2, 42);
+    game.step = Some(Step::PrecombatMain);
+    let add = |game: &mut Game, name, seat, zone| {
+        let id = game.create_obj(cards.get(name).unwrap(), seat, Zone::Library);
+        game.move_to(id, zone);
+        id
+    };
+    let hidden_hand = add(&mut game, "Swamp", 1, Zone::Hand);
+    let hidden_permanent = add(&mut game, "Coralhelm Guide", 1, Zone::Battlefield);
+    game.obj_mut(hidden_permanent).face_down = true;
+    let first = add(&mut game, "Deserted Beach", 0, Zone::Battlefield);
+    let second = add(&mut game, "Deserted Beach", 0, Zone::Battlefield);
+    let mut refs = CombatReferences::default();
+    let visible = |game: &Game, refs: &CombatReferences, ids: &[ObjId]| {
+        let options = decision_options(game, 0, "mana", ids.iter().copied().map(Answer::Obj).collect(), Some(refs));
+        serde_json::to_value(options).unwrap()
+    };
+    refs.observe(&game);
+    let initial = visible(&game, &refs, &[first, second, hidden_hand, hidden_permanent]);
+    let first_id = initial[0]["battlefield"]["permanent_id"].as_u64().expect("first public copy has an identity");
+    let second_id = initial[1]["battlefield"]["permanent_id"].as_u64().expect("second public copy has an identity");
+    assert_ne!(first_id, second_id);
+    assert_eq!([first_id, second_id], [1, 2], "private objects do not shift the public identities");
+    assert!(initial[2]["battlefield"].is_null());
+    assert!(initial[2]["card"].is_null());
+    assert!(initial[3]["battlefield"]["permanent_id"].is_null());
+    assert!(initial[3]["card"].is_null());
+
+    game.step = Some(Step::PostcombatMain);
+    refs.observe(&game);
+    let next = visible(&game, &refs, &[second, first]);
+    assert_eq!(next[0]["battlefield"]["permanent_id"], second_id);
+    assert_eq!(next[1]["battlefield"]["permanent_id"], first_id);
+    assert_ne!(initial[0]["id"], next[1]["id"]);
+
+    game.move_to(first, Zone::Exile);
+    refs.observe(&game);
+    assert!(visible(&game, &refs, &[first])[0]["battlefield"].is_null());
+    game.move_to(first, Zone::Battlefield);
+    refs.observe(&game);
+    let returned = visible(&game, &refs, &[first, second]);
+    let returned_id = returned[0]["battlefield"]["permanent_id"].as_u64().expect("return makes a new public permanent");
+    assert_ne!(returned_id, first_id);
+    assert_ne!(returned_id, second_id);
+    assert_eq!(returned[1]["battlefield"]["permanent_id"], second_id);
+}
