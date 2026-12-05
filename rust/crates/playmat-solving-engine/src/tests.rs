@@ -2943,3 +2943,131 @@ fn mutavault_can_tap_for_its_own_animation_and_preserves_itself_when_possible() 
     assert_land_animation_mana_source("Mutavault", None, Mana::default(), false);
     assert_land_animation_mana_source("Mutavault", Some("Swamp"), Mana::default(), true);
 }
+
+#[test]
+fn manabase_records_own_turn_draws_entry_state_and_permanent_options() {
+    let keep = rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"}));
+    for pay_life in [false, true] {
+        let mut request = game_request(vec![keep.clone(), rule(
+            "shock", "yes_no", 100, json!({"source_card":"Steam Vents","enter_untapped_life":2}),
+            json!({"type":"choose","value":pay_life}),
+        )]);
+        request["record_manabase"] = json!(true);
+        request["native_replay"] = json!(pay_life);
+        request["first"] = json!(0);
+        request["turn_cap"] = json!(5);
+        request["decks"][0]["main"] = json!({"Steam Vents":60});
+        request["decks"][1]["main"] = json!({"Swamp":60});
+        request["rulesets"][1]["rules"] = json!([keep.clone()]);
+        let response = simulate(request.clone());
+        let decisions = response["decisions"].as_array().unwrap();
+        let observations: Vec<_> = decisions.iter().filter_map(|d| {
+            let obs = d["observation"].get("manabase")?;
+            assert_eq!(d["decision"], "priority");
+            assert_eq!(d["step"], "PRECOMBAT_MAIN");
+            assert_eq!(d["observation"]["your_turn"], true);
+            (d["seat"] == 0 && obs["own_turn"] == 3).then_some(obs)
+        }).collect();
+        let just_drawn = observations.first().expect("own turn 3 snapshot before the land drop");
+        assert_eq!(just_drawn["opening_lands"], 7);
+        assert_eq!(just_drawn["lands_drawn"], 2);
+        assert_eq!(just_drawn["lands_seen"], 9);
+        assert_eq!(just_drawn["land_cards_seen"], json!({"Steam Vents":9}));
+        assert_eq!(just_drawn["land_cards_drawn"], json!({"Steam Vents":2}));
+        assert_eq!(just_drawn["lands_played"], 2);
+        assert_eq!(just_drawn["sources"].as_array().unwrap().len(), 2);
+
+        let after_land = observations.iter().find(|obs| obs["lands_played"] == 3).unwrap();
+        assert_eq!(after_land["lands_entered_untapped"], if pay_life { 3 } else { 0 });
+        let sources = after_land["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), if pay_life { 3 } else { 2 });
+        for source in sources {
+            assert_eq!(source["card"], "Steam Vents");
+            assert_eq!(source["options"], json!([
+                {"mana":[0,1,0,0,0,0],"restriction":"unrestricted"},
+                {"mana":[0,0,0,1,0,0],"restriction":"unrestricted"},
+            ]));
+        }
+        assert_eq!(after_land["coverage"], "exact");
+        assert_eq!(after_land["pool"], json!({"W":0,"U":0,"B":0,"R":0,"G":0,"C":0}));
+
+        request["record_manabase"] = json!(false);
+        let plain = simulate(request);
+        let mut normalized = response;
+        for d in normalized["decisions"].as_array_mut().unwrap() {
+            d["observation"].as_object_mut().unwrap().remove("manabase");
+        }
+        assert_eq!(plain, normalized, "evidence must not affect decisions or results");
+    }
+}
+
+#[test]
+fn manabase_keeps_black_duals_distinct_and_reports_colorless_restrictions_and_omissions() {
+    use playmat_engine::card::{Color, Mana};
+    let db = playmat_engine::cards();
+    let mut game = Game::new(2, 0);
+    game.active = Some(0);
+    game.step = Some(Step::PrecombatMain);
+    game.events = Some(Vec::new());
+    game.player_mut(0).mana_pool = Mana::of(Color::R, 1);
+    let mut trace = ManaBaseTrace::after_mulligan(&game, 0);
+    let add = |game: &mut Game, name: &str| {
+        let id = game.create_obj(db.get(name).unwrap(), 0, Zone::Library);
+        game.move_to(id, Zone::Battlefield);
+        id
+    };
+    add(&mut game, "Blood Crypt");
+    add(&mut game, "Godless Shrine");
+    let initial = serde_json::to_value(trace.observe(&game, 0)).unwrap();
+    assert_eq!(initial["sources"].as_array().unwrap().len(), 2);
+    assert_eq!(initial["sources"][0]["options"].as_array().unwrap().len(), 2);
+    assert_eq!(initial["sources"][1]["options"].as_array().unwrap().len(), 2);
+    assert_eq!(initial["pool"]["R"], 1);
+    game.player_mut(0).mana_pool = Mana::default();
+
+    let swamp = add(&mut game, "Swamp");
+    game.obj_mut(swamp).tapped = true;
+    add(&mut game, "Mutavault");
+    let third = serde_json::to_value(trace.observe(&game, 0)).unwrap();
+    assert_eq!(third["sources"].as_array().unwrap().len(), 3);
+    assert_eq!(third["sources"][2], json!({
+        "card":"Mutavault", "options":[{"mana":[0,0,0,0,0,1],"restriction":"unrestricted"}],
+    }));
+
+    add(&mut game, "Sulfurous Springs");
+    let village = add(&mut game, "Rockface Village");
+    let choices = serde_json::to_value(trace.observe(&game, 0)).unwrap();
+    assert_eq!(choices["sources"][3]["options"], json!([
+        {"mana":[0,0,0,0,0,1],"restriction":"unrestricted"},
+        {"mana":[0,0,1,0,0,0],"restriction":"unrestricted"},
+        {"mana":[0,0,0,1,0,0],"restriction":"unrestricted"},
+    ]));
+    assert_eq!(choices["sources"][4]["options"], json!([
+        {"mana":[0,0,0,0,0,1],"restriction":"unrestricted"},
+        {"mana":[0,0,0,1,0,0],"restriction":"creature_spell"},
+    ]));
+    assert_eq!(choices["coverage"], "exact");
+    assert!(trace.observe(&game, 0).is_none(), "avoid storing unchanged observations");
+
+    struct ChooseBlack;
+    impl Decider for ChooseBlack {
+        fn answer(&mut self, _: &Game, _: Seat, _: &Query) -> Answer {
+            Answer::Text("Black".into())
+        }
+    }
+    let citadel = game.create_obj(db.get("Sunken Citadel").unwrap(), 0, Zone::Library);
+    rules::put_onto_battlefield(&mut game, &mut ChooseBlack, citadel, 0);
+    game.obj_mut(citadel).tapped = false;
+    let with_citadel = serde_json::to_value(trace.observe(&game, 0)).unwrap();
+    assert_eq!(with_citadel["sources"][5]["options"], json!([
+        {"mana":[0,0,1,0,0,0],"restriction":"unrestricted"},
+        {"mana":[0,0,2,0,0,0],"restriction":"land_ability"},
+    ]));
+
+    game.player_mut(0).conditional_pool.push((Mana::of(Color::R, 1), village, 2));
+    add(&mut game, "Fabled Passage");
+    let partial = serde_json::to_value(trace.observe(&game, 0)).unwrap();
+    assert_eq!(partial["unsupported_sources"], json!(["Fabled Passage", "restricted_mana_pool"]));
+    assert_eq!(partial["pool"]["R"], 0);
+    assert_eq!(partial["coverage"], "partial");
+}

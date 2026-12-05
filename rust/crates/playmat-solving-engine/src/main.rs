@@ -1,4 +1,5 @@
 mod challenge;
+mod manabase;
 mod native_replay;
 mod observation;
 mod ruleset;
@@ -12,6 +13,7 @@ mod stack_mana_tests;
 #[cfg(test)]
 mod tests;
 
+use manabase::ManaBaseTrace;
 use native_replay::{Capture, NativeReplay};
 use observation::{
     hand_names, visible_name, CombatDamageRecipient, CombatDamageView, CombatReferences, Observation,
@@ -48,6 +50,8 @@ struct GameRequest {
     decision_override: Option<DecisionOverride>,
     #[serde(default = "trace_enabled")]
     trace: bool,
+    #[serde(default)]
+    record_manabase: bool,
     #[serde(default)]
     native_replay: bool,
     #[serde(default)]
@@ -204,6 +208,7 @@ struct GamePlayer<'a> {
     repeats: Repeats,
     decisions: Vec<DecisionRecord>,
     spell_mana_payments: Vec<SpellManaPaymentRecord>,
+    manabase: Option<ManaBaseTrace>,
     next_payment_id: usize,
     priority_prompt: Option<SpellPrompt>,
     mana_prompt: Option<SpellPrompt>,
@@ -427,7 +432,7 @@ impl GamePlayer<'_> {
         self.next_id += 1;
         let capture_frame = decision != "priority" || answers.len() > 1;
         self.combat_references.observe(game);
-        let (view, _) = self.view(game, seat, query.is_none(), query);
+        let (mut view, _) = self.view(game, seat, query.is_none(), query);
         let references = Some(&self.combat_references);
         let mut options = decision_options(game, seat, decision, answers, references);
         if matches!(query, Some(Query::PlayMana { .. })) {
@@ -580,6 +585,11 @@ impl GamePlayer<'_> {
             self.error = Some(format!("no engine answer at prompt {id} ({decision})"));
         }
         if self.trace {
+            if matches!(query, Some(Query::Priority { .. })) && game.active == Some(seat)
+                && game.step == Some(Step::PrecombatMain)
+            {
+                view.manabase = self.manabase.as_mut().and_then(|trace| trace.observe(game, seat));
+            }
             let choice = options
                 .iter()
                 .find(|option| option.answer == guarded)
@@ -1112,6 +1122,7 @@ fn play_game<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mu
         repeats: Repeats::default(),
         decisions: Vec::new(),
         spell_mana_payments: Vec::new(),
+        manabase: None,
         next_payment_id: 1,
         priority_prompt: None,
         mana_prompt: None,
@@ -1133,6 +1144,10 @@ fn play_game<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mu
     player.mulligan(&mut game, &mut hands);
     player.capture(&game, "state", None);
     game.events = Some(Vec::new());
+    if request.trace && request.record_manabase {
+        game.record_manabase = true;
+        player.manabase = Some(ManaBaseTrace::after_mulligan(&game, request.first));
+    }
     if !player.stopped() && rules::opening_hand_actions(&mut game, &mut player, request.first) {
         rules::play_from_priority(&mut game, &mut player, request.turn_cap + 1);
     }

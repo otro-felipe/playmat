@@ -1204,6 +1204,8 @@ pub enum EventKind {
     Mana,
     /// `player` played a land (`LAND_PLAYED`)
     Land,
+    /// `source` entered as a land for `player`; `amount` is 1 if it entered untapped.
+    LandEntry,
     /// `source` attacks (`ATTACKER_DECLARED`)
     Attack,
     /// `source` blocks (`BLOCKER_DECLARED`)
@@ -1233,6 +1235,8 @@ pub struct GameEvent {
     pub from: Option<Zone>,
     pub to: Option<Zone>,
     pub combat: bool,
+    /// At-event land face for opt-in manabase evidence.
+    pub manabase_card: Option<String>,
     /// the turn it happened on (`Game::record` sets it)
     pub turn: u32,
 }
@@ -1248,6 +1252,7 @@ impl GameEvent {
             from: None,
             to: None,
             combat: false,
+            manabase_card: None,
             turn: 0,
         }
     }
@@ -1516,6 +1521,8 @@ pub struct Game {
     pub log: Option<Vec<String>>,
     /// the game's events since they were last taken, while they're kept (a hosted game's views carry them)
     pub events: Option<Vec<GameEvent>>,
+    /// Include land draw and entry evidence for simulation analytics.
+    pub record_manabase: bool,
     /// permanents exiled instead if they would die this turn
     pub exile_if_dies: Vec<(ObjId, u32)>,
     /// cards exiled instead if they would be put into a graveyard this turn (`ThatSpellGraveyardExileReplacementEffect`:
@@ -1960,6 +1967,7 @@ impl Game {
             must_block_from: Vec::new(),
             log: None,
             events: None,
+            record_manabase: false,
             exile_if_dies: Vec::new(),
             exile_if_graveyard: Vec::new(),
             attack_taps: Vec::new(),

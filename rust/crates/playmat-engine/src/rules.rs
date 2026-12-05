@@ -21,6 +21,10 @@ use std::sync::Arc;
 #[path = "cards/mod.rs"]
 pub(crate) mod cards;
 
+#[path = "mana_evidence.rs"]
+mod mana_evidence;
+pub use mana_evidence::{deck_land_name, mana_production, ManaProduction, ProductionOption, ProductionRestriction};
+
 const MAX_HAND: usize = 7;
 
 /// Plays from the first priority of the game (as `ShadowGame::start_game` leaves it) until a player loses, the decider
@@ -237,7 +241,12 @@ fn note(
     amount: i32,
 ) {
     if game.events.is_some() {
-        game.record(GameEvent { player, source, target, amount, ..GameEvent::new(kind) });
+        let manabase_card = if game.record_manabase && kind == EventKind::Land {
+            source.map(|id| game.obj(id).def.name.clone())
+        } else {
+            None
+        };
+        game.record(GameEvent { player, source, target, amount, manabase_card, ..GameEvent::new(kind) });
     }
 }
 
@@ -1099,11 +1108,17 @@ fn draw_one(game: &mut Game, seat: Seat, applied: &[ObjId]) {
                     game.player_mut(seat).drawn_in_draw_step += 1;
                 }
                 game.move_to(id, Zone::Hand);
+                let manabase_card = if game.record_manabase {
+                    deck_land_name(&game.obj(id).def).map(str::to_owned)
+                } else {
+                    None
+                };
                 game.record(GameEvent {
                     target: Some(Target::Obj(id)),
                     player: Some(seat),
                     from: Some(Zone::Library),
                     to: Some(Zone::Hand),
+                    manabase_card,
                     ..GameEvent::new(EventKind::Draw)
                 });
                 let mut sources: Vec<ObjId> = game.trigger_sources();
@@ -5307,6 +5322,11 @@ fn play_with_ability(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId
         enter_battlefield(game, d, id, seat, false);
         if play_tapped && game.obj(id).zone == Zone::Battlefield {
             game.obj_mut(id).tapped = true;
+            if let Some(entry) = game.events.as_mut().and_then(|events| events.last_mut())
+                .filter(|event| event.kind == EventKind::LandEntry && event.source == Some(id))
+            {
+                entry.amount = 0;
+            }
         }
         game.player_mut(seat).lands_played += 1;
         note(game, EventKind::Land, Some(seat), Some(id), None, 0);
@@ -22141,6 +22161,18 @@ fn enter_battlefield(game: &mut Game, d: &mut dyn Decider, id: ObjId, controller
     let (from, zcc) = (game.obj(id).zone, game.obj(id).zcc);
     let source = game.resolving.map(|(_, card)| card).filter(|c| *c != id);
     enter_battlefield_now(game, d, id, controller, kicked);
+    if game.record_manabase && from != Zone::Battlefield && game.obj(id).zone == Zone::Battlefield
+        && game.has_type(id, CardType::Land)
+    {
+        let permanent = game.obj(id);
+        game.record(GameEvent {
+            player: Some(permanent.controller),
+            source: Some(id),
+            amount: i32::from(!permanent.tapped),
+            manabase_card: Some(permanent.def.name.clone()),
+            ..GameEvent::new(EventKind::LandEntry)
+        });
+    }
     // `CREATED_TOKEN`, after its own zone change event (`TokenImpl.putOntoBattlefieldHelper`); a copy of a permanent
     // spell resolving isn't created (`created` false)
     if game.obj(id).token && game.obj(id).zone == Zone::Battlefield && from != Zone::Stack {

@@ -440,6 +440,8 @@ pub struct Observation {
     pub opponent_life: i32,
     pub own_mana_pool: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub manabase: Option<crate::manabase::ManaBaseObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_mana_cost: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub announcing_x: Option<bool>,
@@ -528,6 +530,7 @@ impl Observation {
             own_life: player.life,
             opponent_life: other.life,
             own_mana_pool: player.mana_pool.total(),
+            manabase: None,
             remaining_mana_cost: match query {
                 Some(Query::PlayMana { cost, .. }) => Some(cost.clone()),
                 _ => None,
