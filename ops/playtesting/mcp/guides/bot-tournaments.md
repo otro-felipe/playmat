@@ -130,6 +130,8 @@ Rows show activations, distinct finished games, wins, losses, draws and replay e
 
 Filter with `--rule`, `--opponent`, `--decision`, or `--kind chosen|fallback`. Pass `nextMatchupOffset` to `--matchup-offset` for more rows with the same archive and filters. Pass a row's `nextExampleOffset` to `--example-offset` to review more distinct games. Use `--examples 0` for counts alone.
 
+Imported tournaments appear with `source: "local"`. Their game pages become downloadable after the organizer attaches the local replays. Downloaded local replays contain the decisions visible in the spectator timeline. For complete decision traces and training batches, use `decision_matchup_stats` in the Solving MTG local MCP. Local uploads keep their exact engine requests and full ruleset versions in the original run.
+
 Add `--profiles` to review when each seat first inferred its opponent's archetype in game one. The report cites the turn, page and decision where the engine recorded its inference and the public cards that supported it. A declared archetype is excluded from this count. `no_public_inference` means the trace contains profile fields with no qualifying inference. `profile_trace_missing` means the seat has no usable profile fields. `--limit` also caps the number of game-one records returned. Pass `nextProfileOffset` to `--profile-offset` for the next batch under the same filters.
 
 For a `mode` decision, inspect each offered option's `mode.text`, `mode.additional_mana_cost` and `mode.mana_affordable` in the raw decision record. The last field is optional and checks the full effective mana cost. An omitted value means the engine could not establish it from direct sources. To choose Fira when the mana is available, use the following rule.
