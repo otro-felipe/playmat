@@ -9333,6 +9333,7 @@ Ravnica at War
 Ray Fillet, Man Ray
 Ray of Dissolution
 Ray of Enfeeblement
+Ray of Frost
 Ray of Ruin
 Rayblade Trooper
 Razaketh's Rite
