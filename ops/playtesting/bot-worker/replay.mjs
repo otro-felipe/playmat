@@ -39,7 +39,7 @@ function explainDecision(decision, bots, players) {
       turn: decision.turn, step: decision.step, guarded: decision.guarded, overridden: decision.overridden,
       ...Object.fromEntries([
         'source_card', 'your_turn', 'on_play', 'own_life', 'opponent_life', 'own_mana_pool',
-        'opponent_hand_count', 'lands_in_hand', 'mulligans', 'revolt', 'remaining_mana_cost', 'enter_untapped_life',
+        'opponent_hand_count', 'lands_in_hand', 'mulligans', 'revolt', 'remaining_mana_cost', 'enter_untapped_life', 'choice_context',
       ].filter(key => Object.hasOwn(observation, key)).map(key => [key, observation[key]])),
     },
     opponent_profile: {

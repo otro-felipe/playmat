@@ -107,6 +107,23 @@ test('the public replay card retains an entry life payment and its source', asyn
   assert.equal(Object.hasOwn(context, 'own_hand'), false)
 })
 
+test('the documented decision keeps the ward offer without exposing the seat observation', async () => {
+  let recorded
+  const cost = { kind: 'discard', amount: 1 }
+  const choice = { reason: 'ward', stage: 'offer', source_controller: 'opponent',
+    affected_card: 'Fatal Push', costs: [cost] }
+  await collectReplay([
+    frame(0, 'opening'), { native_decision: {
+      ...decision, id: 1, decision: 'yes_no', chosen: { id: 'o2', type: 'no', value: false },
+      observation: { source_card: 'Graveyard Trespasser', choice_context: choice, own_hand: ['Swamp'] },
+    } }, frame(1, 'decision', 1), frame(2, 'final'), { status: 'complete', decision_count: 1 },
+  ], { bots, async savePage(_n, _m, bytes) { recorded = JSON.parse(zstdDecompressSync(bytes)) } })
+  const { context } = recorded.events[1].decision
+  assert.deepEqual(context.choice_context, choice)
+  assert.equal(context.source_card, 'Graveyard Trespasser')
+  assert.equal(Object.hasOwn(context, 'own_hand'), false)
+})
+
 test('[BT-W-007] overlaps capture with one ordered page write and bounds read-ahead', async () => {
   const secondStarted = Promise.withResolvers()
   const releaseSecond = Promise.withResolvers()
