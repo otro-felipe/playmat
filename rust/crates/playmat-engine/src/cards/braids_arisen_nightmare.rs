@@ -43,8 +43,8 @@ fn with_article(s: &str) -> String {
 }
 
 /// `TargetSacrifice` of one: a PICK_TARGET among `possible` (picked for the player when only one fits)
-fn choose_one(game: &mut Game, d: &mut dyn Decider, seat: Seat, possible: &[ObjId]) -> Option<ObjId> {
-    choose_cards(game, d, seat, possible, possible, 1, 1, "sacrifice").map(|c| c.first().copied()).unwrap_or(None)
+fn choose_one(game: &mut Game, d: &mut dyn Decider, cx: &EffectCx, seat: Seat, possible: &[ObjId]) -> Option<ObjId> {
+    sacrifice_effect_choice(game, d, seat, cx.source_id(), cx.controller(), possible, 1)?.first().copied()
 }
 
 fn apply(game: &mut Game, d: &mut dyn Decider, cx: &EffectCx) -> Option<()> {
@@ -56,7 +56,7 @@ fn apply(game: &mut Game, d: &mut dyn Decider, cx: &EffectCx) -> Option<()> {
     if mine.is_empty() {
         return Some(());
     }
-    let Some(chosen) = choose_one(game, d, you, &mine) else {
+    let Some(chosen) = choose_one(game, d, cx, you, &mine) else {
         return if d.stopped() { None } else { Some(()) };
     };
     // its card types as it was chosen (the predicate is made before the sacrifice)
@@ -85,7 +85,7 @@ fn apply(game: &mut Game, d: &mut dyn Decider, cx: &EffectCx) -> Option<()> {
         if !shares.is_empty() {
             let message = format!("Sacrifice {}?", with_article(&text));
             if choose_use(game, d, opp, &message)? {
-                if let Some(p) = choose_one(game, d, opp, &shares) {
+                if let Some(p) = choose_one(game, d, cx, opp, &shares) {
                     if game.obj(p).zone == Zone::Battlefield {
                         sacrifice(game, p);
                         sacrificed = game.obj(p).zone != Zone::Battlefield;

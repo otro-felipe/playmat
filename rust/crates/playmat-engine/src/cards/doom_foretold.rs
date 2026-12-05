@@ -19,7 +19,7 @@ fn apply(game: &mut Game, d: &mut dyn Decider, cx: &EffectCx) -> Option<()> {
         .filter(|o| game.obj(*o).controller == p && !game.obj(*o).token && !game.has_type(*o, CardType::Land))
         .collect();
     if !possible.is_empty() {
-        let chosen = choose_cards(game, d, p, &possible, &possible, 1, 1, "sacrifice")?;
+        let chosen = sacrifice_effect_choice(game, d, p, cx.source_id(), you, &possible, 1)?;
         if let Some(&o) = chosen.first() {
             if game.obj(o).zone == Zone::Battlefield {
                 sacrifice(game, o);

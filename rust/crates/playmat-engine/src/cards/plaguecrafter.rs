@@ -25,7 +25,7 @@ fn apply(game: &mut Game, d: &mut dyn Decider, cx: &EffectCx) -> Option<()> {
             cant.push(p);
             continue;
         }
-        chosen.extend(choose_cards(game, d, p, &possible, &possible, 1, 1, "sacrifice")?);
+        chosen.extend(sacrifice_effect_choice(game, d, p, cx.source_id(), you, &possible, 1)?);
     }
     for o in chosen {
         if game.obj(o).zone == Zone::Battlefield {

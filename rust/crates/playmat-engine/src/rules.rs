@@ -8628,10 +8628,8 @@ fn discard(game: &mut Game, d: &mut dyn Decider, seat: Seat, amount: i32) -> Vec
     let chosen = if hand.len() <= amount {
         hand
     } else {
-        match choose_cards(game, d, seat, &hand, &hand, amount, amount, "discard") {
-            Some(c) => c,
-            None => return Vec::new(),
-        }
+        let Some(cards) = choose_effect_discard(game, d, seat, &hand, amount) else { return Vec::new() };
+        cards
     };
     for c in &chosen {
         discard_card(game, seat, *c);
@@ -14038,7 +14036,8 @@ fn apply_each_effect(
                                 }
                             };
                             if yes {
-                                let Some(chosen) = choose_cards(game, d, p, &nonland, &nonland, 1, 1, "sacrifice")
+                                let Some(chosen) =
+                                    sacrifice_effect_choice(game, d, p, source.0, controller, &nonland, 1)
                                 else {
                                     return;
                                 };
@@ -15146,7 +15145,9 @@ fn apply_each_effect(
                 if possible.is_empty() {
                     continue;
                 }
-                let Some(chosen) = choose_cards(game, d, controller, &possible, &possible, 1, 1, "sacrifice") else {
+                let Some(chosen) =
+                    sacrifice_effect_choice(game, d, controller, source.0, controller, &possible, 1)
+                else {
                     return;
                 };
                 let Some(o) = chosen.first().copied().filter(|o| game.obj(*o).zone == Zone::Battlefield) else {
@@ -15242,7 +15243,7 @@ fn apply_each_effect(
                             .collect();
                         let mut sacrificed = false;
                         if !possible.is_empty() {
-                            match choose_cards(game, d, p, &possible, &possible, 1, 1, "sacrifice") {
+                            match sacrifice_effect_choice(game, d, p, source.0, controller, &possible, 1) {
                                 Some(c) => {
                                     for o in c {
                                         if game.obj(o).zone == Zone::Battlefield {
@@ -17635,7 +17636,7 @@ fn apply_each_effect(
                     if m == 0 {
                         continue;
                     }
-                    match choose_cards(game, d, p, &hand, &hand, m, m, "discard") {
+                    match choose_effect_discard(game, d, p, &hand, m) {
                         Some(c) => chosen_all.extend(c),
                         None => return,
                     }
@@ -20696,12 +20697,35 @@ fn explore_once(game: &mut Game, d: &mut dyn Decider, seat: Seat, explorer: ObjI
 
 /// Sacrifices a permanent: it goes to its owner's graveyard (dies), then `SACRIFICED_PERMANENT` for "whenever
 /// you sacrifice" triggers.
+fn effect_resource_choice(chooser: Seat, source: ObjId, source_controller: Seat, cost: ResourceCost) -> ResourceChoice {
+    ResourceChoice {
+        chooser,
+        source,
+        source_controller,
+        affected: None,
+        reason: ResourceReason::Effect,
+        stage: ResourceStage::SelectCards,
+        costs: vec![cost],
+    }
+}
+
+/// Choose cards from the affected player's own hand without moving them yet.
+fn choose_effect_discard(
+    game: &mut Game, d: &mut dyn Decider, chooser: Seat, hand: &[ObjId], amount: usize,
+) -> Option<Vec<ObjId>> {
+    let mut choose = |game: &mut Game| choose_cards(game, d, chooser, hand, hand, amount, amount, "discard");
+    let Some(item) = game.resolving_item.as_ref() else { return choose(game) };
+    let cost = ResourceCost::Discard { amount: Some(amount) };
+    let context = effect_resource_choice(chooser, item.card, item.controller, cost);
+    with_resource_choice(game, context, choose)
+}
+
 fn sacrifice_effect_choice(
     game: &mut Game, d: &mut dyn Decider, chooser: Seat, source: ObjId, source_controller: Seat,
     possible: &[ObjId], amount: usize,
 ) -> Option<Vec<ObjId>> {
-    let context = ResourceChoice { chooser, source, source_controller, affected: None, reason: ResourceReason::Effect,
-        stage: ResourceStage::SelectCards, costs: vec![ResourceCost::Sacrifice { amount: Some(amount) }] };
+    let cost = ResourceCost::Sacrifice { amount: Some(amount) };
+    let context = effect_resource_choice(chooser, source, source_controller, cost);
     with_resource_choice(game, context, |game| {
         choose_cards(game, d, chooser, possible, possible, amount, amount, "sacrifice")
     })

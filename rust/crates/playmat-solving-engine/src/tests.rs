@@ -1547,3 +1547,61 @@ fn legendary_discard_keeps_the_backup_of_the_land_actually_targeted_by_field_of_
         assert!(visible.get("card_types").is_none());
     }
 }
+
+#[test]
+fn resource_context_marks_liliana_self_discard_but_not_thoughtseizes_opponent_hand_choice() {
+    let liliana = "Liliana of the Veil";
+    let loyalty = playmat_engine::cards().get(liliana).unwrap().abilities.iter().position(|ability| {
+        ability.activated().is_some_and(|(rule, _, _, _, _)| rule.contains("Each player discards a card"))
+    }).expect("Liliana's actual +1 ability");
+    let mut controller = resource_fixture_rules(&["Swamp"]);
+    controller.extend([
+        resource_cast(liliana, 250, json!({"battlefield_count":{
+            "filter":{"card":liliana,"controller":"self"},"at_most":0
+        }})),
+        rule("activate-liliana", "priority", 240, json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true}),
+            json!({"type":"choose","card":liliana,"zone":"battlefield","controller":"self","pick":"first"})),
+        rule("liliana-plus", "ability", 100, json!({"source_card":liliana}),
+            json!({"type":"choose","index":loyalty})),
+        rule("discard-my-duress", "cards", 100, json!({"source_card":liliana,"choice_context":{
+            "reason":"effect","stage":"select_cards","source_controller":"self","cost":{"kind":"discard","amount":1}
+        }}), json!({"type":"choose","card":"Duress","zone":"hand","controller":"self","pick":"first"})),
+    ]);
+    let mut opponent = resource_fixture_rules(&["Swamp"]);
+    opponent.extend([
+        resource_cast("Thoughtseize", 200, json!({"battlefield_count":{
+            "filter":{"card":liliana,"controller":"opponent"},"at_least":1
+        }})),
+        rule("target-other-hand", "target", 100, json!({"source_card":"Thoughtseize"}),
+            json!({"type":"choose","player":"opponent"})),
+        rule("discard-my-aetherborn", "cards", 100, json!({"source_card":liliana,"choice_context":{
+            "reason":"effect","stage":"select_cards","source_controller":"opponent","cost":{"kind":"discard","amount":1}
+        }}), json!({"type":"choose","card":"Gifted Aetherborn","zone":"hand","controller":"self","pick":"first"})),
+    ]);
+    let mut request = game_request(controller);
+    request["seed"] = json!(0);
+    request["turn_cap"] = json!(12);
+    request["decks"][0]["main"] = json!({"Swamp":34,(liliana):10,"Duress":16});
+    request["decks"][1]["main"] = json!({"Swamp":34,"Thoughtseize":10,"Gifted Aetherborn":16});
+    request["rulesets"][1]["rules"] = json!(opponent);
+    let result = simulate(request);
+    let decisions = result["decisions"].as_array().unwrap();
+    for (seat, id, discard) in [(0, "discard-my-duress", "Duress"), (1, "discard-my-aetherborn", "Gifted Aetherborn")] {
+        let decision = decisions.iter().find(|d| d["rule_id"] == id).unwrap_or_else(|| {
+            let offers = decisions.iter().filter(|d| {
+                d["seat"] == seat && d["decision"] == "cards" && d["observation"]["source_card"] == liliana
+            }).count();
+            panic!("seat {seat} should choose which own card to discard to Liliana ({offers} prompts)")
+        });
+        assert_eq!(decision["seat"], seat);
+        assert_eq!(decision["chosen"]["card"], discard);
+        assert!(decision["options"].as_array().unwrap().iter().all(|o| o["type"] != "card" || o["controller"] == "self"));
+    }
+    let reveal = decisions.iter().find(|d| d["decision"] == "cards" && d["observation"]["source_card"] == "Thoughtseize")
+        .expect("the Thoughtseize caster chooses a card from the legally revealed hand");
+    assert_eq!(reveal["seat"], 1);
+    assert!(reveal["observation"].get("choice_context").is_none());
+    assert!(reveal["options"].as_array().unwrap().iter().all(|o| {
+        o["type"] != "card" || o["controller"] == "opponent" && o.get("card_types").is_none()
+    }));
+}
