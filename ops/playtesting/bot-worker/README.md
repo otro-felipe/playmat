@@ -18,6 +18,8 @@ The front end reads ordered pages identified by SHA-256. Every Zstandard object 
 
 Official capture renders one board and both hands. The archived browser payload still includes the same spectator board and both hands. Local capture keeps both full perspectives by default. The archived reproduction input selects the mode recorded for that game.
 
+Each completed series logs elapsed time, replay page count and sizes and time spent uploading and registering pages. Page publication can overlap capture. Compare its duration with the total without adding the two figures.
+
 ## Development checks
 
 - `cargo test --locked --release -p playmat-solving-engine` from the Rust workspace checks the existing evaluator and native replay capture.

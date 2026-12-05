@@ -8,8 +8,10 @@ const heartbeatMs = 15_000
 const pollMs = 2000
 
 export async function playTournamentJob(job, { service, store, engineRevision, signal,
-  engine = engineResponses, renewEveryMs = heartbeatMs }) {
-  const { jobId, tournamentId, roundNumber, leaseToken, bots } = job
+  engine = engineResponses, renewEveryMs = heartbeatMs, logger }) {
+  const { jobId, tournamentId, roundNumber, matchNumber, leaseToken, bots } = job
+  const start = performance.now()
+  const metrics = { games: 0, pages: 0, compressedBytes: 0, rawBytes: 0, pagePublicationMs: 0 }
   const controller = new AbortController()
   const jobSignal = AbortSignal.any([signal, controller.signal])
   let heartbeat
@@ -24,7 +26,7 @@ export async function playTournamentJob(job, { service, store, engineRevision, s
       await service.failBotTournamentJob(jobId, leaseToken, 'engine_revision_mismatch')
       return
     }
-    return await runSeries(job, {
+    const series = await runSeries(job, {
       signal: jobSignal,
       adapter: async ({ gameNumber, request }) => {
         const gameId = `${jobId}-g${gameNumber}`
@@ -33,12 +35,18 @@ export async function playTournamentJob(job, { service, store, engineRevision, s
           bots, signal: jobSignal,
           async savePage(pageNumber, metadata, bytes) {
             jobSignal.throwIfAborted()
+            const publicationStart = performance.now()
             const key = `bot-tournaments/${tournamentId}/${roundNumber}/${jobId}/${gameNumber}/${pageNumber}-${metadata.sha256}.zst`
             await store.put(key, bytes, metadata.sha256, bytes.length, { contentType: 'application/zstd', contentEncoding: null })
             jobSignal.throwIfAborted()
             await service.publishBotTournamentPage(jobId, leaseToken, { gameNumber, pageNumber, artifact: { ...metadata, key } })
+            metrics.pages++
+            metrics.compressedBytes += metadata.bytes
+            metrics.rawBytes += metadata.rawBytes
+            metrics.pagePublicationMs += performance.now() - publicationStart
           },
         })
+        metrics.games++
         return {
           result: {
             status: result.status, winner: result.winner, turns: result.turns, seen: result.seen,
@@ -56,6 +64,12 @@ export async function playTournamentJob(job, { service, store, engineRevision, s
         await service.checkpointBotTournamentGame(jobId, leaseToken, game)
       },
     })
+    logger?.info('Solving MTG series completed', JSON.stringify({
+      tournamentId, roundNumber, matchNumber, engineRevision, resumedGames: job.games?.length ?? 0,
+      ...metrics, durationMs: Math.round(performance.now() - start),
+      pagePublicationMs: Math.round(metrics.pagePublicationMs),
+    }))
+    return series
   } catch (error) {
     if (!signal.aborted && !controller.signal.aborted && error?.code !== 'BOT_SIM_LEASE_LOST') {
       const reason = ['game_limit', 'turn_limit', 'engine_error'].includes(error?.code) ? error.code : 'engine_or_artifact_failure'
@@ -83,7 +97,7 @@ export function startTournamentWorkers({ service, store, engineRevision, concurr
         slot.state = job ? 'running' : 'idle'
         if (job) {
           try {
-            await playTournamentJob(job, { service, store, engineRevision, signal })
+            await playTournamentJob(job, { service, store, engineRevision, signal, logger })
           } catch {
             if (!signal.aborted) logger.warn('Solving MTG official job interrupted; see tournament status')
           }

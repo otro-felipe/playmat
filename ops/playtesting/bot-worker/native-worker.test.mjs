@@ -63,7 +63,11 @@ test('[BOT-AC-001, BOT-AC-003, BOT-AC-004] real Rust BO3 live pages reproduce th
     },
   }
   const start = performance.now()
-  const result = await playTournamentJob(job, { service, store, engineRevision: job.engineRevision, signal: new AbortController().signal })
+  const metrics = []
+  const result = await playTournamentJob(job, {
+    service, store, engineRevision: job.engineRevision, signal: new AbortController().signal,
+    logger: { info(_label, detail) { metrics.push(JSON.parse(detail)) } },
+  })
   const duration = performance.now() - start
   assert(games.length >= 2)
   assert.equal(result.wins[result.winner], 2)
@@ -92,6 +96,11 @@ test('[BOT-AC-001, BOT-AC-003, BOT-AC-004] real Rust BO3 live pages reproduce th
   })
   assert.deepEqual(result, traced)
   const compressedBytes = [...objects.values()].reduce((size, bytes) => size + bytes.length, 0)
+  assert.equal(metrics.length, 1)
+  assert.deepEqual([metrics[0].games, metrics[0].pages, metrics[0].compressedBytes],
+    [games.length, objects.size, compressedBytes])
+  assert(metrics[0].durationMs > 0)
+  assert(metrics[0].pagePublicationMs >= 0)
   t.diagnostic(`BO3 captured ${games.length} games, ${objects.size} pages and ${compressedBytes} compressed bytes in ${Math.round(duration)} ms with no network`)
 })
 
