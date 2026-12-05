@@ -50,6 +50,31 @@ type Decision = {
   options: unknown[];
   observation?: { opponent_archetype?: string | null; archetype_basis?: string; archetype_evidence?: string[] };
 };
+type SpellManaPayment = {
+  id: number;
+  seat: number;
+  status: 'paid' | 'canceled';
+  card: string | null;
+  mana_cost: string;
+  turn: number;
+  step: string;
+  priority_decision_id?: number;
+  last_mana_decision_id?: number;
+};
+type PaymentExample = {
+  gameId: string;
+  attemptId: number;
+  decisionId: number | null;
+  priorityDecisionId: number | null;
+  lastManaDecisionId: number | null;
+  pageNumber: number;
+  turn: number;
+  step: string;
+  card: string | null;
+  manaCost: string;
+  ruleId: string | null;
+  replayPath: string;
+};
 type PublicInference = { profile: string; basis: 'inferred'; evidence: string[]; turn: number; decisionId: number; pageNumber: number };
 type ProfileSeat = { seat: number; botId: string; observed: boolean; first?: PublicInference };
 type Example = {
@@ -114,15 +139,18 @@ async function selectedGames({ input, tournamentId, round, botId, opponentId }: 
 
 async function readDecisions(folder: string, pageNumber: number, gameId: string) {
   const file = path.join(folder, 'page-' + String(pageNumber).padStart(5, '0'));
-  const full = await readJSON(file + '.json') as { decisions: Decision[]; events: { cursor: number; decision?: { id: number } }[] } | undefined;
+  const full = await readJSON(file + '.json') as { decisions: Decision[]; spellManaPayments?: SpellManaPayment[];
+    events: { cursor: number; decision?: { id: number } }[] } | undefined;
   const decisions = full?.decisions ?? await readJSON(file + '.decisions.json') as Decision[] | undefined;
+  const payments = (full ? full.spellManaPayments : await readJSON(file + '.spell-mana-payments.json')) as SpellManaPayment[] | undefined;
   if (decisions === undefined) throw new Error('Missing decoded page ' + pageNumber + ' for ' + gameId);
   if (!Array.isArray(decisions)) throw new Error('Invalid decisions on page ' + pageNumber + ' for ' + gameId);
+  if (payments !== undefined && !Array.isArray(payments)) throw new Error('Invalid spell mana payments on page ' + pageNumber + ' for ' + gameId);
   const frames = new Map<number, number>();
   for (const { cursor, decision } of full?.events ?? []) {
     if (decision && integer(cursor, 0)) frames.set(decision.id, cursor);
   }
-  return { decisions, frames };
+  return { decisions, frames, payments: payments ?? [] };
 }
 
 function recordPublicInference(seat: ProfileSeat, decision: Decision, pageNumber: number) {
@@ -155,6 +183,14 @@ export async function analyzeBotRules(options: AnalysisOptions) {
   const gameOnes = profiles ? games.filter(game => game.id.endsWith('-g1')) : [];
   const requestedProfiles = new Set(gameOnes.slice(profileOffset, profileOffset + limit).map(game => game.id));
   const gameOneProfiles = [];
+  const paymentCounts = { attempts: 0, paid: 0, canceled: 0 };
+  const gamesWithPayments = new Set<string>();
+  const seriesWithPayments = new Set<string>();
+  const gamesWithCancellations = new Set<string>();
+  const seriesWithCancellations = new Set<string>();
+  const paymentExamples: PaymentExample[] = [];
+  const replayLink = (id: string, frame?: number) =>
+    '/tournaments/bots/' + tournamentId + '/replay/' + id + (frame === undefined ? '' : '?frame=' + frame);
   function record(game: Game, decision: Decision, occurrence: Kind, id: string | null, pageNumber: number, frame: number | undefined) {
     if ((ruleId !== undefined && id !== ruleId) || (kind !== undefined && occurrence !== kind)) return;
     const key = JSON.stringify([occurrence, id, decision.decision]);
@@ -181,25 +217,33 @@ export async function analyzeBotRules(options: AnalysisOptions) {
     row.series.add(game.matchId);
     const exampleIndex = (alternativeExamples ? row.withAlternatives : row.activations) - 1;
     if ((!alternativeExamples || hasAlternatives) && exampleIndex >= exampleOffset && exampleIndex - exampleOffset < exampleLimit) {
-      const replayPath = '/tournaments/bots/' + tournamentId + '/replay/' + game.id + (frame === undefined ? '' : '?frame=' + frame);
-      row.examples.push({ gameId: game.id, decisionId: decision.id, pageNumber, turn: decision.turn, step: decision.step, replayPath });
+      row.examples.push({ gameId: game.id, decisionId: decision.id, pageNumber, turn: decision.turn, step: decision.step,
+        replayPath: replayLink(game.id, frame) });
     }
   }
 
   for (const game of games) {
     const seen = new Set<number>();
+    const paymentPrompts = new Map<number, Pick<Decision, 'seat' | 'decision' | 'rule_id' | 'fallback'>>();
+    const frameCursors = new Map<number, number>();
+    let attemptsSeen = 0;
     const folder = path.join(input, game.id);
     const profileSeats = requestedProfiles.has(game.id)
       ? game.manifest.bots.map<ProfileSeat>((bot, seat) => ({ botId: bot.id, seat, observed: false })) : null;
     for (const [pageNumber, page] of game.manifest.pages.entries()) {
       if (page.pageNumber !== pageNumber) throw new Error('Replay page order changed for ' + game.id);
-      const { decisions, frames } = await readDecisions(folder, pageNumber, game.id);
+      const { decisions, frames, payments } = await readDecisions(folder, pageNumber, game.id);
+      for (const [id, cursor] of frames) frameCursors.set(id, cursor);
       for (const decision of decisions) {
         if (!integer(decision.id, 1) || seen.has(decision.id) || (decision.seat !== 0 && decision.seat !== 1)
           || !Array.isArray(decision.options) || !Array.isArray(decision.excluded_by)) {
           throw new Error('Invalid or repeated decision on page ' + pageNumber + ' for ' + game.id);
         }
         seen.add(decision.id);
+        if (decision.decision === 'priority' || decision.decision === 'mana') {
+          const { seat, decision: prompt, rule_id, fallback } = decision;
+          paymentPrompts.set(decision.id, { seat, decision: prompt, rule_id, fallback });
+        }
         if (profileSeats) recordPublicInference(profileSeats[decision.seat], decision, pageNumber);
         if (decision.seat !== game.seat) continue;
         let promptCoverage = coverageByDecision.get(decision.decision);
@@ -218,6 +262,43 @@ export async function analyzeBotRules(options: AnalysisOptions) {
         for (const excluded of new Set(decision.excluded_by)) record(game, decision, 'excluded', excluded, pageNumber, frame);
         if (decision.fallback) record(game, decision, 'fallback', null, pageNumber, frame);
       }
+      for (const payment of payments) {
+        if (!payment || payment.id !== ++attemptsSeen || (payment.seat !== 0 && payment.seat !== 1)
+          || (payment.status !== 'paid' && payment.status !== 'canceled') || !integer(payment.turn, 0)
+          || typeof payment.step !== 'string' || (payment.card !== null && typeof payment.card !== 'string')
+          || !payment.mana_cost || typeof payment.mana_cost !== 'string') {
+          throw new Error('Invalid spell mana payment on page ' + pageNumber + ' for ' + game.id);
+        }
+        const priorityId = payment.priority_decision_id;
+        const manaId = payment.last_mana_decision_id;
+        const priority = priorityId === undefined ? undefined : paymentPrompts.get(priorityId);
+        const mana = manaId === undefined ? undefined : paymentPrompts.get(manaId);
+        if ((priorityId !== undefined && (priority?.seat !== payment.seat || priority?.decision !== 'priority'))
+          || (manaId !== undefined && (mana?.seat !== payment.seat || mana?.decision !== 'mana'))
+          || (priorityId !== undefined && manaId !== undefined && priorityId >= manaId)) {
+          throw new Error('Invalid spell mana payment decision link for ' + game.id);
+        }
+        if (payment.seat !== game.seat || (ruleId !== undefined && priority?.rule_id !== ruleId)
+          || (kind === 'chosen' && !priority?.rule_id) || (kind === 'fallback' && !priority?.fallback)
+          || kind === 'excluded') continue;
+        paymentCounts.attempts++;
+        paymentCounts[payment.status]++;
+        gamesWithPayments.add(game.id);
+        seriesWithPayments.add(game.matchId);
+        if (payment.status !== 'canceled') continue;
+        gamesWithCancellations.add(game.id);
+        seriesWithCancellations.add(game.matchId);
+        const exampleIndex = paymentCounts.canceled - 1;
+        if (exampleIndex >= exampleOffset && exampleIndex - exampleOffset < exampleLimit) {
+          const decisionId = priorityId ?? manaId ?? null;
+          paymentExamples.push({
+            gameId: game.id, attemptId: payment.id, decisionId, priorityDecisionId: priorityId ?? null,
+            lastManaDecisionId: manaId ?? null, pageNumber, turn: payment.turn, step: payment.step,
+            card: payment.card, manaCost: payment.mana_cost, ruleId: priority?.rule_id ?? null,
+            replayPath: replayLink(game.id, decisionId === null ? undefined : frameCursors.get(decisionId)),
+          });
+        }
+      }
     }
     if (seen.size !== game.manifest.artifact.decisionCount) throw new Error('Decision count does not match ' + game.id);
     if (profileSeats) gameOneProfiles.push({ gameId: game.id, round, seats: profileSeats.map(({ seat, botId, first, observed }) =>
@@ -231,6 +312,12 @@ export async function analyzeBotRules(options: AnalysisOptions) {
   return {
     tournamentId, round, botId, versionId, ...(opponentId && { opponentId }), coverage, totalRows: rows.length,
     coverageByDecision: [...coverageByDecision.values()].sort((a, b) => a.decision.localeCompare(b.decision)),
+    spellManaPayments: {
+      ...paymentCounts, gamesWithRecords: gamesWithPayments.size, seriesWithRecords: seriesWithPayments.size,
+      gamesWithCancellations: gamesWithCancellations.size, seriesWithCancellations: seriesWithCancellations.size,
+      examples: paymentExamples, nextExampleOffset: paymentExamples.length && exampleOffset + exampleLimit < paymentCounts.canceled
+        ? exampleOffset + exampleLimit : null,
+    },
     ...(profiles && { gameOneProfiles, nextProfileOffset: profileOffset + limit < gameOnes.length ? profileOffset + limit : null }),
     rows: rows.slice(0, limit).map(({ games, gamesWithAlternatives, series, ...row }) => ({
       ...row, games: games.size, gamesWithAlternatives: gamesWithAlternatives.size, series: series.size,

@@ -106,6 +106,18 @@ impl<'a> Capture<'a> {
         Ok(())
     }
 
+    pub fn spell_mana_payment(&mut self, payment: &impl Serialize) -> io::Result<()> {
+        #[derive(Serialize)]
+        struct StreamPayment<'a, T> {
+            native_spell_mana_payment: &'a T,
+        }
+
+        if let Timeline::Streaming { output, .. } = &mut self.timeline {
+            crate::write_json_line(output, &StreamPayment { native_spell_mana_payment: payment })?;
+        }
+        Ok(())
+    }
+
     pub fn finish(self) -> NativeReplay {
         let frames = match self.timeline {
             Timeline::Inline(frames) => frames,

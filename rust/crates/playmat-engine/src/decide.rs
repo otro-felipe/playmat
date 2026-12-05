@@ -1,6 +1,7 @@
 //! Questions the engine asks a seat, mirroring the client queries `HumanPlayer` fires (docs/rust/HumanDialogs.md), and
 //! the answers a client could send.
 
+use crate::card::ManaCost;
 use crate::state::{Game, ObjId, Seat};
 
 /// A question for one seat. Each names the Java query it mirrors (`PlayerQueryEvent.QueryType`).
@@ -84,6 +85,10 @@ pub trait Decider {
     fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer;
 
     fn traced(&mut self, _game: &Game) {}
+
+    /// The spell's mana step ended. Other costs and announcing the spell can still fail after it.
+    /// A canceled payment may be followed by restoring the engine's game snapshot.
+    fn spell_mana_payment(&mut self, _game: &Game, _seat: Seat, _spell: ObjId, _cost: &ManaCost, _paid: bool) {}
 
     /// the engine checks this between steps and stops the game when it's true
     fn stopped(&self) -> bool {

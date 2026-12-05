@@ -111,6 +111,56 @@ test('[BTM-AC-005] finds one rule and pages exact evidence for a selected oppone
   assert.equal(competing.rows[0].nextExampleOffset, null);
 });
 
+test('[BTM-AC-007] counts engine-confirmed canceled spell mana attempts independently from rule activations', async t => {
+  const options = await archive(t);
+  const payment = (id, seat, status, priority) => ({ id, seat, status, card: 'Inevitable Defeat',
+    mana_cost: '{1}{R}{W}{B}', turn: 4, step: 'PRECOMBAT_MAIN', priority_decision_id: priority });
+  const attempted = (id, extra) => ({ ...decision(id, extra), chosen: { type: 'card', card: 'Inevitable Defeat' } });
+  await archivedGame(options.input, { gameId: gameA, ordinal: 1, pages: [
+    { events: [{ cursor: 24, decision: { id: 1 } }], decisions: [attempted(1), attempted(2), attempted(3, { seat: 1 })] },
+    { events: [], decisions: [], spellManaPayments: [payment(1, 0, 'canceled', 1), payment(2, 0, 'paid', 2),
+      payment(3, 1, 'canceled', 3)] },
+  ] });
+  await archivedGame(options.input, { gameId: gameB, ordinal: 1, seat: 1, pages: [
+    [attempted(1, { seat: 1 }), attempted(2, { seat: 1 })],
+  ] });
+  await writeFile(join(options.input, gameB, 'page-00000.spell-mana-payments.json'), JSON.stringify([
+    payment(1, 1, 'canceled', 1), payment(2, 1, 'canceled', 2),
+  ]));
+  await archivedGame(options.input, { gameId: gameC, ordinal: 2, pages: [[attempted(1), attempted(2)]] });
+  const report = await analyzeBotRules({ ...options, ruleId: 'generic', kind: 'chosen' });
+  assert.equal(report.rows[0].activations, 6);
+  assert.deepEqual({ ...report.spellManaPayments, examples: undefined }, {
+    attempts: 4, paid: 1, canceled: 3, gamesWithRecords: 2, seriesWithRecords: 1, gamesWithCancellations: 2,
+    seriesWithCancellations: 1, examples: undefined, nextExampleOffset: null,
+  });
+  const [first] = report.spellManaPayments.examples;
+  assert.deepEqual({ gameId: first.gameId, decisionId: first.decisionId, pageNumber: first.pageNumber, replayPath: first.replayPath }, {
+    gameId: gameA, decisionId: 1, pageNumber: 1, replayPath: '/tournaments/bots/' + tournamentId + '/replay/' + gameA + '?frame=24',
+  });
+  const second = await analyzeBotRules({ ...options, exampleOffset: 1, exampleLimit: 1 });
+  assert.equal(second.spellManaPayments.examples[0].gameId, gameB);
+  assert.equal(second.spellManaPayments.nextExampleOffset, 2);
+});
+
+test('[BTM-AC-007] attributes unlinked payments to the right seat and rejects a cross-seat link', async t => {
+  const options = await archive(t);
+  const payment = { id: 1, seat: 0, status: 'canceled', card: null, mana_cost: '{1}', turn: 2, step: 'PRECOMBAT_MAIN' };
+  await archivedGame(options.input, { gameId: gameA, ordinal: 1, pages: [
+    { events: [], decisions: [decision(1, { seat: 1 })], spellManaPayments: [payment] },
+  ] });
+  const report = await analyzeBotRules(options);
+  assert.equal(report.spellManaPayments.canceled, 1);
+  assert.equal(report.spellManaPayments.examples[0].decisionId, null);
+  assert.equal(report.spellManaPayments.examples[0].card, null);
+  const byRule = await analyzeBotRules({ ...options, ruleId: 'generic' });
+  assert.equal(byRule.spellManaPayments.canceled, 0);
+  await writeFile(join(options.input, gameA, 'page-00000.json'), JSON.stringify({
+    events: [], decisions: [decision(1, { seat: 1 })], spellManaPayments: [{ ...payment, priority_decision_id: 1 }],
+  }));
+  await assert.rejects(() => analyzeBotRules(options), /Invalid spell mana payment decision link/);
+});
+
 test('[BTM-AC-005] refuses incomplete downloads or mismatched decision counts', async t => {
   const options = await archive(t);
   await archivedGame(options.input, { gameId: gameA, ordinal: 1, incomplete: true, pages: [[decision(1)]] });

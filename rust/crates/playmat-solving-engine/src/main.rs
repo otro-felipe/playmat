@@ -12,10 +12,10 @@ use playmat_ai::{
     mulligan,
     policy::{Policy, Repeats},
 };
-use playmat_engine::card::CardDb;
+use playmat_engine::card::{CardDb, ManaCost};
 use playmat_engine::decide::{Answer, Decider, Query};
 use playmat_engine::rules;
-use playmat_engine::state::{EventKind, Game, Seat, Target, Zone};
+use playmat_engine::state::{EventKind, Game, ObjId, Seat, Step, Target, Zone};
 use ruleset::{Profile, Response, Ruleset};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -122,6 +122,36 @@ struct DecisionRecord {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SpellManaPaymentStatus {
+    Paid,
+    Canceled,
+}
+
+#[derive(Serialize)]
+struct SpellManaPaymentRecord {
+    id: usize,
+    seat: Seat,
+    turn: u32,
+    step: &'static str,
+    status: SpellManaPaymentStatus,
+    card: Option<String>,
+    mana_cost: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority_decision_id: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_mana_decision_id: Option<usize>,
+}
+
+struct SpellPrompt {
+    decision_id: usize,
+    seat: Seat,
+    card: ObjId,
+    zcc: u32,
+    stack_depth: usize,
+}
+
+#[derive(Serialize)]
 struct GameResponse {
     status: &'static str,
     winner: Option<Seat>,
@@ -130,6 +160,8 @@ struct GameResponse {
     profiles: [Profile; 2],
     hands: [HandHistory; 2],
     decisions: Vec<DecisionRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    spell_mana_payments: Vec<SpellManaPaymentRecord>,
     decision_count: usize,
     override_applied: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -151,6 +183,10 @@ struct GamePlayer<'a> {
     policies: [Policy; 2],
     repeats: Repeats,
     decisions: Vec<DecisionRecord>,
+    spell_mana_payments: Vec<SpellManaPaymentRecord>,
+    next_payment_id: usize,
+    priority_prompt: Option<SpellPrompt>,
+    mana_prompt: Option<SpellPrompt>,
     next_id: usize,
     decision_override: Option<DecisionOverride>,
     override_applied: bool,
@@ -490,13 +526,80 @@ impl Decider for GamePlayer<'_> {
         {
             candidates.push(fallback.clone());
         }
-        self.choose(game, seat, decision, Some(query), candidates, fallback)
+        let decision_id = self.next_id;
+        let chosen = self.choose(game, seat, decision, Some(query), candidates, fallback);
+        if self.trace && self.next_id > decision_id && !self.stopped() {
+            match query {
+                Query::Priority { .. } => {
+                    self.mana_prompt = None;
+                    self.priority_prompt = match chosen {
+                        Answer::Obj(card) | Answer::Ability(card, _) => Some(SpellPrompt {
+                            decision_id,
+                            seat,
+                            card,
+                            zcc: game.obj(card).zcc + 1,
+                            stack_depth: game.stack.len(),
+                        }),
+                        _ => None,
+                    };
+                }
+                Query::PlayMana { .. } if !game.paying_ability.get() => {
+                    if let Some((card, stack_depth)) = game.paying_for.get().zip(game.unpaid).filter(|&(card, depth)| {
+                        game.stack.get(depth).is_some_and(|item| item.card == card && item.ability.is_none())
+                    }) {
+                        self.mana_prompt = Some(SpellPrompt {
+                            decision_id,
+                            seat,
+                            card,
+                            zcc: game.obj(card).zcc,
+                            stack_depth,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        chosen
     }
 
     fn traced(&mut self, game: &Game) {
+        self.priority_prompt = None;
+        self.mana_prompt = None;
         self.observe_plays(game);
         self.observe_reveals(game);
         self.capture(game, "state", None);
+    }
+
+    fn spell_mana_payment(&mut self, game: &Game, seat: Seat, spell: ObjId, cost: &ManaCost, paid: bool) {
+        if !self.trace {
+            return;
+        }
+        // Match the exact announced object before the engine can roll back its zone change.
+        // A spell cast by another action or effect can have no linked priority decision.
+        let matches = |prompt: &SpellPrompt| prompt.seat == seat && prompt.card == spell
+            && prompt.zcc == game.obj(spell).zcc && Some(prompt.stack_depth) == game.unpaid;
+        let priority_decision_id = self.priority_prompt.take_if(|prompt| matches(prompt)).map(|prompt| prompt.decision_id);
+        let last_mana_decision_id = self.mana_prompt.take_if(|prompt| matches(prompt)).map(|prompt| prompt.decision_id);
+        let record = SpellManaPaymentRecord {
+            id: self.next_payment_id,
+            seat,
+            turn: game.turn,
+            step: game.step.map_or("", Step::name),
+            status: if paid { SpellManaPaymentStatus::Paid } else { SpellManaPaymentStatus::Canceled },
+            card: visible_name(game, seat, spell).map(str::to_owned),
+            mana_cost: rules::unpaid_text(cost),
+            priority_decision_id,
+            last_mana_decision_id,
+        };
+        self.next_payment_id += 1;
+        if let Some(capture) = self.native_replay.as_mut().filter(|_| self.native_replay_live) {
+            if let Err(error) = capture.spell_mana_payment(&record) {
+                self.error.get_or_insert_with(|| format!("could not stream spell mana payment: {error}"));
+                self.native_replay = None;
+            }
+        } else {
+            self.spell_mana_payments.push(record);
+        }
     }
 
     fn stopped(&self) -> bool {
@@ -718,6 +821,10 @@ fn play<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mut dyn
         policies: [Policy::version(2), Policy::version(2)],
         repeats: Repeats::default(),
         decisions: Vec::new(),
+        spell_mana_payments: Vec::new(),
+        next_payment_id: 1,
+        priority_prompt: None,
+        mana_prompt: None,
         next_id: 1,
         decision_override: request.decision_override,
         override_applied: false,
@@ -770,6 +877,7 @@ fn play<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mut dyn
         profiles,
         hands,
         decisions: player.decisions,
+        spell_mana_payments: player.spell_mana_payments,
         decision_count: player.next_id - 1,
         override_applied: player.override_applied,
         native_replay: player.native_replay.map(Capture::finish),

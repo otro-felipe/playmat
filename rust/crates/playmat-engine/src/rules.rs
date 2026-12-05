@@ -5197,11 +5197,15 @@ fn pay_spell_mana(
     }
     let paid = pay_mana(game, d, seat, cost);
     game.paying_for.set(None);
+    let mana_value = cost.mana_value();
+    if mana_value > 0 {
+        d.spell_mana_payment(game, seat, id, cost, paid);
+    }
     if !paid {
         return false;
     }
     game.mana_paid = game.unpaid;
-    game.obj_mut(id).mana_spent = cost.mana_value();
+    game.obj_mut(id).mana_spent = mana_value;
     let mut spent = [0; 5];
     for (k, n) in spent.iter_mut().enumerate() {
         *n = game.spent_tally[k] - tally[k] - (game.nested_spent[k] - nested[k]);
@@ -10398,7 +10402,7 @@ fn conditional_usable(game: &Game, seat: Seat, src: ObjId, j: usize) -> bool {
 }
 
 /// The unpaid part of a cost as Java prints it: `{1}{G}`.
-fn unpaid_text(c: &ManaCost) -> String {
+pub fn unpaid_text(c: &ManaCost) -> String {
     let mut s = String::new();
     if c.generic > 0 {
         s.push_str(&format!("{{{}}}", c.generic));

@@ -74,8 +74,8 @@ function eventFor(frame, activeDecision, bots) {
 
 export async function collectReplay(records, { bots, savePage, pageFrames = 40, signal }) {
   const inputs = bots.map(bot => ({ ...bot, rules: new Map(bot.ruleset.rules.map(rule => [rule.id, rule])) }))
-  const events = [], decisions = []
-  let result, latest, bytes = 0, frameCount = 0, decisionCount = 0, pageCount = 0, final = false
+  const events = [], decisions = [], spellManaPayments = []
+  let result, latest, bytes = 0, frameCount = 0, decisionCount = 0, paymentCount = 0, pageCount = 0, final = false
   let pending, writeFailure
 
   function checkCapture() {
@@ -93,13 +93,14 @@ export async function collectReplay(records, { bots, savePage, pageFrames = 40, 
   }
 
   async function flush() {
-    if (!events.length && !decisions.length) return
+    if (!events.length && !decisions.length && !spellManaPayments.length) return
     await pending
     checkCapture()
-    const raw = Buffer.from(`{"events":[${events.join(',')}],"decisions":[${decisions.join(',')}]}`)
+    const payments = spellManaPayments.length ? `,"spellManaPayments":[${spellManaPayments.join(',')}]` : ''
+    const raw = Buffer.from(`{"events":[${events.join(',')}],"decisions":[${decisions.join(',')}]${payments}}`)
     pending = writePage(raw, pageCount++, frameCount - events.length, events.length)
       .catch(cause => { writeFailure = { cause } })
-    events.length = decisions.length = bytes = 0
+    events.length = decisions.length = spellManaPayments.length = bytes = 0
     // Publish the opening page before continuing. Later pages can build while one writes.
     if (pageCount === 1) {
       await pending
@@ -117,6 +118,17 @@ export async function collectReplay(records, { bots, savePage, pageFrames = 40, 
         if (latest.id !== ++decisionCount || ![0, 1].includes(latest.seat)) throw new Error('Invalid simulation decision order')
         const text = JSON.stringify(latest)
         decisions.push(text)
+        bytes += Buffer.byteLength(text) + 1
+      } else if (record.native_spell_mana_payment) {
+        const payment = record.native_spell_mana_payment
+        const links = [payment.priority_decision_id, payment.last_mana_decision_id]
+        if (final || payment.id !== ++paymentCount || ![0, 1].includes(payment.seat)
+          || !['paid', 'canceled'].includes(payment.status)
+          || links.some(id => id !== undefined && (!Number.isSafeInteger(id) || id < 1 || id > decisionCount))) {
+          throw new Error('Invalid simulation spell mana payment')
+        }
+        const text = JSON.stringify(payment)
+        spellManaPayments.push(text)
         bytes += Buffer.byteLength(text) + 1
       } else if (record.native_frame) {
         const frame = record.native_frame

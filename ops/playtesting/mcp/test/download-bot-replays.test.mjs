@@ -13,7 +13,9 @@ const tournament = '33333333-3333-4333-8333-333333333333';
 const game = '66666666-6666-4666-8666-666666666666-g1';
 const secondGame = '66666666-6666-4666-8666-666666666666-g2';
 const decisions = [{ id: 1, rule_id: 'keep-two-lands' }];
-const raw = Buffer.from(JSON.stringify({ events: [{ cursor: 0 }], decisions }));
+const spellManaPayments = [{ id: 1, seat: 0, status: 'canceled', turn: 2, step: 'PRECOMBAT_MAIN',
+  card: 'Lightning Helix', mana_cost: '{W}{R}' }];
+const raw = Buffer.from(JSON.stringify({ events: [{ cursor: 0 }], decisions, spellManaPayments }));
 const packed = zstdCompressSync(raw);
 const pagePath = '/files/game-page';
 
@@ -58,6 +60,7 @@ test('[BTM-AC-003] follows the round cursor, decodes decisions and reuses a veri
   assert.deepEqual(await downloadBotReplays({ site, tournament, round: 1, out, decisionsOnly: true }), { games: 1, pending: 1 });
   assert.deepEqual(cursors, [null, '1.1']);
   assert.deepEqual(JSON.parse(await readFile(join(out, game, 'page-00000.decisions.json'))), decisions);
+  assert.deepEqual(JSON.parse(await readFile(join(out, game, 'page-00000.spell-mana-payments.json'))), spellManaPayments);
   assert.deepEqual(await downloadBotReplays({ site, tournament, game, out }), { games: 1, pending: 0 });
   assert.equal(reads(), 1);
   assert.deepEqual(await readFile(join(out, game, 'page-00000.json')), raw);

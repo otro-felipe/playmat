@@ -82,6 +82,7 @@ test('[BOT-AC-001, BOT-AC-003, BOT-AC-004] real Rust BO3 live pages reproduce th
       const blocks = pages.get(gameNumber).map(page => JSON.parse(zstdDecompressSync(objects.get(page.key))))
       assert.equal(blocks.flatMap(page => page.events).length, game.artifact.frameCount)
       assert.deepEqual(blocks.flatMap(page => page.decisions), response.decisions)
+      assert.deepEqual(blocks.flatMap(page => page.spellManaPayments ?? []), response.spell_mana_payments ?? [])
       assert.equal(blocks[0].events[0].view.players.length, 2)
       const opening = blocks[0].events[0].view
       for (const player of opening.players) {

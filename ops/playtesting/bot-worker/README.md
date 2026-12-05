@@ -14,7 +14,7 @@ Reference these variables from the existing production Playmat environment.
 
 Start with `PLAYMAT_BOT_WORKERS=2` and the `/healthz` check. Readiness checks the Rust executable, lists at most one object under the tournament prefix, and confirms a successful queue poll. It reports the engine revision and the number of active jobs. A draft has no claimable jobs even after all seats are enrolled. Opening a full draft starts its first round.
 
-The front end reads ordered pages identified by SHA-256. Every Zstandard object decompresses to JSON with `events` for playback and `decisions` for analysis. Download paths in the manifest are stable and issue 300-second redirects. They can be requested again when needed. A page containing only decisions can have zero visible frames. The authoritative replay uses the attempt that committed the game checkpoint.
+The front end reads ordered pages identified by SHA-256. Every Zstandard object decompresses to JSON with `events` for playback and `decisions` for analysis. Pages with engine-observed spell mana outcomes also have `spellManaPayments` records linked to traced prompts where available. Download paths in the manifest are stable and issue 300-second redirects. They can be requested again when needed. A page containing only analysis records can have zero visible frames. The authoritative replay uses the attempt that committed the game checkpoint.
 
 Official capture renders one board and both hands. The archived browser payload still includes the same spectator board and both hands. Local capture keeps both full perspectives by default. The archived reproduction input selects the mode recorded for that game.
 

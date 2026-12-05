@@ -119,6 +119,7 @@ fn native_replay_preserves_conditional_mana_payments() {
 
     let mut baseline = simulate(request.clone());
     let baseline_decisions = baseline.as_object_mut().unwrap().remove("decisions").unwrap();
+    let baseline_payments = baseline.as_object_mut().unwrap().remove("spell_mana_payments").unwrap();
     let baseline_decisions = baseline_decisions.as_array().unwrap();
     assert_eq!(baseline["status"], "turn_limit");
     assert_eq!(baseline_decisions.iter().filter(|row| row["seat"] == 0 && row["decision"] == "mana"
@@ -137,6 +138,7 @@ fn native_replay_preserves_conditional_mana_payments() {
     let replay = inline.remove("native_replay").unwrap();
     assert!(replay["frames"].as_array().is_some_and(|frames| !frames.is_empty()));
     assert_same_trace(inline.remove("decisions").unwrap().as_array().unwrap());
+    assert_eq!(inline.remove("spell_mana_payments"), Some(baseline_payments.clone()));
     assert_eq!(captured, baseline);
 
     request["native_replay_stream"] = json!(true);
@@ -147,10 +149,11 @@ fn native_replay_preserves_conditional_mana_payments() {
     streamed.as_object_mut().unwrap().remove("native_replay");
     assert_eq!(streamed.as_object_mut().unwrap().remove("decisions"), Some(json!([])));
     assert_eq!(streamed, baseline);
-    let streamed_decisions = std::str::from_utf8(&output).unwrap().lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap().as_object_mut()?.remove("native_decision"))
-        .collect::<Vec<_>>();
-    assert_same_trace(&streamed_decisions);
+    let records: Vec<serde_json::Value> = std::str::from_utf8(&output).unwrap().lines()
+        .map(|line| serde_json::from_str(line).unwrap()).collect();
+    let records_of = |kind: &str| records.iter().filter_map(|record| record.get(kind).cloned()).collect::<Vec<_>>();
+    assert_same_trace(&records_of("native_decision"));
+    assert_eq!(json!(records_of("native_spell_mana_payment")), baseline_payments);
 }
 
 #[test]
@@ -1031,6 +1034,69 @@ fn fire_magic_uses_fira_against_two_creatures_only_when_the_full_cost_is_payable
             .iter().filter(|c| c["card"] == creature && c["controller"] == "opponent").count();
         assert_eq!(in_zone("battlefield"), if lands == 3 { 0 } else { 2 });
         assert_eq!(in_zone("graveyard"), if lands == 3 { 2 } else { 0 });
+    }
+}
+
+#[test]
+fn records_failed_spell_mana_separately_from_priority_and_preserves_rollback() {
+    let main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true});
+    let choose = |card: &str| json!({"type":"choose","card":card,"zone":"hand","pick":"first"});
+    let db = playmat_engine::cards();
+    for (mode_cost, outcome) in [("{2}", "canceled"), ("{0}", "paid")] {
+        let mut request = game_request(vec![
+            rule("keep", "mulligan", 200, json!({}), json!({"type":"keep"})),
+            rule("land", "priority", 200, json!({"all":[main,{"battlefield_count":{"filter":{"controller":"self","card":"Mountain"},"at_most":0}}]}), choose("Mountain")),
+            rule("cast", "priority", 100, main.clone(), choose("Fire Magic")),
+            rule("choose-mode", "mode", 100, json!({"source_card":"Fire Magic"}),
+                json!({"type":"choose","mode":{"additional_mana_cost":mode_cost}})),
+            rule("pass", "priority", 1, json!({}), json!({"type":"pass"})),
+        ]);
+        request["turn_cap"] = json!(3);
+        request["decks"][0]["main"] = json!({"Mountain":30,"Fire Magic":30});
+        request["decks"][1]["main"] = json!({"Island":60});
+        let inline = simulate(request.clone());
+        let decisions = inline["decisions"].as_array().unwrap();
+        let payments = inline["spell_mana_payments"].as_array().expect("the engine records payment outcomes");
+        let payment = &payments[0];
+        assert_eq!(payment["id"], 1);
+        assert_eq!(payment["seat"], 0);
+        assert_eq!(payment["card"], "Fire Magic");
+        assert_eq!(payment["status"], outcome);
+        assert_eq!(payment["mana_cost"], if outcome == "paid" { "{R}" } else { "{2}{R}" });
+        let decision = |field: &str| {
+            let id = payment[field].as_u64().expect("exact linked prompt");
+            decisions.iter().find(|d| d["id"] == id).unwrap()
+        };
+        let priority = decision("priority_decision_id");
+        assert_eq!(priority["rule_id"], "cast");
+        assert_eq!(priority["chosen"]["card"], "Fire Magic");
+        let mana = decision("last_mana_decision_id");
+        assert_eq!(mana["decision"], "mana");
+        assert_eq!(mana["observation"]["source_card"], "Fire Magic");
+        if outcome == "canceled" {
+            let after = decisions.iter().find(|d| d["id"].as_u64() > mana["id"].as_u64()
+                && d["decision"] == "priority" && d["seat"] == 0).expect("priority after failed payment");
+            assert_eq!(after["turn"], priority["turn"]);
+            for field in ["own_hand", "battlefield", "stack", "own_mana_pool"] {
+                assert_eq!(after["observation"][field], priority["observation"][field], "rolled back {field}");
+            }
+        }
+        let mut untraced_request = request.clone();
+        untraced_request["trace"] = json!(false);
+        let untraced = simulate(untraced_request);
+        assert!(untraced.get("spell_mana_payments").is_none());
+        assert_eq!(untraced["status"], inline["status"]);
+        assert_eq!(untraced["decision_count"], inline["decision_count"]);
+        request["native_replay_stream"] = json!(true);
+        request["native_replay_live"] = json!(true);
+        let mut output = Vec::new();
+        let response = serde_json::to_value(handle(&db, &request.to_string(), &mut output).unwrap()).unwrap();
+        let streamed = std::str::from_utf8(&output).unwrap().lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()
+                .as_object_mut()?.remove("native_spell_mana_payment")).collect::<Vec<_>>();
+        assert_eq!(&streamed, payments);
+        assert_eq!(response["decision_count"], inline["decision_count"]);
+        assert_eq!(response["status"], inline["status"]);
     }
 }
 

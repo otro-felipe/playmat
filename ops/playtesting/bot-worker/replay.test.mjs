@@ -77,6 +77,22 @@ test('[BT-W-006] finishing also persists any traced choice lacking a visible rep
   assert.deepEqual(recorded.decisions, [{ ...decision, id: 1 }])
 })
 
+test('archives evidence for a canceled spell mana payment without changing prompt or frame counts', async () => {
+  let recorded
+  const payment = {
+    id: 1, seat: 1, card: 'Essence Scatter', status: 'canceled',
+    mana_cost: '{1}{U}', turn: 2, step: 'PRECOMBAT_MAIN',
+    priority_decision_id: 1, last_mana_decision_id: 2,
+  }
+  const replay = await collectReplay([
+    frame(0, 'opening'), { native_decision: { ...decision, id: 1 } }, frame(1, 'decision', 1),
+    { native_decision: { ...decision, id: 2, decision: 'mana' } }, frame(2, 'decision', 2),
+    { native_spell_mana_payment: payment }, frame(3, 'final'), { status: 'complete', decision_count: 2 },
+  ], { bots, async savePage(_n, _m, bytes) { recorded = JSON.parse(zstdDecompressSync(bytes)) } })
+  assert.deepEqual(replay.summary, { pageCount: 1, frameCount: 4, decisionCount: 2 })
+  assert.deepEqual(recorded.spellManaPayments, [payment])
+})
+
 test('the public replay card retains an entry life payment and its source', async () => {
   let recorded
   await collectReplay([

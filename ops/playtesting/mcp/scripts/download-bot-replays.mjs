@@ -102,9 +102,15 @@ export async function downloadBotReplays({ site, tournament, round, game, after,
       const raw = decompressPage(packed, page.artifact.rawBytes);
       if (raw.length !== page.artifact.rawBytes) throw new Error('Decoded replay page has the wrong length');
       const decoded = JSON.parse(raw);
-      if (!Array.isArray(decoded.events) || !Array.isArray(decoded.decisions)) throw new Error('Invalid replay payload');
+      if (!Array.isArray(decoded.events) || !Array.isArray(decoded.decisions)
+          || (decoded.spellManaPayments !== undefined && !Array.isArray(decoded.spellManaPayments))) {
+        throw new Error('Invalid replay payload');
+      }
       if (decisionsOnly) {
         await cacheFile(name + '.decisions.json', JSON.stringify(decoded.decisions) + '\n');
+        if (decoded.spellManaPayments?.length) {
+          await cacheFile(name + '.spell-mana-payments.json', JSON.stringify(decoded.spellManaPayments) + '\n');
+        }
       } else {
         await cacheFile(name + '.json', raw);
       }
