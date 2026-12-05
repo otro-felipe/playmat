@@ -14,7 +14,10 @@ const maxPackedPageBytes = 16 * 1024 * 1024;
 const maxRawPageBytes = 48 * 1024 * 1024;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function decompressPage(packed, rawBytes) {
+function decompressPage(packed, { encoding, rawBytes }) {
+  if (encoding === 'gzip') {
+    return zlib.gunzipSync(packed, { maxOutputLength: rawBytes });
+  }
   if (typeof zlib.zstdDecompressSync === 'function') {
     return zlib.zstdDecompressSync(packed, { maxOutputLength: rawBytes });
   }
@@ -49,7 +52,7 @@ async function cacheFile(file, value) {
 
 async function verifiedBytes(page, source, file) {
   const { bytes, rawBytes, sha256, encoding } = page;
-  if (encoding !== 'zstd' || !/^[0-9a-f]{64}$/.test(sha256)
+  if (!['zstd', 'gzip'].includes(encoding) || !/^[0-9a-f]{64}$/.test(sha256)
     || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > maxPackedPageBytes
     || !Number.isSafeInteger(rawBytes) || rawBytes < 1 || rawBytes > maxRawPageBytes) {
     throw new Error('Invalid replay page metadata');
@@ -98,8 +101,9 @@ export async function downloadBotReplays({ site, tournament, round, game, after,
     for (const [number, page] of manifest.pages.entries()) {
       if (page.pageNumber !== number) throw new Error('Replay page order does not match its manifest');
       const name = path.join(folder, 'page-' + String(number).padStart(5, '0'));
-      const packed = await verifiedBytes(page.artifact, source, name + '.json.zst');
-      const raw = decompressPage(packed, page.artifact.rawBytes);
+      const suffix = page.artifact.encoding === 'gzip' ? '.json.gz' : '.json.zst';
+      const packed = await verifiedBytes(page.artifact, source, name + suffix);
+      const raw = decompressPage(packed, page.artifact);
       if (raw.length !== page.artifact.rawBytes) throw new Error('Decoded replay page has the wrong length');
       const decoded = JSON.parse(raw);
       if (!Array.isArray(decoded.events) || !Array.isArray(decoded.decisions)
