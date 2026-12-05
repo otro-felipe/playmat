@@ -2468,7 +2468,8 @@ fn alternative_cost(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> Option
     })
 }
 
-const EXILE_FROM_HAND_REDUCTION_PER_CARD: u32 = 4;
+// The Kamigawa March cycle reduces its generic cost by {2} per card exiled.
+const EXILE_FROM_HAND_REDUCTION_PER_CARD: u32 = 2;
 
 /// `ExileCardsFromHandAdjuster` while checking what's playable: generic mana off per eligible card in hand.
 fn exile_from_hand_reduced(game: &Game, seat: Seat, id: ObjId, def: &CardDef, mut cost: ManaCost) -> ManaCost {

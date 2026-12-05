@@ -5268,7 +5268,7 @@ pub enum AbilityDef {
         rule: String,
     },
     /// `ExileCardsFromHandAdjuster`: as it's cast, you may exile any number of cards of the filter from your hand; it
-    /// costs less for each (Java takes {4} off per card: it doubles the reduction twice)
+    /// costs {2} less per exiled card.
     ExileCardsFromHandAdjusterAbility {
         filter: Filter,
         #[serde(default)]

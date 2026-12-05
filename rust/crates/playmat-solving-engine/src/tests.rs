@@ -1301,7 +1301,7 @@ fn march_fixture(x: i32, count_selector: serde_json::Value) -> serde_json::Value
 
 #[test]
 fn march_reports_the_announced_x_cost_and_redundant_exiles_before_spending_a_card() {
-    for (x, expected_exiles) in [(2, 1), (5, 2)] {
+    for (x, expected_exiles) in [(2, 1), (3, 2)] {
         let result = march_fixture(x, json!({"kind":"exile","reduction":{
             "generic_saved_at_least":1,"redundant_cards_at_most":0
         }}));
@@ -1328,6 +1328,21 @@ fn march_reports_the_announced_x_cost_and_redundant_exiles_before_spending_a_car
         assert_eq!(pitch["chosen"]["card"], "The Wandering Emperor");
         assert_eq!(pitch["observation"]["choice_context"]["costs"][0]["amount"], expected_exiles);
     }
+}
+
+#[test]
+fn march_reduces_two_generic_mana_and_keeps_the_colored_symbol() {
+    let result = march_fixture(3, json!({"kind":"exile","amount":1}));
+    let trace = result["decisions"].as_array().unwrap();
+    let amount = trace.iter().position(|choice| choice["rule_id"] == "exile-useful-count")
+        .expect("March at X=3 offers one-card exile");
+    let chosen = &trace[amount]["chosen"]["choice_cost"]["reduction"];
+    assert_eq!(chosen["per_card"], 2);
+    assert_eq!(chosen["generic_saved"], 2);
+    let payment = trace[amount + 1..].iter().find(|choice| choice["decision"] == "mana")
+        .expect("the remaining mana is still payable");
+    assert_eq!(payment["observation"]["remaining_mana_cost"], "{1}{W}");
+    assert!(trace[amount + 1..].iter().any(|choice| choice["rule_id"] == "choose-pitch-card"));
 }
 
 #[test]
