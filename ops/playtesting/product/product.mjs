@@ -17,6 +17,7 @@ import { changeReservation, restorePlayerReservations } from './player-reservati
 import { ownedPlayer, readTournamentDeck, setTournamentAdmins, tournamentActor, validateTournamentDeck as engineDeckCheck } from './tournament-access.mjs'
 import { createTournamentRoutes } from './tournament-routes.mjs'
 import { createBotTournamentRoutes } from './bot-tournaments-routes.mjs'
+import { createBotChallengeRoutes } from './bot-challenge-routes.mjs'
 import { createLocalBotTournaments } from './bot-tournaments-local.mjs'
 import { createBotTournamentService } from './bot-tournaments-service.mjs'
 import { unavailable as botWorkerUnavailable } from './bot-tournaments-model.mjs'
@@ -144,7 +145,7 @@ export async function createProduct({
   databaseUrl, schema = 'playmat_product', replayDirectory, store, insecureCookie = false, enableInternal = true,
   purgeExpiredHistory = false,
   publicUrl, oauthClients = [], oauthClientOptions, eventOptions, signup, turnstile, readSpectatorEngine, validateTournamentDeck = engineDeckCheck,
-  analysisEngine, validateRulesetBotVersion, botEngineRevision,
+  analysisEngine, validateRulesetBotVersion, botEngineRevision, botChallenge,
 }) {
   if (!databaseUrl || !/^[a-z_][a-z0-9_]{0,60}$/.test(schema)) throw Error('A valid product database configuration is required')
   const challenge = createTurnstile(publicUrl, turnstile)
@@ -221,6 +222,9 @@ export async function createProduct({
       return archive?.subarray(range.offset,range.offset+range.bytes)
     } : undefined,
     signPage:store?.signGet ? key=>store.signGet(key,{expiresIn:300}) : undefined, validateWork:botValidationSlots,
+  })
+  const botChallenges = botChallenge && createBotChallengeRoutes({
+    ...botChallenge,pool,resolveActor:req=>id.resolve(req),validateDeck:validateTournamentDeck,insecureCookie,body,send,
   })
   const spectators = createSpectators({storage:spectatorStorage(pool, archive),readEngine:readSpectatorEngine})
   const theory = createTheoryStore(pool, review)
@@ -359,6 +363,7 @@ export async function createProduct({
       }))
     }
     if (await tournamentRoutes.route(req,res,url)) return
+    if (await botChallenges?.route(req,res,url)) return
     if (await botTournamentRoutes.route(req,res,url)) return
     if (await analyses.route(req, res, url, { resolve: id.resolve, body, send, heavy: key => {
       const release = heavyWork('analysis:' + key)
@@ -751,6 +756,7 @@ export async function createProduct({
       await pool.query('DROP SCHEMA ' + schema + ' CASCADE')
     },
     async close() {
+      botChallenges?.close()
       await stopOpeningDeckBackfill()
       await tournamentRoutes.stop()
       await broadcast.close()

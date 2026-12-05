@@ -17,6 +17,7 @@ async function start() {
     replayDirectory: process.env.PLAYMAT_REPLAY_DIR ?? '/opt/xmage/saved/replays',
     store,
     botEngineRevision: await readEngineRevision(),
+    botChallenge: {binary: process.env.PLAYMAT_SOLVING_ENGINE || '/usr/local/bin/solving-engine'},
     validateRulesetBotVersion: validateBotVersion,
     purgeExpiredHistory: process.env.PLAYMAT_PURGE_EXPIRED_MATCH_HISTORY === 'true',
     insecureCookie: process.env.PLAYMAT_INSECURE_COOKIE === 'true',

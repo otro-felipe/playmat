@@ -75,6 +75,8 @@ export const productLimits = {
   archive: { client: 90, total: 900, window: minute },
   export: { client: 12, total: 60, window: minute },
   localBotUpload: { client: 120, total: 360, window: minute },
+  botChallengeStart: { client: 8, total: 40, window: minute },
+  botChallengeAction: { client: 300, total: 1_800, window: minute },
   theory: { client: 25, total: 120, window: minute },
   game: { client: 80, total: 600, window: minute },
   decks: { client: 100, total: 1000, window: minute },
@@ -102,6 +104,8 @@ export function productLimitGroup(path, method, proxied = false, scope = null) {
   if (!proxied && method==='POST' && /^tournaments\/[a-f0-9-]{36}\/wait$/i.test(endpoint)) return undefined
   if (family === 'signup') return method === 'POST' ? 'signup' : 'read'
   if (method === 'POST' && /^bot-tournaments\/(?:import|[^/]+\/games\/[^/]+\/replay)$/.test(endpoint)) return 'localBotUpload'
+  if (method==='POST' && /^ruleset-bots\/[^/]+\/challenge$/.test(endpoint)) return 'botChallengeStart'
+  if (/^ruleset-bots\/[^/]+\/challenge\//.test(endpoint)) return 'botChallengeAction'
   if (family === 'exports') return 'export'
   if (['review', 'replays', 'evaluations', 'matches', 'stats', 'statistics'].includes(family)
     || /^tournaments\/[^/]+\/statistics$/.test(endpoint)) return 'archive'

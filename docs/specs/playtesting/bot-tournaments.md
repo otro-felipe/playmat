@@ -38,6 +38,16 @@ A version 2 import accepts up to nine consecutive completed rounds and scores on
 
 Version 2 can include per-card, per-bot and per-opponent counts for wins, losses and draws with and without the card in the kept opening hand after mulligans. Known evidence cannot exceed the completed game outcomes at that scope, and the remaining observations are reported as unknown. The public round card-winrates endpoint accepts the bot, optional opponent, limit and a cursor tied to that scope. Rates describe the sample and can vary with the strategy or deck version.
 
+## BOT-CHALLENGE-AC-001 — Play a frozen imported bot
+
+A bot with a version donated from the final round of a published local tournament has a public challenge. The challenge can select that exact version. The visitor supplies a pasted Pioneer deck. A signed-in visitor can select a saved Pioneer deck from the library they can read. The server validates the challenger’s deck and instantiates the bot’s immutable main deck, sideboard, optional companion and ruleset. The database receives no challenge results or game actions.
+
+The running game uses a short-lived, scoped browser cookie. Every accepted action names the currently visible decision ID and one of its offered option IDs. The game shows the human seat’s view and legal options. Stale decisions and foreign sessions are rejected. Capacity is bounded and an idle, finished or closed game releases its process.
+
+## BOT-CHALLENGE-AC-002 — Continue through the Rust engine
+
+The product spawns the local Rust solving-engine binary in challenge mode. The engine receives the frozen deck and ruleset and the visitor’s deck. The product advances the game through its JSON lines protocol and projects its responses into the browser challenge. Its timeout, response bounds and exit handling protect the product if the engine fails.
+
 | Scenario | Integration coverage |
 | --- | --- |
 | BOT-AC-001, BOT-AC-002 | `ops/playtesting/product/bot-tournaments.test.mjs` — prepares sealed entries and starts the complete roster once |
@@ -51,3 +61,5 @@ Version 2 can include per-card, per-bot and per-opponent counts for wins, losses
 | BOT-AC-006 | `ops/playtesting/bot-worker/replay.test.mjs` — preserves first-page availability, bounds read-ahead, waits for the final write and drains failures |
 | BOT-LOCAL-AC-001, BOT-LOCAL-AC-002 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — publishes local results under the uploader, retries safely and retrieves verified replay pages |
 | BOT-LOCAL-AC-003 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — imports six rounds with frozen versions, final winners and paginated card evidence |
+| BOT-CHALLENGE-AC-001 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — anonymous deck, browser isolation, capacity, legal actions and cleanup |
+| BOT-CHALLENGE-AC-002 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — reads a saved deck and answers real Rust prompts with `PLAYMAT_TEST_CHALLENGE_ENGINE` |

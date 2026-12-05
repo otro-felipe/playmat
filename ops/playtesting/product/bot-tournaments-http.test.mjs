@@ -1,23 +1,24 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
 import pg from 'pg'
 import { createBotTournamentService } from './bot-tournaments-service.mjs'
-import { transaction } from './decks.mjs'
+import { putDeck, transaction } from './decks.mjs'
 import { digest, ensureOAuthAgent, newToken } from './identity.mjs'
 import { createProduct } from './product.mjs'
 
 const databaseUrl = process.env.PLAYMAT_TEST_DATABASE_URL
+const challengeEngine = process.env.PLAYMAT_TEST_CHALLENGE_ENGINE
 const issuer = 'https://bot-pilot.test'
 const botRoute = '/api/playtesting/ruleset-bots'
 const tournaments = '/api/playtesting/bot-tournaments'
 
-async function fixture(t) {
+async function fixture(t,options={}) {
   const schema='test_bot_http_'+randomUUID().replaceAll('-','')
   const replayDirectory=await mkdtemp(join(tmpdir(),'playmat-bot-http-'))
   const pages=new Map()
@@ -33,6 +34,7 @@ async function fixture(t) {
       signGet:async (key,options)=>{signed.push({key,expiresIn:options.expiresIn}); return 'https://archive.test/'+key} },
     validateRulesetBotVersion:async ({ruleset})=>{validated.push({type:'rust',archetype:ruleset.archetype})},
     validateTournamentDeck:async (_db,_actor,deck,format)=>{validated.push({type:'java',format,cards:deck.data.cards})},
+    ...options,
   })
   const db = new pg.Pool({connectionString:databaseUrl,options:'-c search_path='+schema})
   product.server.listen(0,'127.0.0.1')
@@ -77,7 +79,7 @@ async function fixture(t) {
     await product.setTournamentAdmins([owner,accountId])
     return browserFor(username)
   }
-  return {db,pages,signed,validated,browser:await browserFor('BotOwner'),library:await oauth(['library']),
+  return {db,owner,pages,signed,validated,browser:await browserFor('BotOwner'),library:await oauth(['library']),
     staff:await oauth(['library','tournaments:manage']),manage:await oauth(['tournaments:manage']),
     setStorageAvailable(value){storageAvailable=value},request,addStaff}
 }
@@ -277,6 +279,109 @@ test('[BOT-LOCAL-AC-003] six local rounds preserve frozen decks, final winners a
   assert.deepEqual(listing.tournaments[0].winners,[{botId:black.botId,name:'Waste Not',archetype:'Black'}])
   assert.equal((await f.request(tournaments+'/import',f.staff,input)).status,200)
   assert.equal(await createBotTournamentService(f.db).claimBotTournamentJob('local-import',60,'local-sha'),null)
+})
+
+test('[BOT-CHALLENGE-AC-001] a public frozen bot plays against a pasted deck in an isolated ephemeral session', {skip:!databaseUrl}, async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'playmat-challenge-engine-'))
+  t.after(()=>rm(directory,{recursive:true,force:true}))
+  const binary=join(directory,'challenge.cjs')
+  await writeFile(binary,`#!${process.execPath}
+const readline=require('node:readline')
+const lines=readline.createInterface({input:process.stdin})
+let initial=true
+for (const arg of process.argv.slice(2)) if (arg!=='--challenge') process.exit(1)
+lines.on('line',line=>{
+ const input=JSON.parse(line)
+ if (initial) {
+   if (input.decks[0].main.Mountain!==60 || input.rulesets[1].version!=='final' || input.archetypes[1]!=='Black') process.exit(2)
+   initial=false
+   console.log(JSON.stringify({type:'decision',id:5,decision:'priority',seed:666,
+     view:{myPlayerId:'P0',players:[{playerId:'P0',life:20},{playerId:'P1',life:20,hand:['test hidden']}],
+       myHand:{},watchedHands:{P1:['test hidden']},opponentHands:{P1:['test hidden']}},
+     context:{source_card:'Mountain',opponent_hand:['test hidden']},
+     options:[{id:'pass',type:'pass',privateOption:'test hidden'}]}))
+ } else {
+   if (input.id!==5 || input.option!=='pass') process.exit(3)
+   console.log(JSON.stringify({type:'finished',status:'complete',winner:1,turns:10}))
+   lines.close()
+ }
+})
+`,{mode:0o700})
+  const f=await fixture(t,{botChallenge:{binary,maxActive:1}})
+  const input=localTournament()
+  input.version=2
+  input.rounds.at(-1).versions=input.bots.map(({id,archetype})=>({botId:id,...formatOnly(archetype),
+    ruleset:{id,archetype,version:'final',rules:[]}}))
+  const imported=await (await f.request(tournaments+'/import',f.staff,input)).json()
+  const tournament=await (await f.request(tournaments+'/'+imported.tournamentId)).json()
+  const bot=tournament.entries[1]
+  const challenge=botRoute+'/'+bot.botId+'/challenge'
+  const card=await (await f.request(challenge+'?versionId='+bot.versionId)).json()
+  assert.deepEqual(card,{botId:bot.botId,name:'Waste Not',archetype:'Black',versionId:bot.versionId,format:'Pioneer'})
+  const deck={main:[{name:'Mountain',count:60}],sideboard:[]}
+  assert.equal((await f.request(challenge,{Origin:'https://example.test'},{deck})).status,403)
+  assert.equal((await f.request(challenge,{}, {deck:{main:[],sideboard:[]}})).status,400)
+  assert.equal((await f.request(challenge,{}, {deckId:'library-deck'})).status,401)
+  const started=await f.request(challenge,{}, {deck,versionId:bot.versionId,first:0})
+  assert.equal(started.status,201)
+  const cookie=started.headers.get('set-cookie')
+  assert.ok(Boolean(cookie?.includes('HttpOnly') && cookie?.includes('SameSite=Strict')))
+  const owner={Cookie:cookie.split(';')[0]}
+  const {sessionId,state}=await started.json()
+  assert.equal(state.id,5)
+  assert.equal(state.type,'decision')
+  assert.ok(!JSON.stringify(state).includes('test hidden'))
+  assert.equal(state.seed,undefined)
+  const session=challenge+'/'+sessionId
+  assert.equal((await f.request(challenge,{}, {deck})).status,429)
+  assert.equal((await f.request(session)).status,404)
+  assert.equal((await f.request(session+'/action',{}, {id:5,option:'pass'})).status,404)
+  assert.equal((await f.request(session+'/action',owner,{id:6,option:'pass'})).status,409)
+  assert.equal((await f.request(session+'/action',owner,{id:5,option:'not-emitted'})).status,400)
+  assert.deepEqual((await (await f.request(session,owner)).json()).state,state)
+  assert.deepEqual((await (await f.request(session+'/action',owner,{id:5,option:'pass'})).json()).state,
+    {type:'finished',status:'complete',winner:1,turns:10})
+  assert.equal((await f.request(session+'/action',owner,{id:5,option:'pass'})).status,409)
+  assert.equal((await f.request(session+'/close',owner,{})).status,200)
+  assert.equal((await f.request(session,owner)).status,404)
+})
+
+test('[BOT-CHALLENGE-AC-002] a saved Pioneer deck can answer prompts from the real Rust challenge process',
+  {skip:!databaseUrl||!challengeEngine},async t=>{
+    const f=await fixture(t,{botChallenge:{binary:challengeEngine}})
+    const input=localTournament()
+    input.version=2
+    input.rounds.at(-1).versions=input.bots.map(({id,archetype})=>({botId:id,
+      deck:{main:[{name:id==='red'?'Mountain':'Swamp',count:60}],sideboard:[]},
+      ruleset:{id,archetype,version:'final',rules:[]},
+    }))
+    const imported=await (await f.request(tournaments+'/import',f.staff,input)).json()
+    const tournament=await (await f.request(tournaments+'/'+imported.tournamentId)).json()
+    const black=tournament.entries[1]
+    const challenge=botRoute+'/'+black.botId+'/challenge'
+    await putDeck(f.db,f.owner,'challenge-library',{expectedRevision:0,name:'Library deck',format:'Pioneer',
+      data:{cards:[{cardName:'Island',amount:60}],sideboard:[]}})
+    const started=await f.request(challenge,f.browser,{deckId:'challenge-library',versionId:black.versionId,first:0})
+    const reply=await started.json()
+    assert.equal(started.status,201,reply.error)
+    const cookie=started.headers.get('set-cookie')
+    assert.ok(Boolean(cookie))
+    const player={Cookie:f.browser.Cookie+'; '+cookie.split(';')[0]}
+    const session=challenge+'/'+reply.sessionId
+    let state=reply.state
+    for (let prompt=0;prompt<5;prompt++) {
+      assert.equal(state.type,'decision')
+      assert.deepEqual(state.view.opponentHands,{})
+      assert.deepEqual(state.view.watchedHands,{})
+      assert.equal(state.view.players.length,2)
+      const option=state.options.find(option=>['keep','pass'].includes(option.type)) ?? state.options[0]
+      const action=await f.request(session+'/action',player,{id:state.id,option:option.id})
+      const next=await action.json()
+      assert.equal(action.status,200,next.error)
+      assert.notEqual(next.state.id,state.id)
+      state=next.state
+    }
+    assert.equal((await f.request(session+'/close',player,{})).status,200)
 })
 
 test('[BOT-AC-006] exports exact reproduction inputs for a finished round only', {skip:!databaseUrl}, async t=>{
