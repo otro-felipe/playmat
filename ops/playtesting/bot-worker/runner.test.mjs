@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { runSeries, validateTrainingInput } from './runner.mjs'
+import { reproduceGameInputs, runSeries, validateTrainingInput } from './runner.mjs'
 
 const deck = { main: [{ name: 'Mountain', count: 60 }], sideboard: [{ name: 'Abrade', count: 4 }] }
 const bot = (id, archetype) => ({
@@ -57,6 +57,17 @@ test('[BT-W-002] simulated interruption replays only unfinished games and keeps 
   assert.deepEqual(await runSeries({ ...job, games: interrupted.games }, resumed), final)
   assert.deepEqual(resumed.requests, clean.requests.slice(1))
   assert.deepEqual([...interrupted.games, ...resumed.games], clean.games)
+})
+
+test('reproduces the archived game with the worker capture mode and identity', async () => {
+  const recorded = recorder([0, 1, 0])
+  await runSeries(job, recorded)
+  const { request } = reproduceGameInputs({ ...job, games: recorded.games }, 2)
+  assert.deepEqual(request, {
+    ...recorded.requests[1],
+    trace: true, native_replay_stream: true, native_replay_live: true,
+    native_replay_id: 'series-g2', native_replay_names: ['burn', 'control'],
+  })
 })
 
 test('[BT-W-003] rejects empty, duplicated, out-of-pool or excessive sideboard plans', () => {

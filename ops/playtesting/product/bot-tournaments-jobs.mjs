@@ -229,7 +229,7 @@ export function createBotTournamentJobs(pool,{tournament,finals}) {
     const bots=await frozenBotVersions(pool,id,game.round_number,[game.a_id,game.b_id])
     const {rows}=await pool.query('SELECT number,result FROM bot_sim_games WHERE job_id=$1 AND number<=$2 ORDER BY number',
       [game.id,game.game_number])
-    const archived={seed:job.seed,startSeat:game.start_seat,bestOf:job.best_of,bots,
+    const archived={jobId:game.id,seed:job.seed,startSeat:game.start_seat,bestOf:job.best_of,bots,
       games:rows.map(row=>({gameNumber:row.number,result:row.result}))}
     let inputs
     try { inputs=reproduceGameInputs(archived,game.game_number) } catch { throw unavailable() }

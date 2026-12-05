@@ -127,10 +127,13 @@ test('[BOT-AC-006] exports exact reproduction inputs for a finished round only',
   assert.deepEqual(replay.request,{
     seed:seeds[1],first:1,decks:[{main:{Mountain:59,Island:1},sideboard:{Mountain:1}},{main:{Island:60},sideboard:{}}],
     rulesets:inputs.map(x=>x.ruleset),archetypes:['Burn','Control'],open_archetypes:true,prior_seen:played,turn_cap:150,
+    trace:true,native_replay_stream:true,native_replay_live:true,
+    native_replay_id:job.jobId+'-g2',native_replay_names:job.bots.map(bot=>bot.name),
   })
   const last=await (await f.request(urlFor(3))).json()
   assert.deepEqual(last.sideboardPlans,[null,null])
-  assert.deepEqual(last.request,{...replay.request,seed:seeds[2],first:0,prior_seen:[['Opt','Other'],['Mountain','Swamp']]})
+  assert.deepEqual(last.request,{...replay.request,seed:seeds[2],first:0,prior_seen:[['Opt','Other'],['Mountain','Swamp']],
+    native_replay_id:job.jobId+'-g3'})
   const before=await (await f.request(urlFor(1))).json()
   assert.equal(before.request.seed,seeds[0])
   assert.equal(before.request.open_archetypes,false)

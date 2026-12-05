@@ -189,6 +189,13 @@ function advanceSeries(series, result) {
   if (result.winner != null) series.first = 1 - result.winner
 }
 
+export function replayRequest(request, gameId, bots) {
+  return {
+    ...request, native_replay_stream: true, native_replay_live: true, trace: true,
+    native_replay_id: gameId, native_replay_names: bots.map(bot => bot.name),
+  }
+}
+
 export function reproduceGameInputs(job, gameNumber) {
   if (!Number.isInteger(gameNumber) || gameNumber < 1 || gameNumber > gameCap)
     throw new Error('Invalid archived game number')
@@ -200,7 +207,7 @@ export function reproduceGameInputs(job, gameNumber) {
   }
   const inputs = gameInputs(series, gameNumber)
   verifyGameInputs(job.games[gameNumber - 1], gameNumber, inputs)
-  return inputs
+  return { ...inputs, request: replayRequest(inputs.request, `${job.jobId}-g${gameNumber}`, job.bots) }
 }
 
 export async function runSeries(job, { adapter, checkpoint, signal }) {

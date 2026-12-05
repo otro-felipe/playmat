@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { collectReplay } from './replay.mjs'
-import { basePolicy, engineResponses, runSeries } from './runner.mjs'
+import { basePolicy, engineResponses, replayRequest, runSeries } from './runner.mjs'
 
 const leaseSeconds = 90
 const heartbeatMs = 15_000
@@ -28,10 +28,7 @@ export async function playTournamentJob(job, { service, store, engineRevision, s
       signal: jobSignal,
       adapter: async ({ gameNumber, request }) => {
         const gameId = `${jobId}-g${gameNumber}`
-        const records = engine([{
-          ...request, native_replay_stream: true, native_replay_live: true, trace: true, native_replay_id: gameId,
-          native_replay_names: bots.map(bot => bot.name),
-        }], { signal: jobSignal, timeout: 180_000 })
+        const records = engine([replayRequest(request, gameId, bots)], { signal: jobSignal, timeout: 180_000 })
         const { result, summary } = await collectReplay(records, {
           bots,
           async savePage(pageNumber, metadata, bytes) {

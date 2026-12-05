@@ -155,5 +155,20 @@ test('[BOT-AC-003, BOT-AC-004] Playmat Postgres freezes, resumes and publishes a
   assert.equal(fromPublic.games.filter(game => game.result.winner != null).length, result.wins[0] + result.wins[1])
   assert.equal((await service.getTournament(tournament.id, null)).status, 'preparing')
   assert.deepEqual((await service.getGame(tournament.id, first.id, null)).pages, first.pages)
+  const reproduction = await service.getGameReproduction(tournament.id, first.id, null)
+  const archivedDecisions = []
+  for (const { pageNumber, artifact } of first.pages) {
+    const file = await service.getGamePage(tournament.id, first.id, null, pageNumber, artifact.sha256)
+    archivedDecisions.push(...JSON.parse(zstdDecompressSync(objects.get(file.objectKey))).decisions)
+  }
+  const reproducedDecisions = []
+  let reproducedResult
+  for await (const row of engineResponses([reproduction.request])) {
+    if (row.native_decision) reproducedDecisions.push(row.native_decision)
+    else if (!row.native_frame) reproducedResult = row
+  }
+  assert(archivedDecisions.length > 0)
+  assert.deepEqual(reproducedDecisions, archivedDecisions)
+  assert.equal(reproducedResult?.winner, first.result.winner)
   t.diagnostic(`Rust replay checkpoint recovered as attempt ${retry.attempt}; published ${fromPublic.games.length} games and ${objects.size} identical hashed pages`)
 })
