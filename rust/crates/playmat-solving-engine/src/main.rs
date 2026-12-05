@@ -848,8 +848,14 @@ fn legal_answers(game: &Game, query: &Query) -> Vec<Answer> {
             .into_iter()
             .chain([Answer::Bool(false)])
             .collect(),
-        Query::PlayMana { sources, .. } => objects(sources)
+        Query::PlayMana { sources, cost } => objects(sources)
             .into_iter()
+            .chain(game.priority.into_iter().flat_map(|seat| {
+                ManaCost::parse(cost).into_iter().flat_map(move |unpaid| {
+                    rules::floating_mana_payment_types(game, seat, &unpaid)
+                        .into_iter().map(|kind| Answer::ManaType(kind.into()))
+                })
+            }))
             .chain([Answer::Bool(false)])
             .collect(),
         Query::Target {
@@ -955,12 +961,6 @@ fn scoped_fallback(
                 .map(|index| Answer::Ability(*source, *index))
                 .unwrap_or(Answer::Stop)
         }
-        Query::PlayMana { cost, sources } if cost.contains('/') => ManaCost::parse(cost).ok()
-            .and_then(|unpaid| rules::hybrid_mana_choice(game, seat, &unpaid, sources, None))
-            .map_or_else(|| policy.answer(game, seat, query), |(source, _)| Answer::Obj(source)),
-        Query::ChooseAbility { source, abilities } => game.mana_ability_payment.as_ref()
-            .and_then(|unpaid| rules::hybrid_mana_choice(game, seat, unpaid, &[*source], Some(abilities)))
-            .map_or_else(|| policy.answer(game, seat, query), |(source, index)| Answer::Ability(source, index)),
         Query::YesNo { .. } if rules::ward_mana_unpayable(game, seat) => Answer::Bool(false),
         _ => policy.answer(game, seat, query),
     }

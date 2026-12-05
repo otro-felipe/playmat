@@ -2513,6 +2513,126 @@ fn mana_prompt_reports_mox_colors_and_respects_the_current_spending_purpose() {
     assert!(serialized(&game)[0].get("spendable_mana").is_none());
 }
 
+fn can_finish_frozen_mana_payment(spell_name: &str, sources: &[&str], force_first_source: bool, floating_black: u32) -> bool {
+    use playmat_engine::card::{Color, Mana};
+    use playmat_engine::decide::Passer;
+
+    struct PaymentProbe<'a> {
+        db: &'a CardDb,
+        spell: ObjId,
+        forced_source: Option<ObjId>,
+        attempted: bool,
+        paid: bool,
+        policy: Policy,
+    }
+
+    impl Decider for PaymentProbe<'_> {
+        fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+            match query {
+                Query::Priority { playable } if seat == 0 && !self.attempted && playable.contains(&self.spell) => {
+                    self.attempted = true;
+                    Answer::Obj(self.spell)
+                }
+                Query::Priority { .. } => Answer::Bool(false),
+                Query::PlayMana { sources, .. } if self.forced_source.is_some_and(|id| sources.contains(&id)) => {
+                    Answer::Obj(self.forced_source.take().unwrap())
+                }
+                _ => {
+                    let candidates = legal_answers(game, query);
+                    let answer = scoped_fallback(self.db, &mut self.policy, game, seat, query, &candidates);
+                    assert!(
+                        candidates.is_empty() || candidates.contains(&answer),
+                        "the bot must use an offered payment response"
+                    );
+                    answer
+                }
+            }
+        }
+
+        fn spell_mana_payment(&mut self, _game: &Game, _seat: Seat, spell: ObjId, _cost: &ManaCost, paid: bool) {
+            if spell == self.spell {
+                self.paid = paid;
+            }
+        }
+
+        fn stop_after(&mut self, _game: &Game, _step: Step) -> bool {
+            true
+        }
+    }
+
+    let db = playmat_engine::cards();
+    let mut game = Game::new(2, 0);
+    game.turn = 3;
+    game.active = Some(0);
+    game.step = Some(Step::PrecombatMain);
+    let spell = game.create_obj(db.get(spell_name).unwrap(), 0, Zone::Library);
+    game.move_to(spell, Zone::Hand);
+    let mut first_source = None;
+    for name in sources {
+        let source = game.create_obj(db.get(name).unwrap(), 0, Zone::Library);
+        rules::put_onto_battlefield(&mut game, &mut Passer, source, 0);
+        game.obj_mut(source).tapped = false;
+        game.obj_mut(source).sick = false;
+        first_source.get_or_insert(source);
+    }
+    let target = game.create_obj(db.get("Monastery Swiftspear").unwrap(), 1, Zone::Library);
+    rules::put_onto_battlefield(&mut game, &mut Passer, target, 1);
+    let player = game.player_mut(0);
+    player.mana_pool = Mana::of(Color::B, floating_black);
+    player.mana_stock = player.mana_pool;
+    let mut probe = PaymentProbe {
+        db: &db,
+        spell,
+        forced_source: first_source.filter(|_| force_first_source),
+        attempted: false,
+        paid: false,
+        policy: Policy::version(2),
+    };
+    rules::play_from_priority(&mut game, &mut probe, 3);
+    assert!(probe.attempted, "the spell must have been payable in the initial position");
+    probe.paid
+}
+
+#[test]
+fn bot_can_pay_strategic_betrayal_from_both_floating_black_mana() {
+    assert!(can_finish_frozen_mana_payment("Strategic Betrayal", &[], false, 2));
+}
+
+#[test]
+fn bot_preserves_whites_when_a_dual_land_is_chosen_first() {
+    for (spell, sources) in [
+        ("Voice of Resurgence", &["Brushland", "Forest"][..]),
+        ("Voice of Resurgence", &["Razorverge Thicket", "Llanowar Elves"][..]),
+        ("Aven Interrupter", &["Starting Town", "Plains", "Elvish Mystic"][..]),
+    ] {
+        assert!(can_finish_frozen_mana_payment(spell, sources, true, 0), "{spell} must be payable with {sources:?}");
+    }
+}
+
+#[test]
+fn bot_does_not_pick_rockface_villages_restricted_red_to_pay_a_spell() {
+    let db = playmat_engine::cards();
+    let mut game = Game::new(2, 0);
+    game.active = Some(0);
+    game.priority = Some(0);
+    let rockface = game.create_obj(db.get("Rockface Village").unwrap(), 0, Zone::Library);
+    game.move_to(rockface, Zone::Battlefield);
+    let spell = game.create_obj(db.get("Burst Lightning").unwrap(), 0, Zone::Stack);
+    std::sync::Arc::make_mut(&mut game.stack).push(playmat_engine::state::StackItem::spell(spell, 0));
+    game.paying_for.set(Some(spell));
+    game.mana_ability_payment = Some(ManaCost::parse("{1}").unwrap());
+    let abilities: Vec<_> = game.obj(rockface).def.abilities.iter().enumerate()
+        .filter(|(_, ability)| ability.mana().is_some())
+        .map(|(index, _)| index).collect();
+    let query = Query::ChooseAbility { source: rockface, abilities };
+    let mut policy = Policy::version(2);
+    let candidates = legal_answers(&game, &query);
+    let Answer::Ability(_, index) = scoped_fallback(&db, &mut policy, &game, 0, &query, &candidates) else {
+        panic!("expected an offered mana ability");
+    };
+    assert!(game.obj(rockface).def.abilities[index].mana().unwrap().colorless > 0,
+        "the land's creature-only color cannot pay for Burst Lightning");
+}
 #[test]
 fn teferi_can_choose_two_distinct_copies_without_a_repeat_guard_or_stop_after_one() {
     let teferi = "Teferi, Hero of Dominaria";

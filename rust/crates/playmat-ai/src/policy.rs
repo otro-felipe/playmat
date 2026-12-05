@@ -344,7 +344,18 @@ fn attack(game: &Game, seat: Seat, creatures: &[ObjId]) -> Answer {
 /// A mana source that makes a color still owed, else any; Cancel when none helps.
 fn pay(game: &Game, seat: Seat, cost: &str, sources: &[ObjId]) -> Answer {
     let owed = ManaCost::parse(cost).unwrap_or_default();
+    if let Some(kind) = rules::floating_mana_payment_types(game, seat, &owed).first() {
+        return Answer::ManaType((*kind).into());
+    }
+    if let Some((source, _)) = rules::hybrid_mana_choice(game, seat, &owed, sources, None) {
+        return Answer::Obj(source);
+    }
+    let spendable = rules::spendable_mana_types(game, seat);
     let makes = |id: &ObjId| -> [u32; 6] {
+        if let Some(types) = &spendable {
+            return types.iter().find(|(source, _)| source == id)
+                .map_or([0; 6], |(_, types)| types.map(u32::from));
+        }
         let mut m = [0u32; 6];
         for a in game.obj(*id).def.abilities.iter() {
             if let Some(mana) = a.mana() {
@@ -356,7 +367,9 @@ fn pay(game: &Game, seat: Seat, cost: &str, sources: &[ObjId]) -> Answer {
         }
         m
     };
-    let mut mine: Vec<ObjId> = sources.iter().copied().filter(|s| game.obj(*s).controller == seat).collect();
+    let mut mine: Vec<ObjId> = sources.iter().copied()
+        .filter(|s| game.obj(*s).controller == seat && makes(s).iter().any(|n| *n > 0))
+        .collect();
     // the permanent whose ability this pays for doesn't tap for it while another source can (Mutavault animated
     // and then tapped for its own {1} can't attack)
     if let Some(top) = game.stack.last().filter(|t| t.ability.is_some()) {
@@ -412,6 +425,11 @@ fn pay(game: &Game, seat: Seat, cost: &str, sources: &[ObjId]) -> Answer {
 /// Of a permanent's abilities: for mana, one making a color the spell being paid for needs.
 fn choose_ability(game: &Game, seat: Seat, source: ObjId, abilities: &[usize]) -> Answer {
     let def = &game.obj(source).def;
+    if let Some((_, index)) = game.mana_ability_payment.as_ref().and_then(|unpaid| {
+        rules::hybrid_mana_choice(game, seat, unpaid, &[source], Some(abilities))
+    }) {
+        return Answer::Ability(source, index);
+    }
     let need = game.stack.last().map(|t| game.item_def(t).cost.colored).unwrap_or_default();
     let best = abilities.iter().copied().find(|i| {
         def.abilities.get(*i).and_then(|a| a.mana()).is_some_and(|m| (0..5).any(|k| m.colored[k] > 0 && need[k] > 0))

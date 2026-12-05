@@ -2136,11 +2136,20 @@ fn activatable(game: &Game, seat: Seat, id: ObjId) -> Vec<usize> {
         }
         let payable = costs.iter().all(|c| match c {
             CostDef::ManaCost { .. } => {
-                // the playable check counts conditional mana here too (the payment then enforces it)
-                let paying = game.paying_for.get();
-                game.paying_for.set(Some(ANY_SPELL));
+                // Reserve the source when this activation needs its tap. Other playable checks continue
+                // to count potentially usable conditional mana, whose restrictions are enforced on payment.
+                let paying = (game.paying_for.get(), game.paying_ability.get(), game.paying_index.get());
+                if !game.java_prompt_protocol && costs.contains(&CostDef::TapSourceCost) {
+                    game.paying_for.set(Some(id));
+                    game.paying_ability.set(true);
+                    game.paying_index.set(Some(i));
+                } else {
+                    game.paying_for.set(Some(ANY_SPELL));
+                }
                 let ok = can_pay(game, seat, &adjusted_mana_cost(game, seat, id, a, costs));
-                game.paying_for.set(paying);
+                game.paying_for.set(paying.0);
+                game.paying_ability.set(paying.1);
+                game.paying_index.set(paying.2);
                 ok
             }
             _ => can_pay_cost(game, seat, id, c),
@@ -3293,7 +3302,21 @@ thread_local! {
 type ManaAbilities = Vec<(usize, Mana, ManaKind)>;
 
 /// Untapped permanents with a mana ability their controller can activate, and those abilities.
+fn reserved_mana_tap(game: &Game) -> Option<ObjId> {
+    if game.java_prompt_protocol || !game.paying_ability.get() {
+        return None;
+    }
+    let source = game.paying_for.get().filter(|source| *source != ANY_SPELL)?;
+    let index = game.paying_index.get()?;
+    game.obj(source).def.abilities.get(index)?.activated()
+        .filter(|(_, _, _, costs, _)| costs.contains(&CostDef::TapSourceCost)).map(|_| source)
+}
+
 fn mana_sources_with_kinds(game: &Game, seat: Seat) -> Vec<(ObjId, ManaAbilities)> {
+    mana_sources_with_reserved_tap(game, seat, reserved_mana_tap(game))
+}
+
+fn mana_sources_with_reserved_tap(game: &Game, seat: Seat, reserved: Option<ObjId>) -> Vec<(ObjId, ManaAbilities)> {
     let mut out = Vec::new();
     for id in game.battlefield.iter() {
         let o = game.obj(*id);
@@ -3305,6 +3328,7 @@ fn mana_sources_with_kinds(game: &Game, seat: Seat) -> Vec<(ObjId, ManaAbilities
         }
         // an ability that taps it needs it untapped, and a creature's not summoning sick
         let can_tap = !(o.tapped
+            || reserved == Some(*id)
             || game.has_type(*id, CardType::Creature)
                 && o.sick
                 && !game.has_ability(*id, &AbilityDef::HasteAbility)
@@ -4217,8 +4241,7 @@ pub fn hybrid_mana_choice(
     best.map(|(_, source, index)| (source, index))
 }
 
-/// An offered alternative to `preferred` that leaves a complete assignment on distinct lands.
-/// Returning None keeps the existing decision, including payments outside this fixed-mana model.
+/// An offered alternative to `preferred` that uses spendable mana and preserves a complete color assignment.
 pub fn mana_ability_reserving_colors(
     game: &Game,
     seat: Seat,
@@ -4226,59 +4249,93 @@ pub fn mana_ability_reserving_colors(
     offered: &[usize],
     preferred: usize,
 ) -> Option<usize> {
-    let unpaid = game.mana_ability_payment.as_ref()?;
-    let pips = unpaid.colored.iter().sum::<u32>() + unpaid.colorless;
-    if !(2..=5).contains(&pips)
-        || unpaid.mana_value() != pips + unpaid.generic
-        || unpaid.x != 0
-        || unpaid.phyrexian.iter().any(|n| *n > 0)
-        || game.player(seat).mana_pool.total() != 0
-        || !game.player(seat).conditional_pool.is_empty()
-        || cards::any_replacement(game, cards::EventType::TappedForMana)
-        || !special_mana_actions(game, seat, unpaid).is_empty()
-    {
-        return None;
-    }
-    let mut lands = mana_sources_with_kinds(game, seat);
-    lands.retain_mut(|(id, abilities)| {
-        let def = &game.obj(*id).def;
-        abilities.retain(|(i, mana, _)| direct_single_mana(&def.abilities[*i], mana));
-        game.has_type(*id, CardType::Land) && !game.has_type(*id, CardType::Creature) && !abilities.is_empty()
-    });
-    // Limit work on the quick path. The general payer remains responsible for complex cases.
-    if lands.len() > 12
-        || lands.len() < unpaid.mana_value() as usize
-        || lands.iter().any(|(id, abilities)| {
-            abilities.iter().any(|(_, mana, _)| !tap_for_mana_extra(game, seat, *id, &[*mana]).is_empty())
-        })
-    {
-        return None;
-    }
-    let (_, abilities) = lands.iter().find(|(id, _)| *id == source)?;
-    let preferred_mana = abilities.iter().find(|(i, _, _)| *i == preferred)?.1;
-    let remaining_sources: Vec<Vec<Mana>> = lands
-        .iter()
-        .filter(|(id, _)| *id != source)
-        .map(|(_, abilities)| abilities.iter().map(|(_, mana, _)| *mana).collect())
-        .collect();
-    let leaves_payment = |mana: Mana| {
-        let mut rest = unpaid.clone();
-        if let Some(color) = (0..5).find(|c| mana.colored[*c] > 0 && rest.colored[*c] > 0) {
-            rest.colored[color] -= 1;
-        } else if mana.colorless > 0 && rest.colorless > 0 {
-            rest.colorless -= 1;
-        } else {
-            rest.generic = rest.generic.saturating_sub(1);
+    reserve_mana_ability(game, seat, game.mana_ability_payment.as_ref()?, source, offered, preferred)
+}
+
+fn reserve_mana_ability(
+    game: &Game,
+    seat: Seat,
+    unpaid: &ManaCost,
+    source: ObjId,
+    offered: &[usize],
+    preferred: usize,
+) -> Option<usize> {
+    let spendable = mana_sources_with_kinds(game, seat);
+    let (_, abilities) = spendable.iter().find(|(id, _)| *id == source)?;
+    let usable = |index| abilities.iter().find(|(i, _, _)| *i == index);
+    let pips = unpaid.colored.iter().sum::<u32>() + unpaid.colorless + unpaid.hybrid.len() as u32;
+    let can_plan = (1..=5).contains(&pips)
+        && unpaid.mana_value() == pips + unpaid.generic
+        && unpaid.x == 0
+        && unpaid.phyrexian.iter().all(|n| *n == 0)
+        && game.player(seat).mana_pool.total() == 0
+        && game.player(seat).conditional_pool.is_empty()
+        && spendable.len() <= 12
+        && !cards::any_replacement(game, cards::EventType::TappedForMana)
+        && special_mana_actions(game, seat, unpaid).is_empty();
+    if can_plan {
+        let remaining: Vec<Vec<Mana>> = spendable.iter().filter(|(id, _)| *id != source)
+            .filter_map(|(id, abilities)| {
+                let colors: Vec<_> = abilities.iter().flat_map(|(i, mana, _)| {
+                    single_mana_options(game, seat, *id, *i, *mana)
+                }).collect();
+                (!colors.is_empty()).then_some(colors)
+            }).collect();
+        let leaves_payment = |index| {
+            usable(index).is_some_and(|(_, mana, _)| {
+                single_mana_options(game, seat, source, index, *mana).into_iter().any(|mana| {
+                    cost_after_single_mana(unpaid, mana).is_some_and(|rest| options_pay(&remaining, &rest))
+                })
+            })
+        };
+        if leaves_payment(preferred) {
+            return None;
         }
-        options_pay(&remaining_sources, &rest)
-    };
-    if leaves_payment(preferred_mana) {
+        if let Some(index) = offered.iter().copied().find(|index| leaves_payment(*index)) {
+            return Some(index);
+        }
+    }
+    if usable(preferred).is_none() {
+        return offered.iter().copied().find(|index| usable(*index).is_some());
+    }
+    None
+}
+
+/// The small exact planner only assigns mana from independent, one-unit tap abilities.
+fn single_mana_options(game: &Game, seat: Seat, source: ObjId, index: usize, mana: Mana) -> Vec<Mana> {
+    let ability = &game.obj(source).def.abilities[index];
+    if !ability.taps_source() || !tap_for_mana_extra(game, seat, source, &[mana]).is_empty() {
+        return Vec::new();
+    }
+    if matches!(ability, AbilityDef::AnyColorManaAbility { amount: 1, effects, cost, .. }
+        if effects.is_empty() && cost.iter().all(|c| matches!(c, CostDef::PayLifeCost { .. })))
+    {
+        return Color::ALL.iter().map(|color| Mana::of(*color, 1)).collect();
+    }
+    let simple_painland = mana.total() == 1
+        && ability.mana_kind() == ManaKind::Basic
+        && ability.mana_costs().is_empty()
+        && matches!(ability.mana_effects(), [EffectDef::DamageControllerEffect { .. }]);
+    if direct_single_mana(ability, &mana) || simple_painland {
+        return vec![mana];
+    }
+    Vec::new()
+}
+
+fn cost_after_single_mana(unpaid: &ManaCost, mana: Mana) -> Option<ManaCost> {
+    let mut rest = unpaid.clone();
+    if let Some(color) = (0..5).find(|k| mana.colored[*k] > 0 && rest.colored[*k] > 0) {
+        rest.colored[color] -= 1;
+    } else if mana.colorless > 0 && rest.colorless > 0 {
+        rest.colorless -= 1;
+    } else if let Some(pip) = rest.hybrid.iter().position(|(a, b)| mana.colored[*a] > 0 || mana.colored[*b] > 0) {
+        rest.hybrid.remove(pip);
+    } else if rest.generic > 0 {
+        rest.generic -= 1;
+    } else {
         return None;
     }
-    offered
-        .iter()
-        .copied()
-        .find(|i| abilities.iter().find(|(index, _, _)| index == i).is_some_and(|(_, mana, _)| leaves_payment(*mana)))
+    Some(rest)
 }
 
 /// `ManaUtil.tryToAutoPay`: with only basic and any-color abilities, the one ability that pays the one mana symbol
@@ -9942,8 +9999,9 @@ fn ask_phyrexian(game: &mut Game, d: &mut dyn Decider, seat: Seat, cost: &mut Ma
 }
 
 fn payment_abilities(game: &Game, seat: Seat) -> Vec<(ObjId, ManaAbilities)> {
+    let reserved = reserved_mana_tap(game);
     let paying = game.paying_for.replace(Some(ANY_SPELL));
-    let abilities = mana_sources_with_kinds(game, seat);
+    let abilities = mana_sources_with_reserved_tap(game, seat, reserved);
     game.paying_for.set(paying);
     abilities
 }
@@ -9968,6 +10026,27 @@ pub fn spendable_mana_types(game: &Game, seat: Seat) -> Option<Vec<(ObjId, [bool
         }
         (source, types)
     }).collect())
+}
+
+/// Types of already-floating ordinary mana that the current payment can explicitly unlock.
+/// The bot can spend these without tapping another permanent.
+pub fn floating_mana_payment_types(game: &Game, seat: Seat, unpaid: &ManaCost) -> Vec<&'static str> {
+    const TYPES: [&str; 6] = ["WHITE", "BLUE", "BLACK", "RED", "GREEN", "COLORLESS"];
+    let player = game.player(seat);
+    let allows_generic = unpaid.generic > 0 || !unpaid.mono.is_empty() || !unpaid.mono_half.is_empty();
+    let is_symbol = |index| match index {
+        0..=4 => unpaid.colored[index] > 0 || unpaid.hybrid.iter().any(|(a, b)| *a == index || *b == index)
+            || unpaid.mono.contains(&index) || unpaid.mono_half.contains(&index),
+        _ => unpaid.colorless > 0,
+    };
+    let mut types: Vec<_> = [5, 2, 1, 0, 4, 3].into_iter().filter_map(|index| {
+        let count = if index == 5 { player.mana_pool.colorless } else { player.mana_pool.colored[index] };
+        let snow = unpaid.snow > 0 && player.pool_units.iter().any(|unit| unit.0 as usize == index && unit.1);
+        (count > 0 && (is_symbol(index) || snow || allows_generic))
+            .then_some((!is_symbol(index), TYPES[index]))
+    }).collect();
+    types.sort_by_key(|(generic, _)| *generic);
+    types.into_iter().map(|(_, name)| name).collect()
 }
 
 fn pay_mana_from(game: &mut Game, d: &mut dyn Decider, seat: Seat, cost: &ManaCost) -> bool {
@@ -10039,14 +10118,23 @@ fn pay_mana_from(game: &mut Game, d: &mut dyn Decider, seat: Seat, cost: &ManaCo
                 // Three Tree City's "{2}, {T}: Choose a color. Add …" with its {T}: Add {C})
                 if let Some((_, abilities)) = offered.as_mut() {
                     for i in empty_handler_mana_abilities(game, id) {
-                        if !abilities.iter().any(|(j, _, _)| *j == i) {
+                        if !abilities.iter().any(|(j, _, _)| *j == i)
+                            && !(reserved_mana_tap(game) == Some(id) && game.obj(id).def.abilities[i].taps_source())
+                        {
                             abilities.push((i, Mana::default(), ManaKind::Other));
                         }
                     }
                     abilities.sort_by_key(|(i, _, _)| *i);
                 }
                 if let Some((_, abilities)) = offered {
-                    let choices = auto_pay_abilities(&abilities, &unpaid);
+                    let mut choices = auto_pay_abilities(&abilities, &unpaid);
+                    if !java && choices.len() == 1 && abilities.len() > 1 {
+                        let offered: Vec<_> = abilities.iter().map(|(index, _, _)| *index).collect();
+                        if reserve_mana_ability(game, seat, &unpaid, id, &offered, choices[0].0).is_some() {
+                            // An automatic choice must not hide another payable activation.
+                            choices = abilities;
+                        }
+                    }
                     let chosen = if choices.len() == 1 {
                         Some(choices[0])
                     } else {
@@ -10181,7 +10269,7 @@ fn pay_mana_from(game: &mut Game, d: &mut dyn Decider, seat: Seat, cost: &ManaCo
                             }
                         }
                     }
-                } else if let Some(i) = empty_card_mana_ability(game, id) {
+                } else if let Some(i) = empty_card_mana_ability(game, id).filter(|_| reserved_mana_tap(game) != Some(id)) {
                     // a handler's mana ability with no mana now (Astral Cornucopia without charge counters) isn't a
                     // source, but a click on it still activates it: Java taps it and adds nothing
                     let ability = game.obj(id).def.abilities[i].clone();
@@ -27515,6 +27603,29 @@ mod tests {
             matches!(ability, AbilityDef::ConditionalManaAbility { land_abilities: true, .. })).unwrap();
         assert_eq!(hybrid_mana_choice(&game, 0, &hybrid, &[citadel], Some(&[restricted])), None,
                    "mana for land abilities cannot pay for a spell");
+    }
+
+    #[test]
+    fn ramunap_ruins_reserves_its_tap_for_the_damage_cost() {
+        let db = crate::cards();
+        let mut game = Game::new(2, 0);
+        game.active = Some(0);
+        game.priority = Some(0);
+        game.step = Some(Step::PrecombatMain);
+        let ruins = on_battlefield(&mut game, &db, "Ramunap Ruins", 0);
+        let damage = game.obj(ruins).def.abilities.iter().position(|ability| {
+            ability.activated().is_some_and(|(_, _, _, costs, _)| costs.contains(&CostDef::TapSourceCost))
+        }).expect("Ruins has a damage activation that taps it");
+        for _ in 0..3 {
+            on_battlefield(&mut game, &db, "Mountain", 0);
+        }
+
+        assert!(!activatable(&game, 0, ruins).contains(&damage));
+        game.player_mut(0).mana_pool = Mana::of(Color::R, 1);
+        assert!(activatable(&game, 0, ruins).contains(&damage));
+        game.player_mut(0).mana_pool = Mana::default();
+        on_battlefield(&mut game, &db, "Mountain", 0);
+        assert!(activatable(&game, 0, ruins).contains(&damage));
     }
 
     #[test]
