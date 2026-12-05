@@ -2448,7 +2448,7 @@ fn castable(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> bool {
             };
             let paying = (game.paying_for.replace(Some(id)), game.paying_ability.replace(false),
                 game.paying_index.replace(None));
-            let pays = |cost: ManaCost| {
+            let pays = |game: &Game, cost: ManaCost| {
                 can_pay_extra(
                     game,
                     seat,
@@ -2480,17 +2480,37 @@ fn castable(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> bool {
             let alternative = def.printed_cost.is_none()
                 && alternative_cost(game, seat, id, def).is_some_and(|(costs, _)| {
                     costs.iter().all(|c| match c {
-                        CostDef::ManaCost { cost } => ManaCost::parse(cost).is_ok_and(pays),
+                        CostDef::ManaCost { cost } => ManaCost::parse(cost).is_ok_and(|cost| pays(game, cost)),
                         _ => true,
                     })
                 });
-            let ok = pays(def.cost.clone())
-                || evoke.is_some_and(pays)
+            let ok = pays(game, def.cost.clone())
+                || evoke.is_some_and(|cost| pays(game, cost))
                 || alternative
                 // an alternate mana cost an effect set (`getCastSourceIdWithAlternateMana`): `ManaCosts.canPay`
                 // doesn't count the mana available, so it's playable whatever there is to pay with
                 || game.obj(id).pay_tax > 0
-                || free_cast_playable(game, seat, id, def, game.obj(id).zone);
+                || free_cast_playable(game, seat, id, def, game.obj(id).zone)
+                || def.abilities.iter().any(|ability| {
+                    let AbilityDef::KickerAbility { cost, costs, .. } = ability else { return false };
+                    // Mana restricted to kicked spells may fund a cast even when its non-kicked cost cannot be paid.
+                    let total = if costs.is_empty() {
+                        let Ok(kicker) = ManaCost::parse(cost) else { return false };
+                        def.cost.plus(&kicker)
+                    } else if costs.iter().all(|cost| can_pay_cost(game, seat, id, cost)) {
+                        def.cost.clone()
+                    } else {
+                        return false;
+                    };
+                    if def.spell.kicked_targets.as_ref().is_some_and(|(_, kicked)| {
+                        kicked.iter().any(|target| !target_possible(game, seat, target, Some(id)))
+                    }) {
+                        return false;
+                    }
+                    let mut kicked = game.clone();
+                    Arc::make_mut(&mut kicked.stack).push(StackItem { kicked: true, ..StackItem::spell(id, seat) });
+                    pays(&kicked, total)
+                });
             game.paying_for.set(paying.0);
             game.paying_ability.set(paying.1);
             game.paying_index.set(paying.2);
@@ -26962,12 +26982,14 @@ mod tests {
     struct ManaProbe {
         sources: Vec<ObjId>,
         planned: std::collections::VecDeque<ObjId>,
+        choose_kicker: bool,
     }
 
     impl Decider for ManaProbe {
         fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
             match query {
                 Query::Choice { choices, .. } if choices.iter().any(|name| name == "Black") => Answer::Text("Black".into()),
+                Query::YesNo { message } if message.starts_with("Pay Kicker ") => Answer::Bool(self.choose_kicker),
                 Query::PlayMana { sources, .. } => {
                     self.sources = sources.clone();
                     self.planned.pop_front().map_or(Answer::Bool(false), |id| {
@@ -27040,6 +27062,28 @@ mod tests {
         assert!(morph(&game, 0, card).is_some(), "Qarsi's restricted colorless is legal for this face");
         assert!(!castable(&game, 0, card, &game.obj(card).def), "it cannot fund the face-up spell");
         assert!(!game.obj(card).face_down, "probing a different face leaves the card in hand unchanged");
+    }
+
+    #[test]
+    fn kicker_can_unlock_legally_restricted_mana_when_the_full_cost_is_payable() {
+        let db = crate::cards();
+        let mut game = mana_fixture(77);
+        let druid = on_battlefield(&mut game, &db, "Elfhame Druid", 0);
+        let islands: Vec<_> = (0..6).map(|_| on_battlefield(&mut game, &db, "Island", 0)).collect();
+        let baloth = mana_card_in_hand(&mut game, &db, "Baloth Gorger");
+
+        game.obj_mut(islands[0]).tapped = true;
+        assert!(!playable(&game, 0).contains(&baloth), "five Islands and the Druid cannot pay the kicked total");
+        game.obj_mut(islands[0]).tapped = false;
+        assert!(playable(&game, 0).contains(&baloth), "all six Islands plus the Druid's restricted GG pay the kicked spell");
+
+        let mut payer = ManaProbe {
+            planned: std::iter::once(druid).chain(islands).collect(),
+            choose_kicker: true,
+            ..ManaProbe::default()
+        };
+        assert!(cast(&mut game, &mut payer, 0, baloth));
+        assert!(game.stack.last().is_some_and(|item| item.card == baloth && item.kicked));
     }
 
     #[test]
