@@ -3871,13 +3871,25 @@ fn simple_mana_upper_bound(game: &Game, seat: Seat) -> Option<Vec<Vec<Mana>>> {
     Some(options)
 }
 
+fn unresolved_spell_cost_modifiers(game: &Game) -> bool {
+    let mut native = false;
+    cards::each_static(game, &mut |hook, _, _| {
+        if let cards::Hook::Cost(cost) = hook {
+            native |= matches!(cost.kind, cards::CostKind::Reduce | cards::CostKind::BySign
+                | cards::CostKind::Set | cards::CostKind::MayPayLife(_));
+        }
+    });
+    native || game.any_static(|_, _, effect| matches!(effect, EffectDef::SpellsCostReductionControllerEffect { .. }))
+}
+
 fn mana_kicker_unpayable(game: &mut Game, seat: Seat, id: ObjId, def: &CardDef, combined: ManaCost) -> bool {
     // With no later mode, target or cost choices, the adjusted total is known when kicker is offered.
     if def.is_permanent_card()
         || !def.spell.modes.is_empty()
-        || !def.spell.targets.is_empty()
+        || !def.spell.targets.is_empty() && unresolved_spell_cost_modifiers(game)
         || def.spell.kicked_targets.is_some()
         || !def.spell.costs.is_empty()
+        || !game.spell_grants(id).is_empty()
         || !matches!(
             def.abilities.as_slice(),
             [AbilityDef::SpellAbility, AbilityDef::KickerAbility { .. }]

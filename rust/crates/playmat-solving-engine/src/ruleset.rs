@@ -615,6 +615,7 @@ pub struct Selector {
     pub value: Option<serde_json::Value>,
     pub battlefield: Option<CardFilter>,
     mode: Option<ModeFilter>,
+    mana_affordable: Option<bool>,
     additional_cost: Option<ResourceFilter>,
     choice_cost: Option<ResourceFilter>,
     card_type: Option<String>,
@@ -631,6 +632,7 @@ impl Selector {
                 option.battlefield.as_ref().is_some_and(|card| filter.matches(card))
             })
             && self.mode.as_ref().is_none_or(|filter| option.mode.as_ref().is_some_and(|mode| filter.matches(mode)))
+            && self.mana_affordable.is_none_or(|value| option.mana_affordable == Some(value))
             && self.additional_cost.as_ref().is_none_or(|filter| option.additional_costs.iter().any(|cost| filter.matches(cost)))
             && self.choice_cost.as_ref().is_none_or(|filter| option.choice_cost.as_ref().is_some_and(|cost| filter.matches(cost)))
             && self.card_type.as_ref().is_none_or(|card_type| {
@@ -688,6 +690,7 @@ pub struct Response {
     value: Option<serde_json::Value>,
     battlefield: Option<CardFilter>,
     mode: Option<ModeFilter>,
+    mana_affordable: Option<bool>,
     additional_cost: Option<ResourceFilter>,
     choice_cost: Option<ResourceFilter>,
     card_type: Option<String>,
@@ -724,6 +727,7 @@ impl Response {
             && self.value.is_none()
             && self.battlefield.is_none()
             && self.mode.is_none()
+            && self.mana_affordable.is_none()
             && self.additional_cost.is_none()
             && self.choice_cost.is_none()
             && self.card_type.is_none()
@@ -762,6 +766,7 @@ impl Response {
             value: self.value.clone(),
             battlefield: self.battlefield.clone(),
             mode: self.mode.clone(),
+            mana_affordable: self.mana_affordable,
             additional_cost: self.additional_cost.clone(),
             choice_cost: self.choice_cost.clone(),
             card_type: self.card_type.clone(),

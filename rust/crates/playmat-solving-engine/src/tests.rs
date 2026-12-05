@@ -1271,6 +1271,32 @@ fn resource_cast(card: &str, priority: i32, when: serde_json::Value) -> serde_js
     ]}), json!({"type":"choose","card":card,"zone":"hand","pick":"first"}))
 }
 
+#[test]
+fn burst_kicker_default_declines_a_proven_unpayable_targeted_cast_but_keeps_payable_kicker() {
+    for (mana_sources, expected) in [(1, false), (5, true)] {
+        let mut red = resource_fixture_rules(&["Mountain"]);
+        red.push(resource_cast("Burst Lightning", 200, json!({"battlefield_count":{
+            "filter":{"type":"land","controller":"self","tapped":false},"at_least":mana_sources
+        }})));
+        let mut request = game_request(red);
+        request["seed"] = json!(0);
+        request["turn_cap"] = json!(12);
+        request["decks"][0]["main"] = json!({"Mountain":10,"Burst Lightning":5});
+        let result = simulate(request);
+        let trace = result["decisions"].as_array().unwrap();
+        let kicker = trace.iter().position(|d| d["decision"] == "yes_no"
+            && d["observation"]["source_card"] == "Burst Lightning")
+            .unwrap_or_else(|| panic!("the optional kicker remains offered with {mana_sources} lands"));
+        assert_eq!(trace[kicker]["chosen"]["value"], expected);
+        let accept = trace[kicker]["options"].as_array().unwrap().iter().find(|o| o["value"] == true).unwrap();
+        if !expected {
+            assert_eq!(accept["mana_affordable"], false);
+        }
+        let payment = trace[kicker + 1..].iter().find(|d| d["decision"] == "mana").unwrap();
+        assert_eq!(payment["observation"]["remaining_mana_cost"], if expected { "{4}{R}" } else { "{R}" });
+    }
+}
+
 fn march_fixture(x: i32, count_selector: serde_json::Value) -> serde_json::Value {
     let march = "March of Otherworldly Light";
     let scorpion = "Serrated Scorpion";

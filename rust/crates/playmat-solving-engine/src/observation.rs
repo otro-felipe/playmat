@@ -542,6 +542,8 @@ pub struct OptionView {
     pub battlefield: Option<PublicCard>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<ModeView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mana_affordable: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub additional_costs: Vec<ResourceCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -572,6 +574,7 @@ impl OptionView {
             value: None,
             battlefield: None,
             mode: None,
+            mana_affordable: None,
             additional_costs: Vec::new(),
             choice_cost: None,
             hand: None,
@@ -615,6 +618,9 @@ impl OptionView {
             Answer::Bool(value) => {
                 choice.value = Some(serde_json::json!(value));
                 if decision == "yes_no" {
+                    if *value && game.mana_kicker_unpayable == Some(seat) {
+                        choice.mana_affordable = Some(false);
+                    }
                     choice.choice_cost = game.resource_choice.as_ref()
                         .filter(|choice| choice.chooser == seat && choice.stage == ResourceStage::SelectAlternative)
                         .and_then(|choice| choice.costs.get(usize::from(!value))).cloned();
