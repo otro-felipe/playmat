@@ -25856,7 +25856,8 @@ fn can_form_block(game: &Game, defender: Seat, attacker: ObjId) -> bool {
     game.battlefield.iter().copied().filter(|id| {
         let blocker = game.obj(*id);
         blocker.controller == defender && blocker.is(CardType::Creature)
-            && (blocker.blocking.contains(&attacker) || !blocker.tapped && can_block(game, *id, attacker))
+            && (blocker.blocking.contains(&attacker)
+                || !blocker.tapped && can_block_more(game, *id) && can_block(game, *id, attacker))
     }).take(minimum).count() == minimum
 }
 
@@ -27540,6 +27541,72 @@ mod tests {
                 assert_eq!(live_blockers(&game, ordinary), [elf]);
             } else if !partner {
                 assert!(probe.blockers.iter().all(Vec::is_empty), "a single legal creature cannot start this block");
+            }
+        }
+    }
+
+    #[test]
+    fn menace_counts_only_blockers_with_capacity_for_that_attacker() {
+        struct Probe {
+            choices: std::collections::VecDeque<ObjId>,
+            targets: Vec<Vec<ObjId>>,
+            preferred: ObjId,
+        }
+
+        impl Decider for Probe {
+            fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+                match query {
+                    Query::Blockers { creatures } => self.choices.pop_front().map_or(Answer::Bool(true), |id| {
+                        assert!(creatures.contains(&id));
+                        Answer::Obj(id)
+                    }),
+                    Query::BlockTarget { attackers } => {
+                        self.targets.push(attackers.clone());
+                        let chosen = if attackers.contains(&self.preferred) {
+                            self.preferred
+                        } else {
+                            attackers[0]
+                        };
+                        Answer::Obj(chosen)
+                    }
+                    _ => Passer.answer(game, seat, query),
+                }
+            }
+        }
+
+        let db = crate::cards();
+        for (extra_capacity, java_protocol) in [(false, false), (true, false), (false, true)] {
+            let mut game = Game::new(2, 0);
+            game.step = Some(Step::DeclareBlockers);
+            game.java_prompt_protocol = java_protocol;
+            let menace = on_battlefield(&mut game, &db, "Valentin, Dean of the Vein", 0);
+            let ordinary = on_battlefield(&mut game, &db, "Serrated Scorpion", 0);
+            for attacker in [menace, ordinary] {
+                game.obj_mut(attacker).attacking = Some(1);
+            }
+            let committed = on_battlefield(&mut game, &db, "Llanowar Elves", 1);
+            let free = on_battlefield(&mut game, &db, "Llanowar Elves", 1);
+            game.obj_mut(committed).blocking.push(ordinary);
+            game.obj_mut(committed).blocks = 1;
+            game.obj_mut(ordinary).blocked_by.push(committed);
+            game.obj_mut(ordinary).blocked = true;
+            let mut choices = std::collections::VecDeque::from([free]);
+            if extra_capacity {
+                let zcc = game.obj(committed).zcc;
+                game.extra_blocks.push((committed, zcc, 1));
+                choices.push_back(committed);
+            }
+            let mut probe = Probe { choices, targets: Vec::new(), preferred: menace };
+
+            select_blockers(&mut game, &mut probe, 1);
+
+            assert_eq!(probe.targets.first().is_some_and(|options| options.contains(&menace)), extra_capacity || java_protocol);
+            if extra_capacity {
+                assert_eq!(live_blockers(&game, menace), [free, committed]);
+                assert_eq!(live_blockers(&game, ordinary), [committed]);
+            } else if !java_protocol {
+                assert_eq!(live_blockers(&game, ordinary), [committed, free]);
+                assert!(live_blockers(&game, menace).is_empty());
             }
         }
     }
