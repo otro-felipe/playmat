@@ -3,7 +3,7 @@ import { z } from 'zod';
 const uuid = z.uuid();
 const officialGameId = z.string().regex(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}-g(?:[1-9]|1[0-2])$/i);
 const tournament = { tournamentId: uuid };
-const round = { ...tournament, round: z.number().int().min(1).max(3) };
+const round = { ...tournament, round: z.number().int().min(1).max(9) };
 const bot = { botId: uuid };
 const card = z.strictObject({ name: z.string().trim().min(1).max(200), count: z.number().int().positive().max(250) });
 const deck = z.strictObject({
@@ -24,6 +24,10 @@ const tools = [
   }, 'catalog', true],
   ['list_bot_tournament_games', 'Page the official games in one round. Save nextCursor for durable resume only in stable mode. Restart live rounds from the first page on later reads.', {
     ...round, after: z.string().min(1).max(200).optional(), limit: z.number().int().min(1).max(100).default(25),
+  }, 'catalog', true],
+  ['get_bot_tournament_card_winrates', 'Compare completed game results by card in published opening-hand cohorts. Returns descriptive counts and a cursor. Available for local results imports with card evidence.', {
+    ...round, ...bot, opponentBotId: uuid.optional(), after: z.string().min(1).max(1500).optional(),
+    limit: z.number().int().min(1).max(100).default(30),
   }, 'catalog', true],
   ['get_bot_tournament_game', 'Get one official game manifest and compressed page links for local replay and decision analysis. Fetch the artifact links separately.', {
     ...tournament, officialGameId: officialGameId.describe('The game ID from list_bot_tournament_games.'),
@@ -78,6 +82,12 @@ export function botTournamentRequest(name, args) {
       const params = new URLSearchParams({ limit: String(limit) });
       if (after !== undefined) params.set('after', after);
       return get(byTournament + '/rounds/' + encodeURIComponent(round) + '/games?' + params);
+    }
+    case 'get_bot_tournament_card_winrates': {
+      const params = new URLSearchParams({ botId, exposure: 'opening', limit: String(limit) });
+      if (fields.opponentBotId !== undefined) params.set('opponentBotId', fields.opponentBotId);
+      if (after !== undefined) params.set('after', after);
+      return get(byTournament + '/rounds/' + encodeURIComponent(round) + '/card-winrates?' + params);
     }
     case 'get_bot_tournament_game': return get(byTournament + '/games/' + encodeURIComponent(officialGameId));
     case 'get_bot_tournament_game_reproduction':

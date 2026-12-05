@@ -17,7 +17,7 @@ const spellManaPayments = [{ id: 1, seat: 0, status: 'canceled', turn: 2, step: 
   card: 'Lightning Helix', mana_cost: '{W}{R}' }];
 const raw = Buffer.from(JSON.stringify({ events: [{ cursor: 0 }], decisions, spellManaPayments }));
 
-async function fixture(t, { codec = 'zstd', sha256, cursorMode, rawBytes = raw.length } = {}) {
+async function fixture(t, { codec = 'zstd', sha256, cursorMode, rawBytes = raw.length, round = 1 } = {}) {
   const packed = codec === 'gzip' ? gzipSync(raw) : zstdCompressSync(raw);
   sha256 ??= createHash('sha256').update(packed).digest('hex');
   const base = '/api/playtesting/bot-tournaments/' + tournament;
@@ -40,7 +40,7 @@ async function fixture(t, { codec = 'zstd', sha256, cursorMode, rawBytes = raw.l
       return res.end(packed);
     }
     res.setHeader('Content-Type', 'application/json');
-    if (url.pathname.endsWith('/rounds/1/games')) {
+    if (url.pathname.endsWith('/rounds/' + round + '/games')) {
       const after = url.searchParams.get('after');
       cursors.push(after);
       const result = after ? { games: [{ id: secondGame, status: 'running' }], nextCursor: null }
@@ -90,8 +90,8 @@ test('[BTM-AC-003] scans from the first live page when resuming a saved cursor',
 });
 
 test('[BTM-AC-003] downloads imported gzip pages through the product proxy and reuses the verified bytes', async t => {
-  const { out, site, reads, downloadPaths, pagePath, packed } = await fixture(t, { codec: 'gzip' });
-  assert.deepEqual(await downloadBotReplays({ site, tournament, round: 1, out, decisionsOnly: true }), { games: 1, pending: 1 });
+  const { out, site, reads, downloadPaths, pagePath, packed } = await fixture(t, { codec: 'gzip', round: 6 });
+  assert.deepEqual(await downloadBotReplays({ site, tournament, round: 6, out, decisionsOnly: true }), { games: 1, pending: 1 });
   assert.deepEqual(downloadPaths, [pagePath + '/download']);
   assert.deepEqual(await readFile(join(out, game, 'page-00000.json.gz')), packed);
   assert.deepEqual(JSON.parse(await readFile(join(out, game, 'page-00000.decisions.json'))), decisions);

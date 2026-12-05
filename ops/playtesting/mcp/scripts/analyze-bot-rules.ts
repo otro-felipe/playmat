@@ -227,8 +227,8 @@ export async function analyzeBotRules(options: AnalysisOptions) {
   const { input, tournamentId, botId, round, ruleId, kind, opponentId, alternativeExamples = false,
     limit = 25, exampleLimit = 5, exampleOffset = 0, profiles = false, profileOffset = 0,
     decisionMatchups = false, decision: decisionFilter, matchupOffset = 0, minGames = 1 } = options;
-  if (!uuid.test(tournamentId) || !uuid.test(botId) || (opponentId && !uuid.test(opponentId)) || !integer(round, 1, 3)) {
-    throw new Error('Provide a tournament ID, bot ID and round from 1 to 3');
+  if (!uuid.test(tournamentId) || !uuid.test(botId) || (opponentId && !uuid.test(opponentId)) || !integer(round, 1, 9)) {
+    throw new Error('Provide a tournament ID, bot ID and round from 1 to 9');
   }
   if ((kind !== undefined && !kinds.includes(kind)) || !integer(limit, 1, 100) ||
     !integer(exampleLimit, 0, 25) || !integer(exampleOffset, 0) || !integer(profileOffset, 0) || !integer(matchupOffset, 0)) {
