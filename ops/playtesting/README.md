@@ -24,7 +24,13 @@ Read the [private recovery guide](../../docs/recovery/pvp-recovery.md) before en
 
 Run one app replica, a private PostgreSQL service, and an S3 bucket. Mount the engine/replay spool volume at `/var/lib/playmat` and expose only the app port. Point Railway's health check to `/healthz`. It checks both PostgreSQL and the XMage server. The app contains Caddy, the private product service, the separate MCP transport, and XMage. The only public ingress is Caddy. Do not expose the internal HTTP or engine ports as Railway domains or TCP proxies.
 
-To opt an existing app deployment into the cutover check, copy [the parent Railway config](railway-parent.toml) to `railway.toml` at the root of the app's deployment archive. Keep the worker archive separate. After the build, the check polls the current public service for up to 60 minutes. It requires zero active Java games, no Java round in progress, and at least 270 seconds left in each Java break. It waits through Rust registration and practice and can proceed while the frozen final runs on its pinned worker. The check observes the current state. Arrange for no new games to start during the cutover.
+Set this Pre-deploy Command on the existing Playmat web service in Railway and set Pre-deploy Timeout to 3,600 seconds. Confirm the deployment's effective settings include the command during the build.
+
+```sh
+/usr/local/bin/node /opt/playtesting/predeploy-window.mjs https://mtg.eigen.cl
+```
+
+The command polls the public service for zero active Java games, no Java round in progress, and at least 270 seconds left in each scheduled Java break. It waits through Rust registration and practice. A frozen Rust final can continue on its pinned worker. The separate worker deployment uses its own schedule. Avoid starting ad hoc games during cutover.
 
 The playtesting image sets an upper limit of 1,000 XMage game threads. The executor starts threads as games need them and queues games when every slot is in use. `XMAGE_MAX_GAME_THREADS` overrides the default. `serverInfo` reports `maxGames`, `gamesRunning`, and `gamesWaiting`.
 
