@@ -1416,6 +1416,35 @@ fn resource_cast(card: &str, priority: i32, when: serde_json::Value) -> serde_js
 }
 
 #[test]
+fn fallback_pays_emptiness_evoke_using_either_color_for_both_hybrid_symbols() {
+    for land in ["Plains", "Swamp"] {
+        let mut white = resource_fixture_rules(&[land]);
+        white.push(resource_cast("Emptiness", 200, json!({"battlefield_count":{
+            "filter":{"card":land,"controller":"self","tapped":false},"at_least":2
+        }})));
+        let mut request = game_request(white);
+        request["seed"] = json!(0);
+        request["turn_cap"] = json!(5);
+        request["decks"][0]["main"] = json!({(land):6, "Emptiness":3});
+        let result = simulate(request);
+        let payments = result["spell_mana_payments"].as_array().unwrap();
+        let evoke = payments.iter().find(|p| p["seat"] == 0 && p["card"] == "Emptiness")
+            .expect("the bot announces Emptiness with Evoke");
+        assert_eq!(evoke["mana_cost"], "{W/B}{W/B}");
+        assert_eq!(evoke["status"], "paid", "{land} pays either symbol");
+        let decisions = result["decisions"].as_array().unwrap();
+        let first_mana = decisions.iter().position(|d| d["decision"] == "mana"
+            && d["observation"]["source_card"] == "Emptiness").unwrap();
+        for (index, remaining) in ["{W/B}{W/B}", "{W/B}"].into_iter().enumerate() {
+            let prompt = &decisions[first_mana + index];
+            assert_eq!(prompt["observation"]["remaining_mana_cost"], remaining);
+            assert_eq!(prompt["chosen"]["card"], land);
+            assert_eq!(prompt["fallback"], true);
+        }
+    }
+}
+
+#[test]
 fn burst_kicker_default_declines_a_proven_unpayable_targeted_cast_but_keeps_payable_kicker() {
     for (mana_sources, expected) in [(1, false), (5, true)] {
         let mut red = resource_fixture_rules(&["Mountain"]);

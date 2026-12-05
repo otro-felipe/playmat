@@ -834,6 +834,12 @@ fn scoped_fallback(
                 .map(|index| Answer::Ability(*source, *index))
                 .unwrap_or(Answer::Stop)
         }
+        Query::PlayMana { cost, sources } if cost.contains('/') => ManaCost::parse(cost).ok()
+            .and_then(|unpaid| rules::hybrid_mana_choice(game, seat, &unpaid, sources, None))
+            .map_or_else(|| policy.answer(game, seat, query), |(source, _)| Answer::Obj(source)),
+        Query::ChooseAbility { source, abilities } => game.mana_ability_payment.as_ref()
+            .and_then(|unpaid| rules::hybrid_mana_choice(game, seat, unpaid, &[*source], Some(abilities)))
+            .map_or_else(|| policy.answer(game, seat, query), |(source, index)| Answer::Ability(source, index)),
         _ => policy.answer(game, seat, query),
     }
 }

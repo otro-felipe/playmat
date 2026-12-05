@@ -4076,6 +4076,72 @@ fn mana_kicker_unpayable(game: &mut Game, seat: Seat, id: ObjId, def: &CardDef, 
         && !options_pay(&options, &adjusted)
 }
 
+/// Choose a source (or an offered ability of that source) for a currently unpaid two-color hybrid cost.
+pub fn hybrid_mana_choice(
+    game: &Game,
+    seat: Seat,
+    unpaid: &ManaCost,
+    offered_sources: &[ObjId],
+    offered_abilities: Option<&[usize]>,
+) -> Option<(ObjId, usize)> {
+    if unpaid.hybrid.is_empty() || offered_sources.is_empty()
+        || cards::any_replacement(game, cards::EventType::TappedForMana)
+    {
+        return None;
+    }
+    let spendable = mana_sources_with_kinds(game, seat);
+    let activated = offered_abilities.is_none().then(|| payment_abilities(game, seat));
+    let pips = unpaid.colored.iter().sum::<u32>() + unpaid.colorless + unpaid.hybrid.len() as u32;
+    let plan = pips <= 5 && spendable.len() <= 12
+        && unpaid.mana_value() == pips + unpaid.generic
+        && game.player(seat).mana_pool.total() == 0 && game.player(seat).conditional_pool.is_empty();
+
+    let mut best = None;
+    for (source, abilities) in &spendable {
+        if !offered_sources.contains(source) {
+            continue;
+        }
+        let automatic = activated.as_ref().and_then(|sources| sources.iter().find(|(id, _)| id == source))
+            .map(|(_, abilities)| auto_pay_abilities(abilities, unpaid));
+        let remaining: Vec<Vec<Mana>> = if plan {
+            spendable.iter().filter(|(id, _)| id != source).filter_map(|(_, abilities)| {
+                let colors: Vec<_> = abilities.iter().filter(|(_, mana, _)| mana.total() == 1)
+                    .map(|(_, mana, _)| *mana).collect();
+                (!colors.is_empty()).then_some(colors)
+            }).collect()
+        } else {
+            Vec::new()
+        };
+        for (index, mana, _) in abilities {
+            let offered = offered_abilities.map_or_else(
+                || automatic.as_ref().is_some_and(|choices| choices.iter().any(|(i, _, _)| i == index)),
+                |choices| choices.contains(index),
+            );
+            if !offered || mana.total() != 1 {
+                continue;
+            }
+            let mut next = unpaid.clone();
+            if let Some(color) = (0..5).find(|k| mana.colored[*k] > 0 && next.colored[*k] > 0) {
+                next.colored[color] -= 1;
+            } else if mana.colorless > 0 && next.colorless > 0 {
+                next.colorless -= 1;
+            } else if let Some(pip) = next.hybrid.iter().position(|(a, b)| mana.colored[*a] > 0 || mana.colored[*b] > 0) {
+                // pay_from_pool spends this unit on the first matching hybrid symbol.
+                next.hybrid.remove(pip);
+            } else {
+                continue;
+            }
+            let ability = &game.obj(*source).def.abilities[*index];
+            let score = (plan && options_pay(&remaining, &next), direct_single_mana(ability, mana),
+                         std::cmp::Reverse(abilities.len()));
+            if best.as_ref().is_none_or(|prior: &(_, _, _)| score > prior.0) {
+                best = Some((score, *source, *index));
+            }
+        }
+    }
+    best.map(|(_, source, index)| (source, index))
+}
+
 /// An offered alternative to `preferred` that leaves a complete assignment on distinct lands.
 /// Returning None keeps the existing decision, including payments outside this fixed-mana model.
 pub fn mana_ability_reserving_colors(
@@ -27189,6 +27255,24 @@ mod tests {
         enter_battlefield(game, &mut ManaProbe::default(), id, 0, false);
         game.obj_mut(id).tapped = false;
         id
+    }
+
+    #[test]
+    fn hybrid_fallback_preserves_a_complete_payment_and_checks_spend_restrictions() {
+        let db = crate::cards();
+        let mut game = mana_fixture(0);
+        let swamp = on_battlefield(&mut game, &db, "Swamp", 0);
+        let plains = on_battlefield(&mut game, &db, "Plains", 0);
+        let spell = mana_card_in_hand(&mut game, &db, "Emptiness");
+        game.paying_for.set(Some(spell));
+        let hybrid = ManaCost::parse("{W/B}{B/R}").unwrap();
+        assert_eq!(hybrid_mana_choice(&game, 0, &hybrid, &[swamp, plains], None).unwrap().0, plains,
+                   "spending black first would assign it to the opening hybrid and strand the other one");
+        let citadel = mana_citadel(&mut game, &db);
+        let restricted = game.obj(citadel).def.abilities.iter().position(|ability|
+            matches!(ability, AbilityDef::ConditionalManaAbility { land_abilities: true, .. })).unwrap();
+        assert_eq!(hybrid_mana_choice(&game, 0, &hybrid, &[citadel], Some(&[restricted])), None,
+                   "mana for land abilities cannot pay for a spell");
     }
 
     #[test]
