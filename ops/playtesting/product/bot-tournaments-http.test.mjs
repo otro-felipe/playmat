@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { gzipSync } from 'node:zlib'
 import pg from 'pg'
 import { createBotTournamentService } from './bot-tournaments-service.mjs'
 import { transaction } from './decks.mjs'
@@ -22,9 +23,13 @@ async function fixture(t) {
   const pages=new Map()
   const signed=[]
   const validated=[]
+  let storageAvailable=true
   const product=await createProduct({
     databaseUrl,schema,replayDirectory,insecureCookie:true,publicUrl:issuer,botEngineRevision:'fixture-sha',
-    store:{put:async (key,data)=>pages.set(key,data),get:async key=>pages.get(key),
+    store:{put:async (key,data)=>{
+      if (!storageAvailable) throw new Error('Unavailable fixture store')
+      pages.set(key,data)
+    },get:async key=>pages.get(key),
       signGet:async (key,options)=>{signed.push({key,expiresIn:options.expiresIn}); return 'https://archive.test/'+key} },
     validateRulesetBotVersion:async ({ruleset})=>{validated.push({type:'rust',archetype:ruleset.archetype})},
     validateTournamentDeck:async (_db,_actor,deck,format)=>{validated.push({type:'java',format,cards:deck.data.cards})},
@@ -43,12 +48,14 @@ async function fixture(t) {
   const base='http://127.0.0.1:'+product.server.address().port
   const owner = await product.provisionHuman('BotOwner','fictitious-test-credential-only')
   await product.setTournamentAdmins([owner])
-  const browser = await fetch(base+'/login',{
-    method:'POST',redirect:'manual',headers:{'Content-Type':'application/x-www-form-urlencoded'},
-    body:new URLSearchParams({username:'BotOwner',password:'fictitious-test-credential-only'}),
-  })
-  assert.equal(browser.status,303)
-  const cookie=browser.headers.get('set-cookie').split(';')[0]
+  async function browserFor(username) {
+    const response=await fetch(base+'/login',{
+      method:'POST',redirect:'manual',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:new URLSearchParams({username,password:'fictitious-test-credential-only'}),
+    })
+    assert.equal(response.status,303)
+    return {Cookie:response.headers.get('set-cookie').split(';')[0]}
+  }
   await transaction(db,async sql=>{
     const engineKey=await ensureOAuthAgent(sql,owner)
     await sql.query(`UPDATE agent_grants SET scopes=array_append(scopes,'tournaments:manage') WHERE engine_key=$1`,[engineKey])
@@ -65,10 +72,148 @@ async function fixture(t) {
     headers:{...headers,...(body!==undefined && {'Content-Type':'application/json'})},redirect:'manual',
     ...(body!==undefined && {method:'POST',body:JSON.stringify(body)}),
   })
-  return {db,pages,signed,validated,browser:{Cookie:cookie},library:await oauth(['library']),staff:await oauth(['library','tournaments:manage']),request}
+  async function addStaff(username) {
+    const accountId=await product.provisionHuman(username,'fictitious-test-credential-only')
+    await product.setTournamentAdmins([owner,accountId])
+    return browserFor(username)
+  }
+  return {db,pages,signed,validated,browser:await browserFor('BotOwner'),library:await oauth(['library']),
+    staff:await oauth(['library','tournaments:manage']),manage:await oauth(['tournaments:manage']),
+    setStorageAvailable(value){storageAvailable=value},request,addStaff}
 }
 
 const formatOnly = archetype => ({ deck:{main:[{name:'Mountain',count:60}],sideboard:[]},ruleset:{archetype,rules:[]} })
+
+function localTournament() {
+  return {version:1,localId:randomUUID(),name:'Mac Pioneer',format:'Pioneer',bestOf:3,matchesPerPair:1,engineRevision:'local-sha',
+    bots:[{id:'red',name:'Mono Red',archetype:'Burn'},{id:'black',name:'Waste Not',archetype:'Black'}],
+    rounds:[1,2,3].map(number=>({number,matches:[{
+      id:randomUUID(), a:'red',b:'black',winner:0,
+      games:[{winner:0,turns:4,startSeat:0},{winner:0,turns:5,startSeat:1}],
+    }]}))}
+}
+
+function localReplay() {
+  const view={players:[{playerId:'red',name:'Mono Red'},{playerId:'black',name:'Waste Not'}],watchedHands:{red:{},black:{}}}
+  const page=(firstCursor,events)=>{
+    const raw=Buffer.from(JSON.stringify({events}))
+    const data=gzipSync(raw)
+    return {firstCursor,frameCount:events.length,rawBytes:raw.length,sha256:createHash('sha256').update(data).digest('hex'),
+      data:data.toString('base64')}
+  }
+  return {artifact:{frameCount:3,decisionCount:1,basePolicy:'playmat-rust-quick'},pages:[
+    page(0,[{cursor:0,t:0,kind:'opening',view},
+      {cursor:1,t:1,kind:'decision',view,decision:{id:1,actor:'Mono Red',actor_seat:0,actor_player_id:'red',title:'Reserve removal'}}]),
+    page(2,[{cursor:2,t:2,kind:'final',view}]),
+  ]}
+}
+
+test('[BOT-LOCAL-AC-001] imports a completed tournament with account-owned bots and no worker jobs', {skip:!databaseUrl}, async t=>{
+  const f=await fixture(t)
+  const input=localTournament()
+  const importUrl=tournaments+'/import'
+  assert.equal((await f.request(importUrl,{},input)).status,401)
+  assert.equal((await f.request(importUrl,f.library,input)).status,403)
+  assert.equal((await f.request(importUrl,f.manage,input)).status,403)
+  const bad=structuredClone(input)
+  bad.rounds[2].matches[0].games[1].winner=1
+  assert.equal((await f.request(importUrl,f.staff,bad)).status,400)
+  assert.equal((await f.request(importUrl,f.staff,{...input,ownerId:randomUUID()})).status,400)
+  assert.deepEqual((await (await f.request(botRoute,f.library)).json()).bots,[])
+
+  const response=await f.request(importUrl,f.staff,input)
+  assert.equal(response.status,201)
+  const { tournamentId,source,publicUrl }=await response.json()
+  assert.equal(source,'local')
+  assert.equal(publicUrl,'/tournaments/bots/'+tournamentId)
+  const retry=await f.request(importUrl,f.staff,input)
+  assert.equal(retry.status,200)
+  assert.equal((await retry.json()).tournamentId,tournamentId)
+  assert.equal((await f.request(importUrl,f.staff,{...input,name:'Different'})).status,409)
+
+  const base=tournaments+'/'+tournamentId
+  const detail=await (await f.request(base)).json()
+  assert.equal(detail.source,'local')
+  assert.equal(detail.status,'finished')
+  assert.equal(detail.roundNumber,3)
+  assert.equal(detail.standings[0].name,'Mono Red')
+  assert.equal(detail.standings[0].wins,1)
+  assert.equal((await (await f.request(tournaments)).json()).tournaments[0].id,tournamentId)
+  const round=await (await f.request(base+'/rounds/3')).json()
+  assert.deepEqual(round.versions,[])
+  assert.equal(round.pairings[0].aWins,1)
+  assert.deepEqual((await (await f.request(botRoute,f.library)).json()).bots.map(b=>[b.name,b.latestVersionId]).sort(),
+    [['Mono Red',null],['Waste Not',null]])
+  assert.equal(await createBotTournamentService(f.db).claimBotTournamentJob('local-import',60,'local-sha'),null)
+
+  const reversed=localTournament()
+  for (const round of reversed.rounds) {
+    const match=round.matches[0]
+    match.a='black'; match.b='red'; match.winner=1
+    match.games=match.games.map(game=>({...game,winner:1,startSeat:1-game.startSeat}))
+  }
+  const sameOwner=await f.request(importUrl,f.staff,reversed)
+  assert.equal(sameOwner.status,201)
+  const nextUrl=tournaments+'/'+(await sameOwner.json()).tournamentId
+  const next=await (await f.request(nextUrl)).json()
+  assert.deepEqual(next.entries,detail.entries)
+  assert.equal(next.standings[0].name,'Mono Red')
+  const conflictBot=localTournament()
+  conflictBot.bots[1].archetype='Different'
+  assert.equal((await f.request(importUrl,f.staff,conflictBot)).status,409)
+
+  // The same local ID is independent for another account.
+  const other=await f.addStaff('OtherOwner')
+  const independent=await f.request(importUrl,other,input)
+  assert.equal(independent.status,201)
+  assert.notEqual((await independent.json()).tournamentId,tournamentId)
+  const otherBots=(await (await f.request(botRoute,other)).json()).bots
+  assert.equal(otherBots.some(bot=>detail.entries.some(entry=>entry.botId===bot.id)),false)
+  assert.equal((await f.request(botRoute+'/'+detail.entries[0].botId,other)).status,404)
+})
+
+test('[BOT-LOCAL-AC-002] attaches replay pages once, then serves the verified game without a worker', {skip:!databaseUrl}, async t=>{
+  const f=await fixture(t)
+  const input=localTournament()
+  const {tournamentId}=await (await f.request(tournaments+'/import',f.staff,input)).json()
+  const base=tournaments+'/'+tournamentId
+  const gameId=input.rounds[0].matches[0].id+'-g1'
+  const game=base+'/games/'+gameId
+  const other=await f.addStaff('OtherOwner')
+  const body=localReplay()
+  assert.equal((await (await f.request(game)).json()).replayAvailable,false)
+  assert.equal((await f.request(game+'/replay',other,body)).status,404)
+  const corrupt=structuredClone(body)
+  corrupt.pages[0].sha256='a'.repeat(64)
+  assert.equal((await f.request(game+'/replay',f.staff,corrupt)).status,400)
+  assert.equal(f.pages.size,0)
+  f.setStorageAvailable(false)
+  assert.equal((await f.request(game+'/replay',f.staff,body)).status,503)
+  assert.equal((await (await f.request(game)).json()).replayAvailable,false)
+  f.setStorageAvailable(true)
+  assert.equal((await f.request(game+'/replay',f.staff,body)).status,200)
+  assert.equal((await f.request(game+'/replay',f.staff,body)).status,200)
+  assert.equal((await f.request(game+'/replay',f.staff,{...body,artifact:{...body.artifact,basePolicy:'Different'}})).status,409)
+  assert.equal(f.pages.size,1,'one object stores the whole game')
+  const listing=await (await f.request(base+'/rounds/1/games?limit=1')).json()
+  assert.equal(listing.games[0].id,gameId)
+  assert.equal(listing.games[0].replayAvailable,true)
+  const second=await (await f.request(base+'/rounds/1/games?after='+listing.nextCursor)).json()
+  assert.equal(second.games[0].result.turns,5)
+  assert.equal(second.games[0].replayAvailable,false)
+  const manifest=await (await f.request(game+'?includeDownloadUrls=1')).json()
+  assert.equal(manifest.artifact.frameCount,3)
+  assert.equal(manifest.artifact.encoding,'gzip')
+  for (const [index,{artifact}] of manifest.pages.entries()) {
+    assert.equal(artifact.encoding,'gzip')
+    assert.equal(artifact.signedDownloadUrl,undefined)
+    const response=await f.request(artifact.url)
+    assert.equal(response.status,200)
+    assert.equal(response.headers.get('content-type'),'application/gzip')
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()),Buffer.from(body.pages[index].data,'base64'))
+  }
+  assert.equal((await f.request(game+'/reproduction')).status,404)
+})
 
 test('[BOT-AC-006] exports exact reproduction inputs for a finished round only', {skip:!databaseUrl}, async t=>{
   const f=await fixture(t)

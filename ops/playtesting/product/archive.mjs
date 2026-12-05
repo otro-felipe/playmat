@@ -67,6 +67,16 @@ export function s3Store({ bucket, endpoint, region, forcePathStyle = false }) {
       }
       return Buffer.from(await result.Body.transformToByteArray())
     },
+    async getRange(key,{offset,bytes}) {
+      const end = offset+bytes-1
+      const result = await s3.send(new GetObjectCommand({Bucket:bucket,Key:key,Range:`bytes=${offset}-${end}`}),
+        {abortSignal:AbortSignal.timeout(20_000)})
+      if (!result.Body || result.ContentLength!==bytes || !result.ContentRange?.startsWith(`bytes ${offset}-${end}/`)) {
+        result.Body?.destroy()
+        throw new ProductError(503,'Replay object range is unavailable')
+      }
+      return Buffer.from(await result.Body.transformToByteArray())
+    },
     async open(key) {
       const result = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }), { abortSignal: AbortSignal.timeout(300_000) })
       if (!result.Body) throw new ProductError(503, 'Replay object is unavailable')

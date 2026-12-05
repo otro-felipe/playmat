@@ -54,6 +54,28 @@
 			reverse_proxy 127.0.0.1:8791
 		}
 
+		@localBotTournamentImport {
+			method POST
+			path /api/playtesting/bot-tournaments/import
+		}
+		handle @localBotTournamentImport {
+			request_body {
+				max_size 8388608
+			}
+			reverse_proxy 127.0.0.1:8790
+		}
+
+		@localBotReplayUpload {
+			method POST
+			path /api/playtesting/bot-tournaments/*/games/*/replay
+		}
+		handle @localBotReplayUpload {
+			request_body {
+				max_size 16777216
+			}
+			reverse_proxy 127.0.0.1:8790
+		}
+
 		@product path /login /logout /api/playtesting/* /oauth/authorize /oauth/token /oauth/register /oauth/revoke /oauth/connections /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp
 		handle @product {
 			request_body {

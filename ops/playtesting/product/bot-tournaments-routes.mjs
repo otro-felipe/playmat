@@ -2,12 +2,15 @@ import { createHash } from 'node:crypto'
 import { ProductError } from './decks.mjs'
 import { clientKey, createConcurrencyLimit } from './limits.mjs'
 import { invalid, notFound, object, requirePilotActor, unavailable } from './bot-tournaments-model.mjs'
+import { requireLocalUploader } from './bot-tournaments-local.mjs'
+import { importBytes, replayUploadBytes } from './bot-tournaments-local-model.mjs'
 
 const path = '/api/playtesting/'
 const bytesForVersion = 220 * 1024
 
-export function createBotTournamentRoutes({service,resolveActor,body,send,readPage,signPage,validateWork}) {
+export function createBotTournamentRoutes({service,local,resolveActor,body,send,readPage,signPage,validateWork}) {
   const signedManifestSlots = createConcurrencyLimit(6,2)
+  const localUploadSlots = createConcurrencyLimit(3,1)
 
   async function httpsDownload(key) {
     try {
@@ -42,20 +45,23 @@ export function createBotTournamentRoutes({service,resolveActor,body,send,readPa
     throw notFound('Bot operation')
   }
 
-  async function replayPage(res,tournamentId,gameId,actor,number,query,download=false) {
-    const page=await service.getGamePage(tournamentId,gameId,actor,Number(number),query.get('sha256'))
-    if (download && signPage) {
+  async function replayPage(res,tournamentId,gameId,actor,number,query,download=false,localTournament=false) {
+    const sha = query.get('sha256')
+    const page = localTournament
+      ? await local.getGamePage(tournamentId,gameId,Number(number),sha)
+      : await service.getGamePage(tournamentId,gameId,actor,Number(number),sha)
+    if (download && signPage && !page.range) {
       const target=await httpsDownload(page.objectKey)
       if (!target) throw unavailable()
       return res.writeHead(302,{Location:target,'Referrer-Policy':'no-referrer'}).end()
     }
     if (!readPage) throw unavailable()
     let bytes
-    try { bytes=await readPage(page.objectKey) } catch { throw unavailable() }
+    try { bytes=await readPage(page.objectKey,page.range) } catch { throw unavailable() }
     const {sha256}=page.artifact
     if (!Buffer.isBuffer(bytes) || bytes.length!==page.artifact.bytes || createHash('sha256').update(bytes).digest('hex')!==sha256) throw unavailable()
     res.writeHead(200,{
-      'Content-Type':'application/zstd',
+      'Content-Type':page.artifact.encoding==='gzip'?'application/gzip':'application/zstd',
       'Content-Length':bytes.length,
       ...(query.get('sha256')===sha256 && {'Cache-Control':'public, max-age=31536000, immutable'}),
       ETag:`"${sha256}"`,
@@ -75,15 +81,42 @@ export function createBotTournamentRoutes({service,resolveActor,body,send,readPa
     }
   }
 
+  async function localUpload(res,actor,action) {
+    requireLocalUploader(actor)
+    const release = localUploadSlots(actor.accountId)
+    if (!release) {
+      res.setHeader('Retry-After','2')
+      throw new ProductError(429,'Too many local tournament uploads. Try again shortly.')
+    }
+    try { return await action() } finally { release() }
+  }
+
+  async function list(actor) {
+    const result = await service.listTournaments(actor)
+    if (!local) return result
+    const imported = await local.listTournaments()
+    return {...result,tournaments:[...result.tournaments,...imported]
+      .sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)).slice(0,100)}
+  }
+
   async function tournamentRoute(req,res,actor,segments,query) {
     const {method}=req
     const [id,op,target,kind,number,mode]=segments
-    if (!id && method==='GET') return send(res,200,await service.listTournaments(actor))
+    if (!id && method==='GET') return send(res,200,await list(actor))
+    if (local && id==='import' && segments.length===1 && method==='POST') return localUpload(res,actor,async()=>{
+      const imported = await local.importTournament(actor,await input(req,importBytes))
+      return send(res,imported.reused?200:201,imported)
+    })
+    if (local && op==='games' && kind==='replay' && segments.length===4 && method==='POST') return localUpload(res,actor,async()=>{
+      return send(res,200,await local.attachReplay(actor,id,target,await input(req,replayUploadBytes)))
+    })
     if (!id && method==='POST') {
       requirePilotActor(actor,'tournaments:manage')
       return send(res,201,await service.createTournament(actor,await input(req)))
     }
-    if (id && !op && method==='GET') return send(res,200,await service.getTournament(id,actor))
+    const localTournament = id && method==='GET' && local && await local.findTournament(id)
+    if (id && !op && method==='GET') return send(res,200,localTournament
+      ? await local.getTournament(localTournament,actor) : await service.getTournament(id,actor))
     if (segments.length===2 && method==='POST') {
       if (op==='open') return send(res,200,await service.openTournament(actor,id))
       if (op==='entries') {
@@ -95,20 +128,28 @@ export function createBotTournamentRoutes({service,resolveActor,body,send,readPa
       if (segments.length===3) {
         const view=query.get('view') ?? undefined
         const botId=query.get('botId') ?? undefined
-        return send(res,200,await service.getRound(id,Number(target),actor,{view,botId}))
+        const round = localTournament
+          ? await local.getRound(localTournament,Number(target),{view,botId})
+          : await service.getRound(id,Number(target),actor,{view,botId})
+        return send(res,200,round)
       }
       if (segments.length===4 && kind==='games') {
         const after=query.get('after')
         const limit=query.has('limit')?Number(query.get('limit')):undefined
-        return send(res,200,await service.getRoundGames(id,Number(target),actor,{after,limit}))
+        const games = localTournament
+          ? await local.getRoundGames(id,Number(target),{after,limit})
+          : await service.getRoundGames(id,Number(target),actor,{after,limit})
+        return send(res,200,games)
       }
     }
     if (op==='games' && method==='GET') {
-      if (segments.length===3) return gameManifest(req,res,id,target,actor,query)
+      if (segments.length===3) return localTournament
+        ? send(res,200,await local.getGame(localTournament,target))
+        : gameManifest(req,res,id,target,actor,query)
       if (kind==='reproduction' && segments.length===4) return send(res,200,await service.getGameReproduction(id,target,actor))
       if (kind==='pages' && /^\d+$/.test(number)) {
-        if (segments.length===5) return replayPage(res,id,target,actor,number,query)
-        if (segments.length===6 && mode==='download') return replayPage(res,id,target,actor,number,query,true)
+        if (segments.length===5) return replayPage(res,id,target,actor,number,query,false,localTournament)
+        if (segments.length===6 && mode==='download') return replayPage(res,id,target,actor,number,query,true,localTournament)
       }
     }
     throw notFound('Tournament operation')

@@ -17,6 +17,7 @@ import { changeReservation, restorePlayerReservations } from './player-reservati
 import { ownedPlayer, readTournamentDeck, setTournamentAdmins, tournamentActor, validateTournamentDeck as engineDeckCheck } from './tournament-access.mjs'
 import { createTournamentRoutes } from './tournament-routes.mjs'
 import { createBotTournamentRoutes } from './bot-tournaments-routes.mjs'
+import { createLocalBotTournaments } from './bot-tournaments-local.mjs'
 import { createBotTournamentService } from './bot-tournaments-service.mjs'
 import { unavailable as botWorkerUnavailable } from './bot-tournaments-model.mjs'
 import { publicDeckStatistics } from './public-deck-statistics.mjs'
@@ -161,6 +162,7 @@ export async function createProduct({
     await pool.query(await readFile(resolve(directory, 'tournament-access.sql'), 'utf8'))
     await pool.query(await readFile(resolve(directory, 'tournaments.sql'), 'utf8'))
     await pool.query(await readFile(resolve(directory, 'bot-tournaments-schema.sql'), 'utf8'))
+    await pool.query(await readFile(resolve(directory, 'bot-tournaments-local-schema.sql'), 'utf8'))
     await pool.query(await readFile(resolve(directory, 'tournament-table-bridge.sql'), 'utf8'))
     await pool.query(await readFile(resolve(directory, 'history-retention.sql'), 'utf8'))
     await pool.query(await readFile(resolve(directory, 'admin-analysis.sql'), 'utf8'))
@@ -210,8 +212,14 @@ export async function createProduct({
     },
   })
   const botTournamentRoutes = createBotTournamentRoutes({
-    service:botTournamentService, resolveActor:async req=>tournamentActor(pool,await id.resolve(req)), body, send,
-    readPage:store ? key=>store.get(key) : undefined,
+    service:botTournamentService,local:createLocalBotTournaments(pool,store),
+    resolveActor:async req=>tournamentActor(pool,await id.resolve(req)), body, send,
+    readPage:store ? async (key,range)=>{
+      if (!range) return store.get(key)
+      if (store.getRange) return store.getRange(key,range)
+      const archive = await store.get(key)
+      return archive?.subarray(range.offset,range.offset+range.bytes)
+    } : undefined,
     signPage:store?.signGet ? key=>store.signGet(key,{expiresIn:300}) : undefined, validateWork:botValidationSlots,
   })
   const spectators = createSpectators({storage:spectatorStorage(pool, archive),readEngine:readSpectatorEngine})
