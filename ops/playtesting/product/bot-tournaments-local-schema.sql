@@ -97,9 +97,12 @@ CREATE TABLE IF NOT EXISTS bot_local_replays (
   frame_count integer NOT NULL CHECK (frame_count > 0),
   decision_count integer NOT NULL CHECK (decision_count >= 0 AND decision_count <= frame_count),
   base_policy text NOT NULL,
+  encoding text NOT NULL DEFAULT 'gzip' CHECK (encoding IN ('gzip','zstd')),
   PRIMARY KEY(tournament_id,series_id,game_number),
   FOREIGN KEY(tournament_id,series_id,game_number) REFERENCES bot_local_games(tournament_id,series_id,number)
 );
+ALTER TABLE bot_local_replays ADD COLUMN IF NOT EXISTS encoding text NOT NULL DEFAULT 'gzip'
+  CHECK (encoding IN ('gzip','zstd'));
 
 CREATE TABLE IF NOT EXISTS bot_local_replay_pages (
   tournament_id uuid NOT NULL,

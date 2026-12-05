@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
-import { gunzip } from 'node:zlib'
+import { constants, gunzip, zstdDecompress } from 'node:zlib'
 import { isUuid } from './decks.mjs'
 import { integer, invalid, normalizeVersion, object, pilotFormat, textValue } from './bot-tournaments-model.mjs'
 
@@ -15,7 +15,9 @@ const maxRounds = 9
 export const cardOutcomes = ['wins','losses','draws']
 const sha256Pattern = /^[a-f0-9]{64}$/
 const base64Pattern = /^[A-Za-z0-9+/]+={0,2}$/
-const inflate = promisify(gunzip)
+const inflate = {gzip:promisify(gunzip),zstd:promisify(zstdDecompress)}
+const zstdWindowLog = 26 // Bound the decompression window to 64 MiB independently of the advertised size.
+const pageKeys = ['firstCursor','frameCount','rawBytes','sha256','data']
 
 export const replayDigest = value => createHash('sha256').update(value).digest('hex')
 
@@ -186,20 +188,28 @@ export async function packLocalReplay(value) {
   const context = {total:frameCount,cursor:0,time:0,decisions:0,lastDecisionId:0,ids:null}
   const compressed = []
   const pages = []
-  let bytes = 0, rawTotal = 0
+  let bytes = 0, rawTotal = 0, encoding
   for (const page of value.pages) {
-    if (!fields(page,['firstCursor','frameCount','rawBytes','sha256','data']) || page.firstCursor!==context.cursor
+    const encoded = object(page) && Object.hasOwn(page,'encoding')
+    if (!fields(page,encoded?[...pageKeys,'encoding']:pageKeys) || page.firstCursor!==context.cursor
       || !integer(page.frameCount,1,frameCount-context.cursor) || !integer(page.rawBytes,1,maxRawPage)
       || typeof page.sha256!=='string' || !sha256Pattern.test(page.sha256)
       || typeof page.data!=='string' || page.data.length%4!==0 || !base64Pattern.test(page.data))
       throw invalid('Invalid replay page metadata')
+    const pageEncoding = encoded?page.encoding:'gzip'
+    if (pageEncoding!=='gzip' && pageEncoding!=='zstd') throw invalid('Invalid replay page encoding')
+    if (encoding && encoding!==pageEncoding) throw invalid('Replay pages must share one encoding')
+    encoding = pageEncoding
     const data = Buffer.from(page.data,'base64')
     if (data.length===0 || data.toString('base64')!==page.data || replayDigest(data)!==page.sha256)
       throw invalid('Replay page checksum does not match')
     rawTotal += page.rawBytes
     if (rawTotal>maxRawGame || bytes+data.length>replayUploadBytes) throw invalid('Local replay is too large')
     let raw
-    try { raw=await inflate(data,{maxOutputLength:page.rawBytes}) } catch { throw invalid('Replay page is not valid gzip') }
+    const limits = {maxOutputLength:page.rawBytes,...(encoding==='zstd'&&{
+      params:{[constants.ZSTD_d_windowLogMax]:zstdWindowLog},
+    })}
+    try { raw=await inflate[encoding](data,limits) } catch { throw invalid('Replay page could not be decompressed') }
     if (raw.length!==page.rawBytes) throw invalid('Replay page size does not match')
     replayFrames(raw,page.frameCount,context)
     pages.push({offset:bytes,bytes:data.length,rawBytes:page.rawBytes,sha256:page.sha256,
@@ -208,7 +218,7 @@ export async function packLocalReplay(value) {
     bytes += data.length
   }
   if (context.cursor!==frameCount || context.decisions!==decisionCount) throw invalid('Replay counts do not match')
-  const artifact = {frameCount,decisionCount,basePolicy}
-  return {artifact,pages,bytes:Buffer.concat(compressed,bytes),
+  const artifact = {frameCount,decisionCount,basePolicy,...(encoding==='zstd'&&{encoding})}
+  return {artifact,encoding,pages,bytes:Buffer.concat(compressed,bytes),
     digest:replayDigest(JSON.stringify({artifact,pages}))}
 }

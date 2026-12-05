@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { gzipSync } from 'node:zlib'
+import { gzipSync, zstdCompressSync, zstdDecompressSync } from 'node:zlib'
 import pg from 'pg'
 import { createBotTournamentService } from './bot-tournaments-service.mjs'
 import { putDeck, transaction } from './decks.mjs'
@@ -95,13 +95,13 @@ function localTournament() {
     }]}))}
 }
 
-function localReplay() {
+function localReplay(encoding='gzip') {
   const view={players:[{playerId:'red',name:'Mono Red'},{playerId:'black',name:'Waste Not'}],watchedHands:{red:{},black:{}}}
   const page=(firstCursor,events)=>{
     const raw=Buffer.from(JSON.stringify({events}))
-    const data=gzipSync(raw)
+    const data=encoding==='zstd'?zstdCompressSync(raw):gzipSync(raw)
     return {firstCursor,frameCount:events.length,rawBytes:raw.length,sha256:createHash('sha256').update(data).digest('hex'),
-      data:data.toString('base64')}
+      data:data.toString('base64'),...(encoding==='zstd'&&{encoding})}
   }
   return {artifact:{frameCount:3,decisionCount:1,basePolicy:'playmat-rust-quick'},pages:[
     page(0,[{cursor:0,t:0,kind:'opening',view},
@@ -194,6 +194,8 @@ test('[BOT-LOCAL-AC-002] attaches replay pages once, then serves the verified ga
   assert.equal((await (await f.request(game)).json()).replayAvailable,false)
   f.setStorageAvailable(true)
   assert.equal((await f.request(game+'/replay',f.staff,body)).status,200)
+  await f.db.query('ALTER TABLE bot_local_replays DROP COLUMN encoding')
+  await f.db.query(await readFile(new URL('./bot-tournaments-local-schema.sql',import.meta.url),'utf8'))
   assert.equal((await f.request(game+'/replay',f.staff,body)).status,200)
   assert.equal((await f.request(game+'/replay',f.staff,{...body,artifact:{...body.artifact,basePolicy:'Different'}})).status,409)
   assert.equal(f.pages.size,1,'one object stores the whole game')
@@ -215,6 +217,43 @@ test('[BOT-LOCAL-AC-002] attaches replay pages once, then serves the verified ga
     assert.deepEqual(Buffer.from(await response.arrayBuffer()),Buffer.from(body.pages[index].data,'base64'))
   }
   assert.equal((await f.request(game+'/reproduction')).status,404)
+})
+
+test('[BOT-LOCAL-AC-004] stores bounded Zstd replay pages, while omitted encoding remains gzip', {skip:!databaseUrl}, async t=>{
+  const f=await fixture(t)
+  const input=localTournament()
+  const {tournamentId}=await (await f.request(tournaments+'/import',f.staff,input)).json()
+  const game=`${tournaments}/${tournamentId}/games/${input.rounds[0].matches[0].id}-g1`
+  const replay=localReplay('zstd')
+  const expected=localReplay()
+  for (const invalid of [
+    [replay.pages[0],expected.pages[1]],
+    [{...replay.pages[0],rawBytes:10},replay.pages[1]],
+    [{...replay.pages[0],rawBytes:replay.pages[0].rawBytes+1},replay.pages[1]],
+    [{...expected.pages[0],rawBytes:10},expected.pages[1]],
+    [{...replay.pages[0],encoding:'zip'},replay.pages[1]],
+    [{...expected.pages[0],encoding:'zstd'},replay.pages[1]],
+  ]) {
+    const response=await f.request(game+'/replay',f.staff,{...replay,pages:invalid})
+    assert.equal(response.status,400)
+    assert.doesNotMatch(await response.text(),/[A-Za-z0-9+/]{80,}/)
+  }
+  assert.equal(f.pages.size,0)
+  assert.equal((await f.request(game+'/replay',f.staff,replay)).status,200)
+  assert.equal((await f.request(game+'/replay',f.staff,replay)).status,200)
+  assert.equal(f.pages.size,1)
+  const manifest=await (await f.request(game)).json()
+  assert.equal(manifest.artifact.encoding,'zstd')
+  for (const [index,{artifact}] of manifest.pages.entries()) {
+    assert.equal(artifact.encoding,'zstd')
+    const response=await f.request(artifact.downloadUrl)
+    assert.equal(response.status,200)
+    assert.equal(response.headers.get('content-type'),'application/zstd')
+    const bytes=Buffer.from(await response.arrayBuffer())
+    assert.equal(createHash('sha256').update(bytes).digest('hex'),artifact.sha256)
+    assert.equal(zstdDecompressSync(bytes).length,artifact.rawBytes)
+    assert.deepEqual(bytes,Buffer.from(replay.pages[index].data,'base64'))
+  }
 })
 
 test('[BOT-LOCAL-AC-003] six local rounds preserve frozen decks, final winners and game win-rate cohorts', {skip:!databaseUrl}, async t=>{

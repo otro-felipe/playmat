@@ -100,7 +100,7 @@ async function pairingRows(db,tournamentIds,round=null) {
 const gameQuery = `SELECT m.id,m.round_number,m.match_number,m.ordinal,g.number,g.winner,g.turns,g.start_seat,
   a.id AS a_id,a.name AS a_name,a.archetype AS a_archetype,va.version_id AS a_version,
   b.id AS b_id,b.name AS b_name,b.archetype AS b_archetype,vb.version_id AS b_version,
-  r.frame_count,r.decision_count,r.base_policy
+  r.frame_count,r.decision_count,r.base_policy,r.encoding
   FROM bot_local_series m JOIN bot_local_games g ON (g.tournament_id,g.series_id)=(m.tournament_id,m.id)
   JOIN ruleset_bots a ON a.id=m.bot_a JOIN ruleset_bots b ON b.id=m.bot_b
   LEFT JOIN bot_local_round_versions va ON (va.tournament_id,va.round_number,va.bot_id)=(m.tournament_id,m.round_number,m.bot_a)
@@ -115,11 +115,11 @@ function gameSummary(row) {
     result:{winner,turns,startSeat:start_seat,sideboardPlans:null}}
 }
 
-function pageSummary(tournamentId,gameId,row) {
+function pageSummary(tournamentId,gameId,row,encoding) {
   const path = `/api/playtesting/bot-tournaments/${tournamentId}/games/${gameId}/pages/${row.page_number}`
   const query = '?sha256='+row.sha256
   return {pageNumber:row.page_number,artifact:{url:path+query,downloadUrl:path+'/download'+query,
-    encoding:'gzip',sha256:row.sha256,bytes:row.bytes,rawBytes:row.raw_bytes,
+    encoding,sha256:row.sha256,bytes:row.bytes,rawBytes:row.raw_bytes,
     firstCursor:row.first_cursor,frameCount:row.frame_count}}
 }
 
@@ -181,8 +181,8 @@ export function createLocalBotTournaments(pool,store) {
         } catch { throw unavailable() }
         const {frameCount,decisionCount,basePolicy} = packed.artifact
         await db.query(`INSERT INTO bot_local_replays(tournament_id,series_id,game_number,
-          object_key,content_digest,frame_count,decision_count,base_policy) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-          [...coordinates,key,packed.digest,frameCount,decisionCount,basePolicy])
+          object_key,content_digest,frame_count,decision_count,base_policy,encoding) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          [...coordinates,key,packed.digest,frameCount,decisionCount,basePolicy,packed.encoding])
         const {pages} = packed
         await db.query(`INSERT INTO bot_local_replay_pages(tournament_id,series_id,game_number,page_number,
           byte_offset,bytes,raw_bytes,sha256,first_cursor,frame_count)
@@ -279,20 +279,21 @@ export function createLocalBotTournaments(pool,store) {
     if (!summary.replayAvailable) return {...summary,artifact:null,pages:[]}
     const {rows:pages} = await pool.query(`SELECT * FROM bot_local_replay_pages
       WHERE tournament_id=$1 AND series_id=$2 AND game_number=$3 ORDER BY page_number`,args)
-    return {...summary,artifact:{version:1,encoding:'gzip',gameId,engineRevision:row.engine_revision,pageCount:pages.length,
+    return {...summary,artifact:{version:1,encoding:game.encoding,gameId,engineRevision:row.engine_revision,pageCount:pages.length,
       frameCount:game.frame_count,decisionCount:game.decision_count,basePolicy:game.base_policy},
-    pages:pages.map(page=>pageSummary(row.id,gameId,page))}
+    pages:pages.map(page=>pageSummary(row.id,gameId,page,game.encoding))}
   }
 
   async function getGamePage(tournamentId,gameId,page,sha256) {
     const {jobId,gameNumber} = decodeGameId(gameId)
     if (!integer(page,0,999)) throw notFound('Replay page')
-    const {rows:[record]} = await pool.query(`SELECT p.*,r.object_key FROM bot_local_replay_pages p JOIN bot_local_replays r
+    const {rows:[record]} = await pool.query(`SELECT p.*,r.object_key,r.encoding FROM bot_local_replay_pages p JOIN bot_local_replays r
       USING(tournament_id,series_id,game_number)
       WHERE p.tournament_id=$1 AND p.series_id=$2 AND p.game_number=$3 AND p.page_number=$4
         AND ($5::text IS NULL OR p.sha256=$5)`,[tournamentId,jobId,gameNumber,page,sha256])
     if (!record) throw notFound('Replay page')
-    return {...pageSummary(tournamentId,gameId,record),objectKey:record.object_key,range:{offset:record.byte_offset,bytes:record.bytes}}
+    return {...pageSummary(tournamentId,gameId,record,record.encoding),objectKey:record.object_key,
+      range:{offset:record.byte_offset,bytes:record.bytes}}
   }
 
   return {importTournament,attachReplay,listTournaments,findTournament,getTournament,getRound,getRoundGames,getGame,getGamePage,
