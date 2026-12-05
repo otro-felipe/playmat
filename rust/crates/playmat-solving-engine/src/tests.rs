@@ -3064,6 +3064,15 @@ fn manabase_keeps_black_duals_distinct_and_reports_colorless_restrictions_and_om
         {"mana":[0,0,2,0,0,0],"restriction":"land_ability"},
     ]));
 
+    game.player_mut(0).life = 1;
+    let low_life = trace.observe(&game, 0).map_or(with_citadel, |obs| serde_json::to_value(obs).unwrap());
+    assert_eq!(low_life["sources"][3]["options"], json!([
+        {"mana":[0,0,0,0,0,1],"restriction":"unrestricted"},
+    ]), "the free activation survives, the lethal colored activations do not qualify");
+    assert_eq!(low_life["unsupported_sources"], json!(["Sulfurous Springs"]));
+    assert_eq!(low_life["coverage"], "partial");
+    game.player_mut(0).life = 20;
+
     game.player_mut(0).conditional_pool.push((Mana::of(Color::R, 1), village, 2));
     add(&mut game, "Fabled Passage");
     let partial = serde_json::to_value(trace.observe(&game, 0)).unwrap();

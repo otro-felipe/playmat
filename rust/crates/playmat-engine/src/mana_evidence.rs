@@ -48,7 +48,8 @@ pub fn mana_production(game: &Game, seat: Seat) -> ManaProduction {
             life_incidental(game, seat, *source, &game.obj(*source).def.abilities[*index])
         }).max().unwrap_or(0)
     }).sum();
-    let allow_life_costs = game.player(seat).life >= life_required;
+    let allow_life_costs = game.player(seat).life > life_required;
+    let allow_life_damage = allow_life_costs && !cards::any_replacement(game, cards::EventType::DamagePlayer);
 
     for (source, abilities) in available {
         let mut options = Vec::new();
@@ -64,7 +65,7 @@ pub fn mana_production(game: &Game, seat: Seat) -> ManaProduction {
                 result.unsupported.push(source);
                 continue;
             };
-            if !ability.taps_source() || !independent_costs(ability, allow_life_costs) {
+            if !ability.taps_source() || !independent_costs(ability, allow_life_costs, allow_life_damage) {
                 result.unsupported.push(source);
                 continue;
             }
@@ -133,8 +134,8 @@ fn life_incidental(game: &Game, seat: Seat, source: ObjId, ability: &AbilityDef)
     costs + damage
 }
 
-fn independent_costs(ability: &AbilityDef, allow_life_costs: bool) -> bool {
-    ability.mana_effects().iter().all(|effect| matches!(effect, EffectDef::DamageControllerEffect { .. }))
+fn independent_costs(ability: &AbilityDef, allow_life_costs: bool, allow_life_damage: bool) -> bool {
+    ability.mana_effects().iter().all(|effect| allow_life_damage && matches!(effect, EffectDef::DamageControllerEffect { .. }))
         && ability.mana_costs().iter().all(|cost| allow_life_costs && matches!(cost, CostDef::PayLifeCost { .. }))
 }
 
