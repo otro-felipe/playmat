@@ -681,6 +681,13 @@ pub struct CreaturePowerPayment {
     pub remaining: i32,
 }
 
+/// The life payment offered as a permanent enters tapped unless its controller pays.
+#[derive(Clone, Copy, Debug)]
+pub struct EnterUntappedPayment {
+    pub source: ObjId,
+    pub life: i32,
+}
+
 /// Cards a player looked at while an object resolves (`GameState.lookedAt`, `Player.lookAtCards`): who looked, the
 /// source and its zone change count (in the title unless `bare`: Mishra's Bauble's is its id name alone), the cards
 #[derive(Clone, Debug)]
@@ -1218,6 +1225,7 @@ pub struct Game {
     /// a card entering the battlefield from a hand while its as-enters choices are asked: Java moves it after
     /// them, so it's still in the hand, at this index (`ZonesHandler.moveCard`)
     pub entering_from_hand: Option<(ObjId, Seat, usize)>,
+    pub enter_untapped_payment: Option<EnterUntappedPayment>,
     /// decision logs name exiled cards in the order the cards were created (`DecisionLog.setStartOrder`), not the
     /// order they were exiled
     pub exile_by_creation: bool,
@@ -1687,6 +1695,7 @@ impl Game {
             checking_item: None,
             moding: None,
             entering_from_hand: None,
+            enter_untapped_payment: None,
             exile_by_creation: false,
             creature_died: false,
             creatures_died: 0,

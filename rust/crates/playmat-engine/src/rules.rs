@@ -9,8 +9,8 @@ use crate::card::{
 use crate::decide::{Answer, Decider, Query};
 use crate::log;
 use crate::state::{
-    Boost, CreaturePowerPayment, CreaturePowerPaymentKind, Delayed, EventKind, Game, GameEvent, Grant, ObjId,
-    Requirement, RequirementKind, RevealedHandChoice, Seat, StackItem, Step, Target, TriggerCause, Zone,
+    Boost, CreaturePowerPayment, CreaturePowerPaymentKind, Delayed, EnterUntappedPayment, EventKind, Game, GameEvent,
+    Grant, ObjId, Requirement, RequirementKind, RevealedHandChoice, Seat, StackItem, Step, Target, TriggerCause, Zone,
 };
 use std::sync::Arc;
 
@@ -21876,7 +21876,10 @@ fn enter_battlefield_now(game: &mut Game, d: &mut dyn Decider, id: ObjId, contro
                             message: format!("pay {} life? (otherwise {} becomes tapped)", life, def.name),
                         };
                         loop {
-                            match ask(game, d, controller, &q) {
+                            let previous = game.enter_untapped_payment.replace(EnterUntappedPayment { source: id, life: *life });
+                            let answer = ask(game, d, controller, &q);
+                            game.enter_untapped_payment = previous;
+                            match answer {
                                 Answer::Bool(b) => break b,
                                 Answer::Stop => return,
                                 _ => {}

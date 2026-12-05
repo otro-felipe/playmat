@@ -191,6 +191,8 @@ pub struct Observation {
     pub battlefield: Vec<PublicCard>,
     pub graveyard: Vec<PublicCard>,
     pub source_card: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enter_untapped_life: Option<i32>,
     pub seen_opponent: Vec<String>,
     pub revealed_opponent: Vec<String>,
     pub opponent_archetype: Option<String>,
@@ -216,7 +218,15 @@ impl Observation {
         let opponent = game.opponent(seat);
         let player = game.player(seat);
         let other = game.player(opponent);
-        let source = match query {
+        let entry_payment = game
+            .enter_untapped_payment
+            .filter(|payment| {
+                matches!(query, Some(Query::YesNo { .. })) && game.obj(payment.source).controller == seat
+            })
+            .and_then(|payment| {
+                visible_name(game, seat, payment.source).map(|name| (name, payment.life))
+            });
+        let source = entry_payment.map(|(name, _)| name.to_string()).or_else(|| match query {
             Some(Query::ChooseAbility { source, .. }) => {
                 visible_name(game, seat, *source).map(str::to_string)
             }
@@ -226,7 +236,7 @@ impl Observation {
                 .as_ref()
                 .or_else(|| game.stack.last())
                 .and_then(|item| PublicCard::stack(game, seat, item).card),
-        };
+        });
         Self {
             step: if pregame {
                 "PREGAME"
@@ -267,6 +277,7 @@ impl Observation {
                 .map(|object| PublicCard::object(game, seat, *object))
                 .collect(),
             source_card: source,
+            enter_untapped_life: entry_payment.map(|(_, life)| life),
             seen_opponent: played.keys().cloned().collect(),
             revealed_opponent: revealed.keys().cloned().collect(),
             opponent_archetype: None,

@@ -117,6 +117,29 @@ fn simulate(data: serde_json::Value) -> serde_json::Value {
 }
 
 #[test]
+fn a_ruleset_can_decline_paying_life_for_a_shockland() {
+    let mut request = game_request(vec![rule(
+        "save-life", "yes_no", 100,
+        json!({"source_card":"Steam Vents","enter_untapped_life":2}),
+        json!({"type":"choose","value":false}),
+    )]);
+    request["turn_cap"] = json!(1);
+    request["decks"][0]["main"] = json!({"Steam Vents":60});
+    let result = simulate(request);
+    let rows = result["decisions"].as_array().unwrap();
+    let prompt = rows.iter().position(|row| row["seat"] == 0 && row["decision"] == "yes_no")
+        .expect("Steam Vents offered its entry payment");
+    assert_eq!(rows[prompt]["observation"]["source_card"], "Steam Vents");
+    assert_eq!(rows[prompt]["observation"]["enter_untapped_life"], 2);
+    assert_eq!(rows[prompt]["rule_id"], "save-life");
+    assert_eq!(rows[prompt]["chosen"]["value"], false);
+    assert_eq!(rows[prompt + 1]["observation"]["own_life"], 20);
+    assert!(rows[prompt + 1]["observation"]["battlefield"].as_array().unwrap().iter()
+        .any(|card| card["card"] == "Steam Vents" && card["tapped"] == true));
+    assert!(rows[prompt + 1]["observation"].get("enter_untapped_life").is_none());
+}
+
+#[test]
 fn extinction_event_chooses_even_and_preserves_the_odd_creatures() {
     let main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true});
     let side_creature = |side: &str, parity: &str, bounds: serde_json::Value| {
@@ -157,6 +180,7 @@ fn extinction_event_chooses_even_and_preserves_the_odd_creatures() {
     let rows = result["decisions"].as_array().unwrap();
     let index = rows.iter().position(|row| row["rule_id"] == "even").expect("the test reaches the parity choice");
     assert_eq!(rows[index]["chosen"]["value"], false);
+    assert!(rows[index]["observation"].get("enter_untapped_life").is_none());
     let afterward = &rows[index + 1]["observation"]["battlefield"].as_array().unwrap();
     assert!(afterward.iter().any(|card| card["card"] == "Monastery Swiftspear"));
     assert!(afterward.iter().any(|card| matches!(card["card"].as_str(), Some("Graveyard Trespasser" | "Graveyard Glutton"))));

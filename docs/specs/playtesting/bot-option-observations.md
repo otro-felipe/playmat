@@ -15,6 +15,12 @@ A face-down battlefield candidate has the characteristics publicly visible on th
 
 The underlying case came from the first Pioneer practice round, game `b36dd0ad-d818-4273-9388-f436d361a77b-g1`, decision 385.
 
+## BOT-OBS-AC-003 — Identify the life payment to enter untapped
+
+The yes/no prompt for a permanent entering tapped unless its controller pays life exposes the visible `source_card` and the exact positive cost in `enter_untapped_life`. A ruleset can match both and decline payment. Unrelated yes/no prompts omit the new field. The engine still offers and resolves the underlying choice.
+
+`a_ruleset_can_decline_paying_life_for_a_shockland` in `rust/crates/playmat-solving-engine/src/tests.rs` uses Steam Vents. The Extinction Event test covers the unrelated yes/no control. The worker replay suite checks that the public decision card retains this context in the archived artifact.
+
 ## BOT-AC-008 — The quick policy pays the remaining crew or saddle power
 
 The engine supplies the effective power still owed when asking a seat to select creatures for Crew or Saddle. The quick policy ends the selection once the cost is covered. It prefers a single available creature with the smallest sufficient contribution and considers effective power and toughness-based replacements. A human decision can continue tapping eligible creatures after reaching the required power.

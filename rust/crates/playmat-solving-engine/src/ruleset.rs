@@ -179,6 +179,7 @@ pub struct Condition {
     stack_empty: Option<bool>,
     stack_top: Option<CardFilter>,
     source_card: Option<String>,
+    enter_untapped_life: Option<i32>,
     opponent_has_played: Option<CardFilter>,
     opponent_has_revealed: Option<CardFilter>,
     opponent_is_archetype: Option<String>,
@@ -193,6 +194,9 @@ impl Condition {
             if playmat_engine::state::Step::parse(step).is_none() && step != "PREGAME" {
                 return Err(format!("unknown engine step '{step}'"));
             }
+        }
+        if self.enter_untapped_life.is_some_and(|life| life <= 0) {
+            return Err("enter_untapped_life must be positive".into());
         }
         for nested in self
             .all
@@ -275,6 +279,9 @@ impl Condition {
                 .source_card
                 .as_ref()
                 .is_none_or(|name| view.source_card.as_ref() == Some(name))
+            && self
+                .enter_untapped_life
+                .is_none_or(|life| view.enter_untapped_life == Some(life))
             && self
                 .opponent_has_played
                 .as_ref()

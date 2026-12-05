@@ -75,3 +75,17 @@ test('[BT-W-006] finishing also persists any traced choice lacking a visible rep
   assert.equal(replay.summary.decisionCount, 1)
   assert.deepEqual(recorded.decisions, [{ ...decision, id: 1 }])
 })
+
+test('the public replay card retains an entry life payment and its source', async () => {
+  let recorded
+  await collectReplay([
+    frame(0, 'opening'), { native_decision: {
+      ...decision, id: 1, decision: 'yes_no', chosen: { id: 'o2', type: 'boolean', value: false },
+      observation: { source_card: 'Steam Vents', enter_untapped_life: 2, own_hand: ['Mountain'] },
+    } }, frame(1, 'decision', 1), frame(2, 'final'), { status: 'complete', decision_count: 1 },
+  ], { bots, async savePage(_n, _m, bytes) { recorded = JSON.parse(zstdDecompressSync(bytes)) } })
+  const { context } = recorded.events[1].decision
+  assert.equal(context.source_card, 'Steam Vents')
+  assert.equal(context.enter_untapped_life, 2)
+  assert.equal(Object.hasOwn(context, 'own_hand'), false)
+})
