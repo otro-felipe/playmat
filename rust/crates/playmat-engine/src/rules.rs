@@ -3684,6 +3684,24 @@ fn options_pay(options: &[Vec<Mana>], cost: &ManaCost) -> bool {
     used.iter().filter(|u| !**u).count() as u32 >= cost.generic
 }
 
+fn direct_single_mana(ability: &AbilityDef, mana: &Mana) -> bool {
+    mana.total() == 1
+        && ability.taps_source()
+        && ability.mana_effects().is_empty()
+        && ability.mana_costs().is_empty()
+        && matches!(
+            ability,
+            AbilityDef::WhiteManaAbility { .. }
+                | AbilityDef::BlueManaAbility { .. }
+                | AbilityDef::BlackManaAbility { .. }
+                | AbilityDef::RedManaAbility { .. }
+                | AbilityDef::GreenManaAbility { .. }
+                | AbilityDef::ColorlessManaAbility { two_if_exiled: false, any_color_with: None, .. }
+                | AbilityDef::ColoredManaAbility { creature_spell_haste: false, .. }
+                | AbilityDef::ActivateIfConditionManaAbility { .. }
+        )
+}
+
 /// An offered alternative to `preferred` that leaves a complete assignment on distinct lands.
 /// Returning None keeps the existing decision, including payments outside this fixed-mana model.
 pub fn mana_ability_reserving_colors(
@@ -3709,24 +3727,7 @@ pub fn mana_ability_reserving_colors(
     let mut lands = mana_sources_with_kinds(game, seat);
     lands.retain_mut(|(id, abilities)| {
         let def = &game.obj(*id).def;
-        abilities.retain(|(i, mana, _)| {
-            let ability = &def.abilities[*i];
-            mana.total() == 1
-                && ability.taps_source()
-                && ability.mana_effects().is_empty()
-                && ability.mana_costs().is_empty()
-                && matches!(
-                    ability,
-                    AbilityDef::WhiteManaAbility { .. }
-                        | AbilityDef::BlueManaAbility { .. }
-                        | AbilityDef::BlackManaAbility { .. }
-                        | AbilityDef::RedManaAbility { .. }
-                        | AbilityDef::GreenManaAbility { .. }
-                        | AbilityDef::ColorlessManaAbility { two_if_exiled: false, any_color_with: None, .. }
-                        | AbilityDef::ColoredManaAbility { creature_spell_haste: false, .. }
-                        | AbilityDef::ActivateIfConditionManaAbility { .. }
-                )
-        });
+        abilities.retain(|(i, mana, _)| direct_single_mana(&def.abilities[*i], mana));
         game.has_type(*id, CardType::Land) && !game.has_type(*id, CardType::Creature) && !abilities.is_empty()
     });
     // Limit work on the quick path. The general payer remains responsible for complex cases.
@@ -5572,7 +5573,10 @@ fn cast_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, free
                 if available.is_empty() {
                     break;
                 }
-                match ask(game, d, seat, &Query::ChooseMode { modes: available.clone() }) {
+                let previous = game.spell_mode_payment.replace((id, cost.clone()));
+                let answer = ask(game, d, seat, &Query::ChooseMode { modes: available.clone() });
+                game.spell_mode_payment = previous;
+                match answer {
                     Answer::Mode(k) if available.contains(&k) => {
                         modes.push(k);
                         // (the spell shows the modes chosen so far while the next is asked)
@@ -6467,6 +6471,68 @@ fn choose_targets(
     cancellable: bool,
 ) -> bool {
     choose_targets_of_modes(game, d, seat, defs, &[], source, rule, cancellable)
+}
+
+/// Whether the mana for an offered tier can be paid with distinct, directly usable sources.
+/// Unknown estimates are omitted when additional choices can change the payment.
+pub fn spell_mode_mana_affordable(game: &Game, seat: Seat, source: ObjId, mode: usize) -> Option<bool> {
+    let (spell, base) = game.spell_mode_payment.as_ref()?;
+    let def = &game.obj(source).def;
+    let selected = def.spell.modes.get(mode)?;
+    if *spell != source
+        || (def.spell.min_modes, def.spell.max_modes) != (1, 1)
+        || def.spell.more_modes.is_some()
+        || !selected.targets.is_empty()
+        || !def.spell.costs.is_empty()
+        || !def.abilities.iter().any(|a| matches!(a, AbilityDef::TieredAbility { .. }))
+        || game.pool_mode(seat).0
+        || game.player(seat).mana_pool.total() > 0
+        || !game.player(seat).conditional_pool.is_empty()
+        || cards::any_replacement(game, cards::EventType::TappedForMana)
+    {
+        return None;
+    }
+    let additional = ManaCost::parse(selected.cost.as_deref()?).ok()?;
+    let cost = modified_cost(game, seat, source, base.plus(&additional));
+    let pips = cost.colored.iter().sum::<u32>() + cost.colorless;
+    if pips > 3 || cost.x != 0 || cost.mana_value() != pips + cost.generic || cost.phyrexian.iter().any(|n| *n > 0) {
+        return None;
+    }
+    let mut optional_life = false;
+    let of = cards::CostCx { seat, card: source, face: def, ability: None };
+    cards::each_static(game, &mut |hook, cx, _| {
+        if let cards::Hook::Cost(m) = hook {
+            optional_life |= matches!(m.kind, cards::CostKind::MayPayLife(_)) && (m.applies)(game, cx, &of);
+        }
+    });
+
+    let previous = game.paying_for.replace(Some(source));
+    let sources = mana_sources(game, seat);
+    let other_payment = !special_mana_actions(game, seat, &cost).is_empty();
+    game.paying_for.set(previous);
+    let mut options = Vec::new();
+    let mut uncertain = optional_life || other_payment;
+    for (id, abilities) in sources {
+        let mut choices = Vec::new();
+        for (index, mana) in abilities {
+            let ability = &game.obj(id).def.abilities[index];
+            if direct_single_mana(ability, &mana) && tap_for_mana_extra(game, seat, id, &[mana]).is_empty() {
+                choices.push(mana);
+            } else {
+                uncertain = true;
+            }
+        }
+        if !choices.is_empty() {
+            options.push(choices);
+        }
+    }
+    if cost.mana_value() as usize <= options.len() && options_pay(&options, &cost) {
+        Some(true)
+    } else if uncertain {
+        None
+    } else {
+        Some(false)
+    }
 }
 
 /// A stack item's mode list for a modal ability put on the stack with none chosen ("choose up to one", none): it

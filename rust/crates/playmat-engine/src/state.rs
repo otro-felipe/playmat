@@ -1161,6 +1161,8 @@ pub struct Game {
     pub paying_mana: bool,
     /// The cost remaining while the decider is choosing among a source's mana abilities.
     pub mana_ability_payment: Option<ManaCost>,
+    /// The spell and its mana cost before adding its modes, while its mode choice is open.
+    pub spell_mode_payment: Option<(ObjId, ManaCost)>,
     /// while a library is searched (`TargetCardInLibrary.choose`): the whole library as the client is shown it,
     /// sorted by name, and the cards chosen so far. The question's cards are the ones that can still be picked
     /// (Java's `possibleTargets`).
@@ -1667,6 +1669,7 @@ impl Game {
             special_mana: false,
             paying_mana: false,
             mana_ability_payment: None,
+            spell_mode_payment: None,
             searching: None,
             revealed_hand_choice: None,
             creature_power_payment: None,

@@ -87,6 +87,8 @@ export default {
   'botCup.actionSource': 'Engine decision',
   'botCup.baseExplanation': 'The base policy chose this action when no custom rule selected one.',
   'botCup.possibleActions': 'Available actions',
+  'botCup.manaAvailable': 'Mana available',
+  'botCup.insufficientMana': 'Insufficient mana',
   'botCup.sourceCard': 'Source card',
   'botCup.profile': 'Opponent archetype',
   'botCup.target': 'Target',

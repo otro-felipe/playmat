@@ -423,6 +423,22 @@ impl CardFilter {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ModeFilter {
+    text: Option<String>,
+    additional_mana_cost: Option<String>,
+    mana_affordable: Option<bool>,
+}
+
+impl ModeFilter {
+    fn matches(&self, mode: &crate::observation::ModeView) -> bool {
+        self.text.as_ref().is_none_or(|text| mode.text.as_ref() == Some(text))
+            && self.additional_mana_cost.as_ref().is_none_or(|cost| mode.additional_mana_cost.as_ref() == Some(cost))
+            && self.mana_affordable.is_none_or(|affordable| mode.mana_affordable == Some(affordable))
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Selector {
@@ -436,6 +452,7 @@ pub struct Selector {
     pub index: Option<usize>,
     pub value: Option<serde_json::Value>,
     pub battlefield: Option<CardFilter>,
+    mode: Option<ModeFilter>,
 }
 
 impl Selector {
@@ -444,6 +461,7 @@ impl Selector {
             && self.battlefield.as_ref().is_none_or(|filter| {
                 option.battlefield.as_ref().is_some_and(|card| filter.matches(card))
             })
+            && self.mode.as_ref().is_none_or(|filter| option.mode.as_ref().is_some_and(|mode| filter.matches(mode)))
             && self
                 .card
                 .as_ref()
@@ -481,6 +499,7 @@ pub struct Response {
     index: Option<usize>,
     value: Option<serde_json::Value>,
     battlefield: Option<CardFilter>,
+    mode: Option<ModeFilter>,
     option_id: Option<String>,
     pick: Option<String>,
 }
@@ -509,6 +528,7 @@ impl Response {
             && self.index.is_none()
             && self.value.is_none()
             && self.battlefield.is_none()
+            && self.mode.is_none()
             && self.option_id.is_none()
             && self.pick.is_none()
         {
@@ -539,6 +559,7 @@ impl Response {
             index: self.index,
             value: self.value.clone(),
             battlefield: self.battlefield.clone(),
+            mode: self.mode.clone(),
         };
         options
             .into_iter()

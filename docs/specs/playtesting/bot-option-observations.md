@@ -27,6 +27,12 @@ The yes/no prompt for a permanent entering tapped unless its controller pays lif
 
 `a_ruleset_can_decline_paying_life_for_a_shockland` in `rust/crates/playmat-solving-engine/src/tests.rs` uses Steam Vents. The Extinction Event test covers the unrelated yes/no control. The worker replay suite checks that the public decision card retains this context in the archived artifact.
 
+## BOT-OBS-AC-004 — Choose a tier using its mana evidence
+
+Offered mode choices can carry the visible rules text and printed additional mana cost in `mode`. For a single-tier spell, the engine can also report whether distinct directly usable mana sources cover its effective casting cost. If float, a conditional ability or another payment mechanic makes the answer uncertain, the field is omitted. These observations do not alter the offered choices. Rulesets can match the nested fields in `has_option` and in a `choose` response. Replay pages retain the exact observed fields for both the selected mode and the alternatives.
+
+`fire_magic_uses_fira_against_two_creatures_only_when_the_full_cost_is_payable` covers the three Fire Magic choices against two 1/2 creatures. It verifies the chosen mode and actual resolution with one, two and three mountains. The worker replay suite verifies that the stored frame preserves the selected mode and payment evidence. The original case came from the first Pioneer practice round, game `d5c664ea-7644-460c-8ecb-b64097901cd8-g2`, decisions 938–940.
+
 ## BOT-AC-008 — The quick policy pays the remaining crew or saddle power
 
 The engine supplies the effective power still owed when asking a seat to select creatures for Crew or Saddle. The quick policy ends the selection once the cost is covered. It prefers a single available creature with the smallest sufficient contribution and considers effective power and toughness-based replacements. A human decision can continue tapping eligible creatures after reaching the required power.

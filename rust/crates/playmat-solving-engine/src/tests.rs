@@ -848,6 +848,65 @@ fn fatal_push_destroys_a_three_mana_creature_only_with_revolt() {
 }
 
 #[test]
+fn fire_magic_uses_fira_against_two_creatures_only_when_the_full_cost_is_payable() {
+    let main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true});
+    let count = |controller: &str, card: &str, bound: &str, amount: u8| {
+        json!({"battlefield_count":{"filter":{"controller":controller,"card":card},(bound):amount}})
+    };
+    let play = |card: &str| json!({"type":"choose","card":card,"zone":"hand","pick":"first"});
+    let keep = rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"}));
+    let pass = rule("pass", "priority", 1, json!({}), json!({"type":"pass"}));
+    let creature = "Soul-Scar Mage";
+    for lands in [1, 2, 3] {
+        let mut request = game_request(vec![
+            keep.clone(),
+            rule("land", "priority", 200, json!({"all":[main,count("self","Mountain","at_most",lands-1)]}), play("Mountain")),
+            rule("cast", "priority", 100, json!({"all":[main,count("self","Mountain","at_least",lands),count("opponent",creature,"at_least",2)]}), play("Fire Magic")),
+            rule("fira", "mode", 100,
+                json!({"source_card":"Fire Magic","has_option":{"mode":{"additional_mana_cost":"{2}","mana_affordable":true}}}),
+                json!({"type":"choose","mode":{"additional_mana_cost":"{2}","mana_affordable":true}})),
+            pass.clone(),
+        ]);
+        request["first"] = json!(1);
+        request["turn_cap"] = json!(8);
+        request["decks"][0]["main"] = json!({"Mountain":30,"Fire Magic":30});
+        request["decks"][1]["main"] = json!({"Mountain":30,(creature):30});
+        request["rulesets"][1]["rules"] = json!([
+            keep.clone(),
+            rule("land", "priority", 200, main.clone(), play("Mountain")),
+            rule("develop", "priority", 100,
+                json!({"all":[main,count("self",creature,"at_most",1)]}), play(creature)),
+            rule("hold", "attackers", 100, json!({}), json!({"type":"done"})),
+            pass.clone(),
+        ]);
+        let result = simulate(request);
+        let decisions = result["decisions"].as_array().unwrap();
+        let index = decisions.iter().position(|d| {
+            d["seat"] == 0 && d["decision"] == "mode" && d["observation"]["source_card"] == "Fire Magic"
+        }).expect("Fire Magic offers modes with the same two threats");
+        let prompt = &decisions[index];
+        let options = prompt["options"].as_array().unwrap();
+        assert_eq!(options.len(), 3, "affordability does not change the engine's choices");
+        for (index, cost) in ["{0}", "{2}", "{5}"].iter().enumerate() {
+            let mode = &options[index]["mode"];
+            assert_eq!(mode["additional_mana_cost"], *cost);
+            assert_eq!(mode["mana_affordable"], [true, lands == 3, false][index]);
+            assert!(mode["text"].as_str().unwrap().contains(&format!("{} damage", index+1)));
+        }
+        assert_eq!(prompt["chosen"]["index"], if lands == 3 { 1 } else { 0 });
+        assert_eq!(prompt["fallback"], lands < 3);
+        let resolved = decisions[index+1..].iter().find(|d| {
+            d["seat"] == 0 && d["turn"] == prompt["turn"] && d["decision"] == "priority"
+                && d["observation"]["stack"].as_array().is_some_and(Vec::is_empty)
+        }).expect("the chosen mode is paid and resolves");
+        let in_zone = |zone: &str| resolved["observation"][zone].as_array().unwrap()
+            .iter().filter(|c| c["card"] == creature && c["controller"] == "opponent").count();
+        assert_eq!(in_zone("battlefield"), if lands == 3 { 0 } else { 2 });
+        assert_eq!(in_zone("graveyard"), if lands == 3 { 2 } else { 0 });
+    }
+}
+
+#[test]
 fn real_burn_target_displays_its_own_spell_and_selects_the_opponent() {
     let mut request = game_request(vec![
         rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),

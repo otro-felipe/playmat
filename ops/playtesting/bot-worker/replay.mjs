@@ -11,6 +11,8 @@ const htmlEscape = value => String(value).replace(/[&<>"']/g, character => ({
 }[character]))
 
 function choiceLabel(choice = {}) {
+  if (choice.mode?.text || choice.mode?.additional_mana_cost)
+    return [choice.mode.text, choice.mode.additional_mana_cost].filter(Boolean).join(' · ')
   return choice.card ?? choice.player
     ?? (choice.value == null ? choice.type : `${choice.type} · ${choice.value}`)
     ?? '—'

@@ -213,7 +213,14 @@ export function DecisionCard({ decision, basePolicy }: { decision?: BotDecision;
     {!!decision.options?.length && <details>
       <summary>{t('botCup.possibleActions')} <small>{decision.options.length}</small></summary>
       <ul>{decision.options.map((option, index) => <li key={`${option.id ?? ''}:${index}`}>
-        {option.card ? <CardPreviewName card={{ name: option.card }} /> : option.player ?? option.value ?? option.type ?? option.id}
+        {option.mode ? <RuleText cards={cards} text={[
+          option.mode.text ?? option.type,
+          option.mode.additional_mana_cost,
+          option.mode.mana_affordable === undefined ? undefined
+            : t(option.mode.mana_affordable ? 'botCup.manaAvailable' : 'botCup.insufficientMana'),
+        ].filter(Boolean).join(' · ')} />
+          : option.card ? <CardPreviewName card={{ name: option.card }} />
+          : option.player ?? option.value ?? option.type ?? option.id}
       </li>)}</ul>
     </details>}
   </section>;

@@ -115,6 +115,26 @@ Compare the offered options and chosen action in the cited page before changing 
 
 Add `--profiles` to review when each seat first inferred its opponent's archetype in game one. The report cites the turn, page and decision where the engine recorded its inference and the public cards that supported it. A declared archetype is excluded from this count. `no_public_inference` means the trace contains profile fields with no qualifying inference. `profile_trace_missing` means the seat has no usable profile fields. `--limit` also caps the number of game-one records returned. Pass `nextProfileOffset` to `--profile-offset` for the next batch under the same filters.
 
+For a `mode` decision, inspect each offered option's `mode.text`, `mode.additional_mana_cost` and `mode.mana_affordable` in the raw decision record. The last field is optional and checks the full effective mana cost. An omitted value means the engine could not establish it from direct sources. To choose Fira when the mana is available, use the following rule.
+
+```json
+{
+  "id": "fire-magic-fira",
+  "title": "Use Fira against two small creatures",
+  "explanation": "Use the payable two-damage mode to clear the opposing creatures.",
+  "decision": "mode",
+  "priority": 100,
+  "when": {
+    "source_card": "Fire Magic",
+    "battlefield_count": {
+      "filter": {"controller": "opponent", "type": "Creature", "toughness_at_most": 2},
+      "at_least": 2
+    }
+  },
+  "then": {"type": "choose", "mode": {"additional_mana_cost": "{2}", "mana_affordable": true}}
+}
+```
+
 ## Reproduce a decision locally
 
 When a round finishes, call `get_bot_tournament_game_reproduction` with its official game ID.

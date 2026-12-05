@@ -312,6 +312,16 @@ pub fn hand_names(game: &Game, seat: Seat) -> Vec<String> {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct ModeView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub additional_mana_cost: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mana_affordable: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct OptionView {
     pub id: String,
     #[serde(rename = "type")]
@@ -330,6 +340,8 @@ pub struct OptionView {
     pub value: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub battlefield: Option<PublicCard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ModeView>,
     #[serde(skip)]
     pub answer: Answer,
 }
@@ -346,6 +358,7 @@ impl OptionView {
             index: None,
             value: None,
             battlefield: None,
+            mode: None,
             answer,
         };
         match &choice.answer {
@@ -379,12 +392,13 @@ impl OptionView {
                     _ => "yes",
                 };
             }
-            Answer::Mode(index) | Answer::Trigger(index) => {
-                choice.kind = if matches!(choice.answer, Answer::Mode(_)) {
-                    "mode"
-                } else {
-                    "trigger"
-                };
+            Answer::Mode(index) => {
+                choice.kind = "mode";
+                choice.index = Some(*index);
+                choice.mode = visible_mode(game, seat, *index);
+            }
+            Answer::Trigger(index) => {
+                choice.kind = "trigger";
                 choice.index = Some(*index);
             }
             Answer::Int(value) => {
@@ -406,4 +420,21 @@ impl OptionView {
         }
         choice
     }
+}
+
+fn visible_mode(game: &Game, seat: Seat, index: usize) -> Option<ModeView> {
+    let item = game.moding.as_ref().or_else(|| game.stack.last())?;
+    let name = visible_name(game, seat, item.card)?;
+    let text = playmat_engine::view::mode_texts(game, item).get(index).map(|text| text.replace("{this}", name));
+    let additional_mana_cost = if item.ability.is_none() {
+        game.item_def(item).spell.modes.get(index).and_then(|mode| mode.cost.clone())
+    } else {
+        None
+    };
+    let mana_affordable = playmat_engine::rules::spell_mode_mana_affordable(game, seat, item.card, index);
+    (text.is_some() || additional_mana_cost.is_some() || mana_affordable.is_some()).then_some(ModeView {
+        text,
+        additional_mana_cost,
+        mana_affordable,
+    })
 }

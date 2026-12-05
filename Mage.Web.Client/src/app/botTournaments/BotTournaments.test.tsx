@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, test, vi } from 'vitest';
 import { BotTournamentScreen, BotTournamentsScreen } from './BotTournaments';
+import { DecisionCard } from './BotTournamentRules';
 
 const root = '/api/playtesting/bot-tournaments';
 const draft = {
@@ -116,5 +117,20 @@ test('[BOT-WEB-06] publishing a ruleset draft only creates a bot and a version',
   ])).toEqual([
     ['/api/playtesting/ruleset-bots', { name: 'Waste Not', archetype: 'Waste Not' }],
     ['/api/playtesting/ruleset-bots/black/versions', version],
+  ]);
+});
+
+test('the replay distinguishes tiered modes by text, added cost, and recorded affordability', () => {
+  const red = { text: 'Deal 1 damage to each creature.', additional_mana_cost: '{0}', mana_affordable: true };
+  const fira = { text: 'Deal 2 damage to each creature.', additional_mana_cost: '{2}', mana_affordable: false };
+  const firaga = { text: 'Deal 3 damage to each creature.', additional_mana_cost: '{5}' };
+  const view = render(<DecisionCard decision={{ actor: 'Jeskai', kind: 'mode', selected: red.text,
+    options: [red, fira, firaga].map((mode, index) => ({ id: `option-${index + 1}`, type: 'mode', mode })),
+  }} />);
+  fireEvent.click(view.getByText('Available actions'));
+  expect(view.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+    'Deal 1 damage to each creature. · {0} · Mana available',
+    'Deal 2 damage to each creature. · {2} · Insufficient mana',
+    'Deal 3 damage to each creature. · {5}',
   ]);
 });

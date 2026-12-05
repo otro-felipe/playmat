@@ -50,7 +50,10 @@ export type GameDetail = GameSummary & {
   pages: ReplayPage[];
 };
 type Selected = string | { name?: string; label?: string; kind?: string };
-type Option = { id?: string; type?: string; card?: string; player?: string; value?: string | number };
+type Option = {
+  id?: string; type?: string; card?: string; player?: string; value?: string | number;
+  mode?: { text?: string; additional_mana_cost?: string; mana_affordable?: boolean };
+};
 export type BotDecision = {
   id?: number; actor?: string; actor_seat?: number; actor_player_id?: string; source?: string; kind?: string;
   selected?: Selected; chosen?: Option | Option[]; rule_id?: string; title?: string; explanation?: string; rule?: Rule;

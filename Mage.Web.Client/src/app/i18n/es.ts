@@ -94,6 +94,8 @@ const es: Catalog = {
   'botCup.actionSource': 'Decisión del motor',
   'botCup.baseExplanation': 'La política base eligió esta acción cuando ninguna regla del bot propuso una.',
   'botCup.possibleActions': 'Acciones disponibles',
+  'botCup.manaAvailable': 'Maná disponible',
+  'botCup.insufficientMana': 'Maná insuficiente',
   'botCup.sourceCard': 'Carta de origen',
   'botCup.profile': 'Arquetipo rival',
   'botCup.target': 'Objetivo',

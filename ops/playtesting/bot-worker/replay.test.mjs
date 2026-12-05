@@ -211,3 +211,22 @@ test('[BT-W-009] stops the capture on publication failure without uploading a la
   }), /archive unavailable/)
   assert.deepEqual(uploaded, [0, 1])
 })
+
+test('a replay describes the selected tier and preserves the payment evidence', async () => {
+  let recorded
+  const chosen = { id: 'option-2', type: 'mode', index: 1,
+    mode: { text: 'Fire Magic deals 2 damage to each creature.', additional_mana_cost: '{2}', mana_affordable: true } }
+  const optionOutOfReach = { id: 'option-3', type: 'mode', index: 2,
+    mode: { text: 'Fire Magic deals 3 damage to each creature.', additional_mana_cost: '{5}', mana_affordable: false } }
+  await collectReplay([
+    frame(0, 'opening'), { native_decision: {
+      ...decision, id: 1, decision: 'mode', chosen, options: [chosen, optionOutOfReach],
+      observation: { source_card: 'Fire Magic' },
+    } }, frame(1, 'decision', 1), frame(2, 'final'), { status: 'complete', decision_count: 1 },
+  ], { bots, async savePage(_n, _m, bytes) { recorded = JSON.parse(zstdDecompressSync(bytes)) } })
+  const replay = recorded.events[1].decision
+  assert.equal(replay.selected, 'Fire Magic deals 2 damage to each creature. · {2}')
+  assert.equal(replay.context.source_card, 'Fire Magic')
+  assert.deepEqual(replay.chosen, chosen)
+  assert.equal(replay.options[1].mode.mana_affordable, false)
+})
