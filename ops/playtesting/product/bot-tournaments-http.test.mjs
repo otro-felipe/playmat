@@ -93,10 +93,10 @@ test('[BOT-AC-006] exports exact reproduction inputs for a finished round only',
   await f.db.query('UPDATE bot_sim_jobs SET seed=37,start_seat=0 WHERE tournament_id=$1',[id])
   const queue=createBotTournamentService(f.db)
   const job=await queue.claimBotTournamentJob('reproduction-worker',60)
-  const seeds=['-7240753270413534601','-1137515067953999347']
+  const seeds=['-7240753270413534601','-1137515067953999347','7895600280232753863']
   const played=[['Opt'],['Mountain']]
   const urlFor=number=>`${tournaments}/${id}/games/${job.jobId}-g${number}/reproduction`
-  async function record(gameNumber, first, sideboardPlans, seen) {
+  async function record(gameNumber, first, winner, sideboardPlans, seen) {
     const gameId=job.jobId+'-g'+gameNumber
     const sha256='a'.repeat(64)
     const key=`bot-tournaments/${id}/1/${job.jobId}/${gameNumber}/0-${sha256}.zst`
@@ -104,13 +104,14 @@ test('[BOT-AC-006] exports exact reproduction inputs for a finished round only',
       key,sha256,bytes:1,rawBytes:1,firstCursor:0,frameCount:1,encoding:'zstd',
     }})
     await queue.checkpointBotTournamentGame(job.jobId,job.leaseToken,{gameNumber,
-      result:{status:'complete',winner:0,turns:4,first,seed:seeds[gameNumber-1],sideboardPlans,seen},
+      result:{status:'complete',winner,turns:4,first,seed:seeds[gameNumber-1],sideboardPlans,seen},
       artifact:{gameId,encoding:'zstd',pageCount:1,frameCount:1,decisionCount:1,basePolicy:'test'},
     })
   }
-  await record(1,0,[null,null],played)
+  await record(1,0,0,[null,null],played)
   assert.equal((await f.request(urlFor(1))).status,409)
-  await record(2,1,['postboard',null],[['Other'],['Swamp']])
+  await record(2,1,1,['postboard',null],[['Other'],['Swamp']])
+  await record(3,0,0,[null,null],[[],[]])
   const updated={...inputs[0],ruleset:{...inputs[0].ruleset,version:'v2'}}
   assert.equal((await f.request(`${botRoute}/${entered[0].botId}/versions`,f.library,updated)).status,201)
 
@@ -127,6 +128,9 @@ test('[BOT-AC-006] exports exact reproduction inputs for a finished round only',
     seed:seeds[1],first:1,decks:[{main:{Mountain:59,Island:1},sideboard:{Mountain:1}},{main:{Island:60},sideboard:{}}],
     rulesets:inputs.map(x=>x.ruleset),archetypes:['Burn','Control'],open_archetypes:true,prior_seen:played,turn_cap:150,
   })
+  const last=await (await f.request(urlFor(3))).json()
+  assert.deepEqual(last.sideboardPlans,[null,null])
+  assert.deepEqual(last.request,{...replay.request,seed:seeds[2],first:0,prior_seen:[['Opt','Other'],['Mountain','Swamp']]})
   const before=await (await f.request(urlFor(1))).json()
   assert.equal(before.request.seed,seeds[0])
   assert.equal(before.request.open_archetypes,false)

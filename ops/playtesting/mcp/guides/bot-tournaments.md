@@ -103,7 +103,7 @@ When a round finishes, call `get_bot_tournament_game_reproduction` with its offi
 {"tournamentId":"33333333-3333-4333-8333-333333333333","officialGameId":"66666666-6666-4666-8666-666666666666-g2"}
 ```
 
-Save the response as JSON. Use the indicated engine revision. The `request` already includes the effective sideboards, starting seat and public cards seen in previous games. Pass it through `engineResponses` from `ops/playtesting/bot-worker/runner.mjs`, with `PLAYMAT_SOLVING_ENGINE` pointing to the matching binary. Keep `request.seed` as text in JavaScript. The runner writes it to the Rust protocol at full precision. Verify the unchanged trace before trying an override.
+Save the response as JSON. Use the indicated engine revision. The `request` already includes the effective decks after sideboarding, starting seat and public cards seen in previous games. `sideboardPlans` lists the new plans applied for this game. Swaps from earlier games can still be in effect. Pass it through `engineResponses` from `ops/playtesting/bot-worker/runner.mjs`, with `PLAYMAT_SOLVING_ENGINE` pointing to the matching binary. Keep `request.seed` as text in JavaScript. The runner writes it to the Rust protocol at full precision. Verify the unchanged trace before trying an override.
 
 ## Organizer calls
 
