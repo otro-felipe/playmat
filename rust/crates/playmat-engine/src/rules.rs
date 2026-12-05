@@ -2328,7 +2328,7 @@ fn castable(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> bool {
         && game.player(seat).no_spells_turn != Some(game.turn)
         && {
             // Java's playable check counts conditional mana for any spell (the payment then enforces it)
-            game.paying_for.set(Some(ANY_SPELL));
+            let paying = game.paying_for.replace(Some(ANY_SPELL));
             let pays = |cost: ManaCost| {
                 can_pay_extra(
                     game,
@@ -2372,7 +2372,7 @@ fn castable(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> bool {
                 // doesn't count the mana available, so it's playable whatever there is to pay with
                 || game.obj(id).pay_tax > 0
                 || free_cast_playable(game, seat, id, def, game.obj(id).zone);
-            game.paying_for.set(None);
+            game.paying_for.set(paying);
             ok
         }
         // (mana among the other costs, a `CompositeCost`'s, isn't mana to Java's playable check)
@@ -2564,9 +2564,9 @@ fn plot(game: &Game, seat: Seat, id: ObjId) -> Option<(usize, ManaCost)> {
     }
     let (k, cost) = o.def.plot()?;
     // counted like a spell's cost: conditional mana counts too
-    game.paying_for.set(Some(ANY_SPELL));
+    let paying = game.paying_for.replace(Some(ANY_SPELL));
     let ok = can_pay(game, seat, &cost);
-    game.paying_for.set(None);
+    game.paying_for.set(paying);
     ok.then_some((k, cost))
 }
 
@@ -2582,9 +2582,9 @@ fn suspend(game: &Game, seat: Seat, id: ObjId) -> Option<(usize, i32, ManaCost)>
     if !instant_speed && !sorcery_speed(game, seat) {
         return None;
     }
-    game.paying_for.set(Some(ANY_SPELL));
+    let paying = game.paying_for.replace(Some(ANY_SPELL));
     let ok = can_pay(game, seat, &cost);
-    game.paying_for.set(None);
+    game.paying_for.set(paying);
     ok.then_some((k, time, cost))
 }
 
@@ -26211,6 +26211,64 @@ mod tests {
         game.step = Some(Step::Upkeep);
         game.active = Some(0);
         game
+    }
+
+    struct HallPayer {
+        record_view: bool,
+        prompts: Vec<String>,
+    }
+
+    impl Decider for HallPayer {
+        fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+            if self.record_view {
+                for viewer in 0..game.seats() {
+                    crate::view::game_view(game, viewer, &["A", "B"]);
+                }
+            }
+            match query {
+                Query::Target { players, .. } if players.contains(&1) => Answer::Player(1),
+                Query::PlayMana { cost, sources } => {
+                    self.prompts.push(cost.clone());
+                    sources.first().map_or(Answer::Bool(false), |id| Answer::Obj(*id))
+                }
+                Query::ChooseAbility { source, abilities } => abilities
+                    .iter()
+                    .find(|i| matches!(game.obj(*source).def.abilities[**i], AbilityDef::ConditionalManaAbility { .. }))
+                    .map_or(Answer::Bool(false), |i| Answer::Ability(*source, *i)),
+                Query::Choice { choices, .. } if choices.iter().any(|name| name == "Red") => Answer::Text("Red".into()),
+                _ => Passer.answer(game, seat, query),
+            }
+        }
+    }
+
+    #[test]
+    fn rendering_a_view_does_not_interrupt_helix_payment_with_hall() {
+        let db = crate::cards();
+        let mut game = game_with(&db, &[("Plains", 10)]);
+        game.step = Some(Step::PrecombatMain);
+        game.priority = Some(0);
+        let plains = on_battlefield(&mut game, &db, "Plains", 0);
+        let hall = on_battlefield(&mut game, &db, "Great Hall of the Biblioplex", 0);
+        let helix = game.create_obj(db.get("Lightning Helix").unwrap(), 0, Zone::Hand);
+        let opt = game.create_obj(db.get("Opt").unwrap(), 0, Zone::Hand);
+        game.player_mut(0).hand.extend([helix, opt]);
+
+        let play = |mut game: Game, record_view| {
+            let mut payer = HallPayer { record_view, prompts: Vec::new() };
+            assert!(cast(&mut game, &mut payer, 0, helix), "Helix did not cast with prompts {:?}", payer.prompts);
+            assert!(game.obj(plains).tapped && game.obj(hall).tapped);
+            assert!(game.player(0).conditional_pool.is_empty(), "the Hall's red mana was not spent");
+            assert_eq!(game.player(0).life, 19);
+            assert_eq!(game.obj(helix).zone, Zone::Stack);
+            resolve_top(&mut game, &mut payer);
+            assert_eq!(game.player(0).life, 22);
+            assert_eq!(game.player(1).life, 17);
+            payer.prompts
+        };
+
+        let uncaptured = play(game.clone(), false);
+        assert_eq!(uncaptured, ["{W}{R}", "{R}"]);
+        assert_eq!(play(game, true), uncaptured);
     }
 
     /// Pays with the pool: a mana type when asked to pay (`unlock`), else cancels; counts the questions

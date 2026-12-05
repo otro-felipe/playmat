@@ -61,6 +61,65 @@ fn native_capture_reconstructs_playmat_views_without_changing_the_game() {
 }
 
 #[test]
+fn native_replay_preserves_conditional_mana_payments() {
+    let main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true});
+    let choose = |card: &str, zone: &str| json!({"type":"choose","card":card,"zone":zone,"pick":"first"});
+    let hall = "Great Hall of the Biblioplex";
+    let mut request = game_request(vec![
+        rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),
+        rule("plain", "priority", 95, main.clone(), choose("Plains", "hand")),
+        rule("hall", "priority", 94, main.clone(), choose(hall, "hand")),
+        rule("helix", "priority", 93, main, choose("Lightning Helix", "hand")),
+        rule("white", "mana", 100, json!({"source_card":"Lightning Helix"}), choose("Plains", "battlefield")),
+        rule("hall-cost", "ability", 100, json!({"source_card":hall}), json!({"type":"choose","index":2})),
+        rule("pass", "priority", 1, json!({}), json!({"type":"pass"})),
+    ]);
+    request["seed"] = json!(0);
+    request["turn_cap"] = json!(5);
+    request["decks"][0]["main"] = json!({"Plains":22,"Great Hall of the Biblioplex":20,"Lightning Helix":14,"Opt":4});
+    request["decks"][1]["main"] = json!({"Mountain":60});
+    request["archetypes"] = json!(["jeskai", "red"]);
+    request["rulesets"][0]["id"] = json!("jeskai");
+    request["rulesets"][0]["archetype"] = json!("jeskai");
+    request["rulesets"][1] = json!({"id":"red","version":"1","archetype":"red","rules":[]});
+
+    let mut baseline = simulate(request.clone());
+    let baseline_decisions = baseline.as_object_mut().unwrap().remove("decisions").unwrap();
+    let baseline_decisions = baseline_decisions.as_array().unwrap();
+    assert_eq!(baseline["status"], "turn_limit");
+    assert_eq!(baseline_decisions.iter().filter(|row| row["seat"] == 0 && row["decision"] == "mana"
+        && row["observation"]["remaining_mana_cost"] == "{R}" && row["chosen"]["card"] == hall).count(), 2);
+    assert!(baseline_decisions.iter().any(|row| row["seat"] == 1 && row["observation"]["own_life"] == 14));
+
+    let assert_same_trace = |actual: &[serde_json::Value]| {
+        assert_eq!(actual.len(), baseline_decisions.len());
+        let mismatch = actual.iter().zip(baseline_decisions).position(|(a, b)| a != b);
+        assert_eq!(mismatch.map(|index| &baseline_decisions[index]["id"]), None, "native replay changed a decision");
+    };
+
+    request["native_replay"] = json!(true);
+    let mut captured = simulate(request.clone());
+    let inline = captured.as_object_mut().unwrap();
+    let replay = inline.remove("native_replay").unwrap();
+    assert!(replay["frames"].as_array().is_some_and(|frames| !frames.is_empty()));
+    assert_same_trace(inline.remove("decisions").unwrap().as_array().unwrap());
+    assert_eq!(captured, baseline);
+
+    request["native_replay_stream"] = json!(true);
+    request["native_replay_live"] = json!(true);
+    let mut output = Vec::new();
+    let response = handle(&playmat_engine::cards(), &request.to_string(), &mut output).unwrap();
+    let mut streamed = serde_json::to_value(response).unwrap();
+    streamed.as_object_mut().unwrap().remove("native_replay");
+    assert_eq!(streamed.as_object_mut().unwrap().remove("decisions"), Some(json!([])));
+    assert_eq!(streamed, baseline);
+    let streamed_decisions = std::str::from_utf8(&output).unwrap().lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap().as_object_mut()?.remove("native_decision"))
+        .collect::<Vec<_>>();
+    assert_same_trace(&streamed_decisions);
+}
+
+#[test]
 fn repeated_inert_replacement_acknowledgements_do_not_stop_the_game() {
     let mut repeats = Repeats::default();
     let acknowledgement = Query::Choice {
