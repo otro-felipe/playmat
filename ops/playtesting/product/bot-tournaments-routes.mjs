@@ -3,7 +3,7 @@ import { ProductError } from './decks.mjs'
 import { clientKey, createConcurrencyLimit } from './limits.mjs'
 import { invalid, notFound, object, requirePilotActor, unavailable } from './bot-tournaments-model.mjs'
 import { requireLocalUploader } from './bot-tournaments-local.mjs'
-import { importBytes, replayUploadBytes } from './bot-tournaments-local-model.mjs'
+import { importBytes, replayBatchEntries, replayBatchSize, replayUploadBytes } from './bot-tournaments-local-model.mjs'
 
 const path = '/api/playtesting/'
 const bytesForVersion = 220 * 1024
@@ -91,6 +91,21 @@ export function createBotTournamentRoutes({service,local,resolveActor,body,send,
     try { return await action() } finally { release() }
   }
 
+  async function uploadReplayBatch(req,res,actor,tournamentId) {
+    const entries = replayBatchEntries(await input(req,replayUploadBytes))
+    const replays = []
+    // Each game commits independently. A lost response or a later failure can be retried by digest.
+    for (const [index,{gameId,replay}] of entries.entries()) {
+      try {
+        replays.push(await local.attachReplay(actor,tournamentId,gameId,replay))
+      } catch (error) {
+        if (!(error instanceof ProductError) || error.status===500) throw error
+        return send(res,error.status,{error:error.message,failedIndex:index})
+      }
+    }
+    return send(res,200,{replays})
+  }
+
   async function list(actor) {
     const result = await service.listTournaments(actor)
     if (!local) return result
@@ -105,8 +120,10 @@ export function createBotTournamentRoutes({service,local,resolveActor,body,send,
     if (!id && method==='GET') return send(res,200,await list(actor))
     if (local && id==='import' && segments.length===1 && method==='POST') return localUpload(res,actor,async()=>{
       const imported = await local.importTournament(actor,await input(req,importBytes))
-      return send(res,imported.reused?200:201,imported)
+      return send(res,imported.reused?200:201,{...imported,replayBatchSize})
     })
+    if (local && op==='replays' && segments.length===2 && method==='POST')
+      return localUpload(res,actor,()=>uploadReplayBatch(req,res,actor,id))
     if (local && op==='games' && kind==='replay' && segments.length===4 && method==='POST') return localUpload(res,actor,async()=>{
       return send(res,200,await local.attachReplay(actor,id,target,await input(req,replayUploadBytes)))
     })

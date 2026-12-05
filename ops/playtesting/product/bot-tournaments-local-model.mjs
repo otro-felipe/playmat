@@ -6,6 +6,7 @@ import { integer, invalid, normalizeVersion, object, pilotFormat, textValue } fr
 
 export const importBytes = 8 * 1024 * 1024
 export const replayUploadBytes = 16 * 1024 * 1024
+export const replayBatchSize = 8
 const maxRawPage = 48 * 1024 * 1024
 const maxRawGame = 512 * 1024 * 1024
 const maxFrames = 20_000
@@ -23,6 +24,20 @@ export const replayDigest = value => createHash('sha256').update(value).digest('
 
 function fields(value, keys) {
   return object(value) && Object.keys(value).length === keys.length && keys.every(key=>Object.hasOwn(value,key))
+}
+
+export function replayBatchEntries(value) {
+  if (!fields(value,['replays']) || !Array.isArray(value.replays) || !integer(value.replays.length,1,replayBatchSize))
+    throw invalid(`Provide 1 to ${replayBatchSize} local replays`)
+  const games = new Set()
+  return value.replays.map(entry=>{
+    if (!fields(entry,['gameId','artifact','pages']) || typeof entry.gameId!=='string' || entry.gameId.length>40)
+      throw invalid('Provide gameId, artifact and pages for each replay')
+    const gameId = entry.gameId.toLowerCase()
+    if (games.has(gameId)) throw invalid('Each game can appear only once in a replay batch')
+    games.add(gameId)
+    return {gameId,replay:{artifact:entry.artifact,pages:entry.pages}}
+  })
 }
 
 function versionsForRound(items,bots,engineRevision) {

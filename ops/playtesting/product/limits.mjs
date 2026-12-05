@@ -103,7 +103,7 @@ export function productLimitGroup(path, method, proxied = false, scope = null) {
   // tournament heartbeats are limited per seat in the tournament router.
   if (!proxied && method==='POST' && /^tournaments\/[a-f0-9-]{36}\/wait$/i.test(endpoint)) return undefined
   if (family === 'signup') return method === 'POST' ? 'signup' : 'read'
-  if (method === 'POST' && /^bot-tournaments\/(?:import|[^/]+\/games\/[^/]+\/replay)$/.test(endpoint)) return 'localBotUpload'
+  if (method === 'POST' && /^bot-tournaments\/(?:import|[^/]+\/(?:replays|games\/[^/]+\/replay))$/.test(endpoint)) return 'localBotUpload'
   if (method==='POST' && /^ruleset-bots\/[^/]+\/challenge$/.test(endpoint)) return 'botChallengeStart'
   if (/^ruleset-bots\/[^/]+\/challenge\//.test(endpoint)) return 'botChallengeAction'
   if (family === 'exports') return 'export'

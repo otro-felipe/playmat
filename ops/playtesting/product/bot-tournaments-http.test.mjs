@@ -25,10 +25,14 @@ async function fixture(t,options={}) {
   const signed=[]
   const validated=[]
   let storageAvailable=true
+  let storageWritesRemaining=Infinity
+  let storePutAttempts=0
   const product=await createProduct({
     databaseUrl,schema,replayDirectory,insecureCookie:true,publicUrl:issuer,botEngineRevision:'fixture-sha',
     store:{put:async (key,data)=>{
-      if (!storageAvailable) throw new Error('Unavailable fixture store')
+      storePutAttempts++
+      if (!storageAvailable || storageWritesRemaining===0) throw new Error('Unavailable fixture store')
+      storageWritesRemaining--
       pages.set(key,data)
     },get:async key=>pages.get(key),
       signGet:async (key,options)=>{signed.push({key,expiresIn:options.expiresIn}); return 'https://archive.test/'+key} },
@@ -81,7 +85,10 @@ async function fixture(t,options={}) {
   }
   return {db,owner,pages,signed,validated,browser:await browserFor('BotOwner'),library:await oauth(['library']),
     staff:await oauth(['library','tournaments:manage']),manage:await oauth(['tournaments:manage']),
-    setStorageAvailable(value){storageAvailable=value},request,addStaff}
+    setStorageAvailable(value){storageAvailable=value},
+    allowStorageWrites(count){storageWritesRemaining=count},
+    get storePutAttempts(){return storePutAttempts},
+    request,addStaff}
 }
 
 const formatOnly = archetype => ({ deck:{main:[{name:'Mountain',count:60}],sideboard:[]},ruleset:{archetype,rules:[]} })
@@ -172,6 +179,65 @@ test('[BOT-LOCAL-AC-001] imports a completed tournament with account-owned bots 
   const otherBots=(await (await f.request(botRoute,other)).json()).bots
   assert.equal(otherBots.some(bot=>detail.entries.some(entry=>entry.botId===bot.id)),false)
   assert.equal((await f.request(botRoute+'/'+detail.entries[0].botId,other)).status,404)
+})
+
+
+test('[BOT-LOCAL-AC-008] attaches bounded auth-only replay batches and resumes after a partial write', {skip:!databaseUrl}, async t=>{
+  const f=await fixture(t)
+  const input=localTournament()
+  const imported=await f.request(tournaments+'/import',f.staff,input)
+  assert.equal(imported.status,201)
+  const {tournamentId,replayBatchSize}=await imported.json()
+  assert.equal(replayBatchSize,8)
+  const reused=await f.request(tournaments+'/import',f.staff,input)
+  assert.equal(reused.status,200)
+  assert.equal((await reused.json()).replayBatchSize,8)
+
+  const base=tournaments+'/'+tournamentId
+  const url=base+'/replays'
+  const replays=input.rounds.flatMap(({matches:[series]})=>series.games.map((_,index)=>({
+    gameId:series.id+'-g'+(index+1),...localReplay(index===0?'zstd':'gzip'),
+  })))
+  const batch={replays:replays.slice(0,2)}
+  const other=await f.addStaff('BatchOtherOwner')
+  const attached=async index=>await (await f.request(base+'/games/'+replays[index].gameId)).json()
+  assert.equal((await f.request(url,{},batch)).status,401)
+  assert.equal((await f.request(url,f.library,batch)).status,403)
+  assert.equal((await f.request(url,other,batch)).status,404)
+  assert.equal((await f.request(url,f.staff,{replays:[]})).status,400)
+  assert.equal((await f.request(url,f.staff,{replays:Array(9).fill(replays[0])})).status,400)
+  assert.equal((await f.request(url,f.staff,{replays:[replays[0],{...replays[0],gameId:replays[0].gameId.toUpperCase()}]})).status,400)
+  assert.equal((await f.request(url,f.staff,{replays:batch.replays,padding:'x'.repeat(16*1024*1024)})).status,413)
+  assert.equal(f.storePutAttempts,0)
+
+  f.allowStorageWrites(1)
+  const interrupted=await f.request(url,f.staff,batch)
+  assert.equal(interrupted.status,503)
+  assert.deepEqual(await interrupted.json(),{error:'Simulation service unavailable',failedIndex:1})
+  assert.equal(f.storePutAttempts,2)
+  assert.equal((await attached(0)).replayAvailable,true)
+  assert.equal((await attached(1)).replayAvailable,false)
+
+  f.allowStorageWrites(Infinity)
+  for (let attempt=0;attempt<2;attempt++) {
+    const response=await f.request(url,f.staff,batch)
+    assert.equal(response.status,200)
+    assert.deepEqual(await response.json(),{replays:batch.replays.map(({gameId})=>({gameId,replayAvailable:true}))})
+    assert.equal(f.storePutAttempts,3,'successfully persisted objects are not written again')
+  }
+  assert.equal((await attached(1)).replayAvailable,true)
+  const invalidReplay=structuredClone(replays[2])
+  invalidReplay.pages[0].sha256='a'.repeat(64)
+  const rejected=await f.request(url,f.staff,{replays:[replays[0],invalidReplay,replays[3]]})
+  assert.equal(rejected.status,400)
+  assert.deepEqual(await rejected.json(),{error:'Replay page checksum does not match',failedIndex:1})
+  assert.equal((await attached(2)).replayAvailable,false)
+  assert.equal((await attached(3)).replayAvailable,false)
+  const mismatch={...replays[0],artifact:{...replays[0].artifact,basePolicy:'Other'}}
+  const conflict=await f.request(url,f.staff,{replays:[mismatch,replays[3]]})
+  assert.equal(conflict.status,409)
+  assert.equal((await conflict.json()).failedIndex,0)
+  assert.equal(f.storePutAttempts,3)
 })
 
 test('[BOT-LOCAL-AC-002] attaches replay pages once, then serves the verified game without a worker', {skip:!databaseUrl}, async t=>{

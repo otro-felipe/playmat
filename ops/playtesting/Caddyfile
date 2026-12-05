@@ -67,7 +67,7 @@
 
 		@localBotReplayUpload {
 			method POST
-			path /api/playtesting/bot-tournaments/*/games/*/replay
+			path /api/playtesting/bot-tournaments/*/games/*/replay /api/playtesting/bot-tournaments/*/replays
 		}
 		handle @localBotReplayUpload {
 			request_body {
