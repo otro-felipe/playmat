@@ -1,6 +1,10 @@
+mod challenge;
 mod native_replay;
 mod observation;
 mod ruleset;
+
+#[cfg(test)]
+mod challenge_tests;
 
 #[cfg(test)]
 mod tests;
@@ -192,6 +196,7 @@ struct GamePlayer<'a> {
     override_applied: bool,
     error: Option<String>,
     trace: bool,
+    human: Option<&'a mut dyn challenge::HumanSeat>,
     native_replay: Option<Capture<'a>>,
     native_replay_live: bool,
 }
@@ -309,6 +314,16 @@ impl GamePlayer<'_> {
             .enumerate()
             .map(|(i, answer)| OptionView::new(game, seat, decision, i, answer, combat))
             .collect();
+        if let Some(human) = self.human.as_mut().filter(|_| seat == 0) {
+            return match options.as_slice() {
+                [] => fallback,
+                [only] => only.answer.clone(),
+                _ => match human.choose(game, id, decision, &view, &options) {
+                    Ok(answer) => answer,
+                    Err(error) => { self.error = Some(error); Answer::Stop }
+                },
+            };
+        }
         let mut excluded = BTreeSet::new();
         let mut excluded_by = Vec::new();
         let mut applied_rule = None;
@@ -503,13 +518,12 @@ impl Decider for GamePlayer<'_> {
     fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
         self.observe_reveals(game);
         let filtered;
-        let query = if let Query::Priority { playable } = query {
-            filtered = Query::Priority {
-                playable: self.policies[seat].playable(game, seat, playable),
-            };
-            &filtered
-        } else {
-            query
+        let query = match query {
+            Query::Priority { playable } if seat != 0 || self.human.is_none() => {
+                filtered = Query::Priority { playable: self.policies[seat].playable(game, seat, playable) };
+                &filtered
+            }
+            _ => query,
         };
         let decision = decision_name(query);
         let mut candidates = legal_answers(game, query);
@@ -767,7 +781,12 @@ fn scoped_fallback(
     }
 }
 
-fn play<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mut dyn Write>) -> Result<GameResponse, String> {
+fn play<'a>(db: &'a CardDb, request: GameRequest, stream: Option<&'a mut dyn Write>) -> Result<GameResponse, String> {
+    play_game(db, request, stream, None)
+}
+
+fn play_game<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mut dyn Write>,
+                 human: Option<&'a mut dyn challenge::HumanSeat>) -> Result<GameResponse, String> {
     if request.native_replay_live && (!request.native_replay_stream || !request.trace || stream.is_none()) {
         return Err("live replay requires the native frame stream and decision tracing".into());
     }
@@ -845,6 +864,7 @@ fn play<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mut dyn
         override_applied: false,
         error: None,
         trace: request.trace,
+        human,
         native_replay_live: request.native_replay_live,
         native_replay: (request.native_replay || request.native_replay_stream).then(|| Capture::new(
             request.native_replay_id.as_deref().unwrap_or("solving-mtg-replay"),
@@ -979,6 +999,9 @@ fn main() -> io::Result<()> {
     }));
     let stdin = io::stdin();
     let mut output = io::BufWriter::new(io::stdout().lock());
+    if std::env::args().nth(1).as_deref() == Some("--challenge") {
+        return challenge::run(&db, &mut stdin.lock(), &mut output);
+    }
     for line in stdin.lock().lines() {
         let line = line?;
         if line.trim().is_empty() {
