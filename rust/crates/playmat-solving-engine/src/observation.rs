@@ -131,10 +131,12 @@ impl CombatReferences {
             .filter(|blocker| game.obj(**blocker).blocking.contains(&id))
             .filter_map(|blocker| self.permanent(game, seat, *blocker))
             .collect::<Vec<_>>();
+        let minimum_blockers = attacking.then(|| playmat_engine::rules::min_blocked_by(game, id)).filter(|minimum| *minimum > 1);
         (attacking || !blocking.is_empty() || !blocked_by.is_empty()).then_some(CombatRoles {
             attacking,
             defender,
             blocked: attacking.then_some(object.blocked),
+            minimum_blockers,
             blocking,
             blocked_by,
         })
@@ -163,6 +165,8 @@ pub struct CombatRoles {
     pub defender: Option<CombatDefender>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_blockers: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blocking: Vec<CombatPermanent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

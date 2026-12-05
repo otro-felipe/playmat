@@ -25079,7 +25079,7 @@ fn forced_blockers(game: &mut Game, seat: Seat) -> Vec<(ObjId, Vec<ObjId>)> {
 
 /// `Permanent.getMinBlockedBy`: 2 with menace, N with its own "can't be blocked except by N or more creatures"
 /// (`CantBeBlockedByOneEffect`), else 1
-fn min_blocked_by(game: &Game, a: ObjId) -> usize {
+pub fn min_blocked_by(game: &Game, a: ObjId) -> usize {
     let mut min = if game.has_ability(a, &AbilityDef::MenaceAbility) { 2 } else { 1 };
     game.obj(a).def.abilities.iter().for_each(|ab| {
         if let AbilityDef::SimpleStaticAbility { effects, .. } = ab {
@@ -25170,6 +25170,22 @@ fn remove_blocker(game: &mut Game, b: ObjId) {
     game.obj_mut(b).blocks = 0;
 }
 
+/// A group may be assembled one blocker at a time, but it must be possible to reach its minimum.
+fn can_form_block(game: &Game, defender: Seat, attacker: ObjId) -> bool {
+    let minimum = min_blocked_by(game, attacker);
+    if minimum <= 1 {
+        return true;
+    }
+    if max_blocked_by_one(game, attacker) {
+        return false;
+    }
+    game.battlefield.iter().copied().filter(|id| {
+        let blocker = game.obj(*id);
+        blocker.controller == defender && blocker.is(CardType::Creature)
+            && (blocker.blocking.contains(&attacker) || !blocker.tapped && can_block(game, *id, attacker))
+    }).take(minimum).count() == minimum
+}
+
 fn select_blockers(game: &mut Game, d: &mut dyn Decider, seat: Seat) {
     let free = |g: &Game| -> Vec<ObjId> {
         g.battlefield
@@ -25185,7 +25201,7 @@ fn select_blockers(game: &mut Game, d: &mut dyn Decider, seat: Seat) {
         return;
     }
     loop {
-        let all = attackers(game);
+        let all: Vec<_> = attackers(game).into_iter().filter(|a| can_form_block(game, seat, *a)).collect();
         let creatures: Vec<ObjId> =
             free(game).into_iter().filter(|b| all.iter().any(|a| can_block(game, *b, *a))).collect();
         let answer = ask(game, d, seat, &Query::Blockers { creatures });
@@ -25212,7 +25228,7 @@ fn select_blockers(game: &mut Game, d: &mut dyn Decider, seat: Seat) {
             }
             continue;
         }
-        let options: Vec<ObjId> = attackers(game).into_iter().filter(|a| can_block(game, blocker, *a)).collect();
+        let options: Vec<ObjId> = all.into_iter().filter(|a| can_block(game, blocker, *a)).collect();
         let chosen = if options.len() == 1 {
             Some(options[0])
         } else {
@@ -26628,6 +26644,59 @@ mod tests {
         game.step = Some(Step::Upkeep);
         game.active = Some(0);
         game
+    }
+
+    #[test]
+    fn menace_block_prompts_omit_impossible_groups_but_preserve_legal_double_blocks() {
+        #[derive(Default)]
+        struct Probe {
+            blockers: Vec<Vec<ObjId>>,
+            targets: Vec<Vec<ObjId>>,
+        }
+        impl Decider for Probe {
+            fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+                match query {
+                    Query::Blockers { creatures } => {
+                        self.blockers.push(creatures.clone());
+                        creatures.first().map_or(Answer::Bool(true), |id| Answer::Obj(*id))
+                    }
+                    Query::BlockTarget { attackers } => {
+                        self.targets.push(attackers.clone());
+                        attackers.first().map_or(Answer::Bool(true), |id| Answer::Obj(*id))
+                    }
+                    _ => Passer.answer(game, seat, query),
+                }
+            }
+        }
+
+        let db = crate::cards();
+        for (partner, other_attack) in [(false, false), (true, false), (false, true)] {
+            let mut game = Game::new(2, 0);
+            game.step = Some(Step::DeclareBlockers);
+            let menace = on_battlefield(&mut game, &db, "Valentin, Dean of the Vein", 0);
+            game.obj_mut(menace).attacking = Some(1);
+            let ordinary = other_attack.then(|| {
+                let id = on_battlefield(&mut game, &db, "Serrated Scorpion", 0);
+                game.obj_mut(id).attacking = Some(1);
+                id
+            });
+            let elf = on_battlefield(&mut game, &db, "Llanowar Elves", 1);
+            let second = on_battlefield(&mut game, &db, "Llanowar Elves", 1);
+            game.obj_mut(second).tapped = !partner;
+            let mut probe = Probe::default();
+
+            declare_blockers(&mut game, &mut probe, 1);
+
+            assert!(probe.targets.is_empty(), "the sole feasible attacker is selected automatically");
+            let expected = if partner { vec![elf, second] } else { vec![] };
+            assert_eq!(live_blockers(&game, menace), expected);
+            assert_eq!(game.obj(menace).blocked, partner);
+            if let Some(ordinary) = ordinary {
+                assert_eq!(live_blockers(&game, ordinary), [elf]);
+            } else if !partner {
+                assert!(probe.blockers.iter().all(Vec::is_empty), "a single legal creature cannot start this block");
+            }
+        }
     }
 
     struct HallPayer {
