@@ -292,3 +292,69 @@ test('the replay distinguishes tiered modes by text, added cost, and recorded af
     'Deal 3 damage to each creature. · {5}',
   ]);
 });
+
+test('[BOT-WEB-16] ward separately explains accepting the cost and selecting the discarded card', () => {
+  const ward = { reason: 'ward', stage: 'offer', source_controller: 'opponent', affected_card: 'Go for the Throat',
+    costs: [{ kind: 'discard', amount: 1 }] } as const;
+  const base = { actor: 'Luna', kind: 'yes_no', context: { source_card: 'Graveyard Trespasser', choice_context: ward },
+    rule: { id: 'keep-removal', title: 'Keep the spell on the stack', explanation: 'Trade an excess land for the removal spell.' } };
+  const view = render(<DecisionCard decision={{ ...base, chosen: { type: 'yes', value: true }, selected: 'yes' }} />);
+  expect(view.getByRole('heading', { name: 'Pay ward' })).toBeTruthy();
+  expect(view.getByText('Discard 1 card')).toBeTruthy();
+  expect(view.getByText('Graveyard Trespasser')).toBeTruthy();
+  expect(view.getByText('Go for the Throat')).toBeTruthy();
+  expect(view.getByText('Opponent controls the source')).toBeTruthy();
+  const explanation = view.getByText('Trade an excess land for the removal spell.');
+  const cost = view.getByText('Ward cost');
+  expect(explanation.compareDocumentPosition(cost) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(view.getByRole('button', { name: 'Show rule JSON' }));
+  const ruleJson = view.getByRole('dialog', { name: 'Keep the spell on the stack' });
+  expect(ruleJson.textContent).toContain('"id": "keep-removal"');
+  fireEvent.keyDown(ruleJson, { key: 'Escape' });
+
+  view.rerender(<DecisionCard decision={{ ...base, chosen: { type: 'decline', value: false }, selected: 'decline' }} />);
+  expect(view.getByRole('heading', { name: 'Decline to pay ward' })).toBeTruthy();
+
+  view.rerender(<DecisionCard decision={{ ...base, kind: 'cards', chosen: { type: 'card', card: 'Swamp' }, selected: 'Swamp',
+    context: { ...base.context, choice_context: { ...ward, stage: 'select_cards' } } }} />);
+  expect(view.getByRole('heading', { name: 'Select Swamp to discard' })).toBeTruthy();
+});
+
+test('[BOT-WEB-16] sacrifice effects name the origin and distinguish a selected alternative from declining', () => {
+  const effect = { reason: 'effect', stage: 'select_cards', source_controller: 'opponent',
+    costs: [{ kind: 'sacrifice', amount: 1 }] } as const;
+  const view = render(<DecisionCard decision={{ actor: 'Luna', kind: 'cards', selected: 'Dusk Legion Zealot',
+    chosen: { type: 'card', card: 'Dusk Legion Zealot' }, context: { source_card: "Sheoldred's Edict", choice_context: effect } }} />);
+  expect(view.getByRole('heading', { name: 'Select Dusk Legion Zealot to sacrifice' })).toBeTruthy();
+  expect(view.getByText("Sheoldred's Edict")).toBeTruthy();
+  expect(view.getByText('Sacrifice 1 permanent')).toBeTruthy();
+
+  view.rerender(<DecisionCard decision={{ actor: 'Luna', kind: 'cards', selected: 'Soldier Token',
+    chosen: { type: 'card', card: 'Soldier Token' }, context: { source_card: 'Momentum Breaker', choice_context: effect } }} />);
+  expect(view.getByRole('heading', { name: 'Select Soldier Token to sacrifice' })).toBeTruthy();
+  expect(view.getByText('Momentum Breaker')).toBeTruthy();
+
+  view.rerender(<DecisionCard decision={{ actor: 'Luna', kind: 'yes_no', selected: 'decline', chosen: { type: 'decline', value: false },
+    context: { source_card: 'Gleaming Geardrake', choice_context: {
+      reason: 'spell_cost', stage: 'select_alternative', source_controller: 'self',
+      costs: [{ kind: 'discard', amount: 1 }, { kind: 'pay_life', amount: 2 }],
+    } } }} />);
+  expect(view.getByRole('heading', { name: 'Choose to pay 2 life' })).toBeTruthy();
+  expect(view.getByText('Discard 1 card or Pay 2 life')).toBeTruthy();
+  expect(view.getByText('The bot controls the source')).toBeTruthy();
+});
+
+test('[BOT-WEB-16] targeting previews ward and playing a spell previews its additional cost', () => {
+  const view = render(<DecisionCard decision={{ actor: 'Luna', kind: 'target', selected: 'Graveyard Glutton',
+    chosen: { type: 'card', card: 'Graveyard Glutton', battlefield: { ward_costs: [{ kind: 'discard', amount: 1 }] } },
+    context: { source_card: 'Go for the Throat' } }} />);
+  expect(view.getByRole('heading', { name: 'Target Graveyard Glutton' })).toBeTruthy();
+  expect(view.getByText('Ward cost')).toBeTruthy();
+  expect(view.getByText('Discard 1 card')).toBeTruthy();
+
+  view.rerender(<DecisionCard decision={{ actor: 'Luna', kind: 'priority', selected: 'Cathartic Reunion',
+    chosen: { type: 'card', card: 'Cathartic Reunion', additional_costs: [{ kind: 'discard', amount: 2 }] } }} />);
+  expect(view.getByRole('heading', { name: 'Play Cathartic Reunion' })).toBeTruthy();
+  expect(view.getByText('Spell cost')).toBeTruthy();
+  expect(view.getByText('Discard 2 cards')).toBeTruthy();
+});

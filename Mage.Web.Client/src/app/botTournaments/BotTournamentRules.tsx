@@ -6,6 +6,7 @@ import { DeckListView } from '../ui/DeckListView';
 import { Dialog } from '../ui/Dialog';
 import { IconButton } from '../ui/Button';
 import type { BotDecision, FrozenVersion, Rule, Ruleset } from './botTournamentApi';
+import { replayDecisionText, resourceChoiceText, resourceCostText } from './botDecisionText';
 import styles from './BotTournaments.module.css';
 
 const humanize = (key: string) => key.replaceAll('_', ' ').replace(/^./, (first) => first.toUpperCase());
@@ -49,7 +50,7 @@ function SideboardCards({ cards }: { cards: Record<string, number> }) {
     <span key={name}>{count}× <CardPreviewName card={{ name }} /></span>)}</p>;
 }
 
-function RuleCard({ data, cards }: { data: Rule; cards?: PreviewCard[] }) {
+function RuleCard({ data, cards, showExplanation = true }: { data: Rule; cards?: PreviewCard[]; showExplanation?: boolean }) {
   const t = useT();
   return <article className={styles.ruleCard}>
     <header>
@@ -57,7 +58,7 @@ function RuleCard({ data, cards }: { data: Rule; cards?: PreviewCard[] }) {
       <div>{typeof data.priority === 'number' && <small>{t('botCup.priority', { number: data.priority })}</small>}
         <RuleJson data={data} /></div>
     </header>
-    {data.explanation && <p><RuleText text={data.explanation} cards={cards} /></p>}
+    {showExplanation && data.explanation && <p><RuleText text={data.explanation} cards={cards} /></p>}
     <dl className={styles.ruleShape}>
       {data.when && Object.keys(data.when).length > 0 && <div>
         <dt>{t('botCup.conditions')}</dt><dd><RuleValues value={data.when} cards={cards} /></dd>
@@ -191,44 +192,63 @@ export function FrozenVersions({ versions, previous }: { versions: FrozenVersion
 export function DecisionCard({ decision, basePolicy }: { decision?: BotDecision; basePolicy?: string }) {
   const t = useT();
   if (!decision) return <section className={styles.decision} aria-label={t('botCup.decision')}><h2>{t('botCup.frameState')}</h2></section>;
-  const selected = decision.selected;
-  const action = typeof selected === 'string' ? selected : selected?.label ?? selected?.name ?? selected?.kind;
   const title = decision.title ?? decision.rule?.title ?? decision.rule_id;
+  const explanation = decision.explanation ?? decision.rule?.explanation;
   const fallback = decision.provenance?.kind === 'base_policy' || decision.source === 'fallback';
   const guard = decision.provenance?.kind === 'guard';
   const source = guard ? 'guardSource' : fallback ? 'baseSource' : title ? 'ruleSource' : 'actionSource';
   const profile = typeof decision.opponent_profile === 'string' ? decision.opponent_profile : decision.opponent_profile?.archetype;
   const choices = Array.isArray(decision.chosen) ? decision.chosen : decision.chosen ? [decision.chosen] : [];
+  const action = replayDecisionText(t, decision, choices);
+  const resource = decision.context?.choice_context;
+  const targeting = decision.kind === 'target';
+  const costs = resource?.costs ?? choices.flatMap(choice =>
+    (targeting ? choice.battlefield?.ward_costs : decision.kind === 'priority' ? choice.additional_costs : undefined) ?? []);
+  const costLabel = resource?.reason === 'effect' ? 'effectChoice'
+    : resource?.reason === 'ward' || (!resource && targeting) ? 'wardCost' : 'spellCost';
   const targets = decision.kind === 'target' || decision.kind === 'block_target'
     ? choices.flatMap((choice) => choice.card ? [choice.card] : choice.player ? [choice.player] : []) : [];
   const card = decision.context?.source_card;
-  const cards = [card, ...choices.map((item) => item.card), ...(decision.options ?? []).map((item) => item.card)]
+  const cards = [card, resource?.affected_card, ...choices.map((item) => item.card), ...(decision.options ?? []).map((item) => item.card)]
     .flatMap((name) => name ? [{ name }] : []);
   return <section className={styles.decision} data-seat={decision.actor_seat} aria-label={t('botCup.decision')}>
     <div className={styles.decisionHeader}><strong>{decision.actor}</strong><small>{t(`botCup.${source}`)}</small></div>
     <h2><RuleText text={action || decision.kind || t('botCup.decision')} cards={cards} /></h2>
     {title && !decision.rule && <strong><RuleText text={title} cards={cards} /></strong>}
-    {decision.explanation && decision.explanation !== decision.rule?.explanation && <p><RuleText text={decision.explanation} cards={cards} /></p>}
-    {fallback && !guard && !decision.explanation && <p className={styles.muted}>{t('botCup.baseExplanation')}
+    {explanation && <p><RuleText text={explanation} cards={cards} /></p>}
+    {fallback && !guard && !explanation && <p className={styles.muted}>{t('botCup.baseExplanation')}
       {decision.provenance?.policy || basePolicy ? <> · {decision.provenance?.policy ?? basePolicy}</> : null}</p>}
-    <dl className={styles.ruleShape}>
-      {card && <div><dt>{t('botCup.sourceCard')}</dt><dd><CardPreviewName card={{ name: card }} /></dd></div>}
+    <dl className={`${styles.ruleShape} ${styles.decisionMetadata}`}>
+      {costs.length > 0 && <div className={styles.choiceCost}>
+        <dt>{t(`botCup.${costLabel}`)}</dt><dd>{costs.map(cost => resourceCostText(t, cost))
+          .join(t(resource?.stage === 'select_alternative' ? 'botCup.costOrSeparator' : 'botCup.costAndSeparator'))}</dd>
+      </div>}
+      {card && <div><dt>{t('botCup.sourceCard')}</dt><dd><CardPreviewName card={{ name: card }} />
+        {resource && <small>{t(resource.source_controller === 'self' ? 'botCup.sourceSelf' : 'botCup.sourceOpponent')}</small>}
+      </dd></div>}
+      {resource?.affected_card && <div><dt>{t(resource.reason === 'ward' ? 'botCup.affectedSpell' : 'botCup.affectedCard')}</dt>
+        <dd><CardPreviewName card={{ name: resource.affected_card }} /></dd></div>}
       {targets.length > 0 && <div><dt>{t('botCup.target')}</dt><dd><RuleText text={targets.join(', ')} cards={cards} /></dd></div>}
       {profile && <div><dt>{t('botCup.profile')}</dt><dd>{profile}</dd></div>}
     </dl>
-    {decision.rule && <RuleCard data={decision.rule} cards={cards} />}
     {!!decision.options?.length && <details>
       <summary>{t('botCup.possibleActions')} <small>{decision.options.length}</small></summary>
-      <ul>{decision.options.map((option, index) => <li key={`${option.id ?? ''}:${index}`}>
-        {option.mode ? <RuleText cards={cards} text={[
-          option.mode.text ?? option.type,
-          option.mode.additional_mana_cost,
-          option.mode.mana_affordable === undefined ? undefined
-            : t(option.mode.mana_affordable ? 'botCup.manaAvailable' : 'botCup.insufficientMana'),
-        ].filter(Boolean).join(' · ')} />
-          : option.card ? <CardPreviewName card={{ name: option.card }} />
-          : option.player ?? option.value ?? option.type ?? option.id}
-      </li>)}</ul>
+      <ul>{decision.options.map((option, index) => {
+        const choice = resource && resourceChoiceText(t, resource, [option]);
+        const costs = option.additional_costs ?? option.battlefield?.ward_costs;
+        return <li key={`${option.id ?? ''}:${index}`}>
+          {option.mode ? <RuleText cards={cards} text={[
+            option.mode.text ?? option.type,
+            option.mode.additional_mana_cost,
+            option.mode.mana_affordable === undefined ? undefined
+              : t(option.mode.mana_affordable ? 'botCup.manaAvailable' : 'botCup.insufficientMana'),
+          ].filter(Boolean).join(' · ')} /> : choice ? <RuleText text={choice} cards={cards} />
+            : option.card ? <CardPreviewName card={{ name: option.card }} />
+            : option.player ?? (typeof option.value === 'boolean' ? undefined : option.value) ?? option.type ?? option.id}
+          {!!costs?.length && <small className={styles.choiceOptionCost}>{costs.map(cost => resourceCostText(t, cost)).join(t('botCup.costAndSeparator'))}</small>}
+        </li>;
+      })}</ul>
     </details>}
+    {decision.rule && <RuleCard data={decision.rule} cards={cards} showExplanation={false} />}
   </section>;
 }
