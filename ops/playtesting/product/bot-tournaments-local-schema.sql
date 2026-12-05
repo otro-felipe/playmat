@@ -4,12 +4,15 @@ CREATE TABLE IF NOT EXISTS bot_local_tournaments (
   local_id uuid NOT NULL,
   name text NOT NULL,
   matches_per_pair integer NOT NULL CHECK (matches_per_pair BETWEEN 1 AND 100),
+  round_count smallint NOT NULL DEFAULT 3 CHECK (round_count BETWEEN 1 AND 9),
   engine_revision text NOT NULL,
   content_digest text NOT NULL CHECK (length(content_digest)=64),
   published_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   UNIQUE(owner_id,local_id)
 );
 CREATE INDEX IF NOT EXISTS bot_local_published ON bot_local_tournaments(published_at DESC);
+ALTER TABLE bot_local_tournaments ADD COLUMN IF NOT EXISTS round_count smallint NOT NULL DEFAULT 3
+  CHECK (round_count BETWEEN 1 AND 9);
 
 CREATE TABLE IF NOT EXISTS bot_local_entries (
   tournament_id uuid NOT NULL REFERENCES bot_local_tournaments(id),
@@ -21,7 +24,7 @@ CREATE TABLE IF NOT EXISTS bot_local_entries (
 CREATE TABLE IF NOT EXISTS bot_local_series (
   tournament_id uuid NOT NULL REFERENCES bot_local_tournaments(id),
   id uuid NOT NULL,
-  round_number smallint NOT NULL CHECK (round_number BETWEEN 1 AND 3),
+  round_number smallint NOT NULL CONSTRAINT bot_local_series_round_range CHECK (round_number BETWEEN 1 AND 9),
   bot_a uuid NOT NULL,
   bot_b uuid NOT NULL CHECK (bot_a <> bot_b),
   match_number integer NOT NULL CHECK (match_number > 0),
@@ -30,6 +33,48 @@ CREATE TABLE IF NOT EXISTS bot_local_series (
   PRIMARY KEY(tournament_id,id), UNIQUE(tournament_id,round_number,ordinal),
   FOREIGN KEY(tournament_id,bot_a) REFERENCES bot_local_entries(tournament_id,bot_id),
   FOREIGN KEY(tournament_id,bot_b) REFERENCES bot_local_entries(tournament_id,bot_id)
+);
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='bot_local_series'::regclass
+      AND conname='bot_local_series_round_range') THEN
+    ALTER TABLE bot_local_series DROP CONSTRAINT IF EXISTS bot_local_series_round_number_check;
+    ALTER TABLE bot_local_series ADD CONSTRAINT bot_local_series_round_range CHECK (round_number BETWEEN 1 AND 9);
+  END IF;
+END
+$$;
+
+CREATE TABLE IF NOT EXISTS bot_local_round_versions (
+  tournament_id uuid NOT NULL,
+  round_number smallint NOT NULL CHECK (round_number BETWEEN 1 AND 9),
+  bot_id uuid NOT NULL,
+  version_id uuid NOT NULL,
+  PRIMARY KEY(tournament_id,round_number,bot_id),
+  FOREIGN KEY(tournament_id,bot_id) REFERENCES bot_local_entries(tournament_id,bot_id),
+  FOREIGN KEY(bot_id,version_id) REFERENCES ruleset_bot_versions(bot_id,id)
+);
+
+CREATE TABLE IF NOT EXISTS bot_local_card_winrates (
+  tournament_id uuid NOT NULL,
+  round_number smallint NOT NULL CHECK (round_number BETWEEN 1 AND 9),
+  bot_id uuid NOT NULL,
+  opponent_bot_id uuid NOT NULL CHECK (opponent_bot_id<>bot_id),
+  card_name text NOT NULL,
+  with_wins integer NOT NULL,
+  with_losses integer NOT NULL,
+  with_draws integer NOT NULL,
+  without_wins integer NOT NULL,
+  without_losses integer NOT NULL,
+  without_draws integer NOT NULL,
+  unknown_wins integer NOT NULL,
+  unknown_losses integer NOT NULL,
+  unknown_draws integer NOT NULL,
+  CHECK (LEAST(with_wins,with_losses,with_draws,without_wins,without_losses,without_draws,
+    unknown_wins,unknown_losses,unknown_draws)>=0),
+  PRIMARY KEY(tournament_id,round_number,bot_id,opponent_bot_id,card_name),
+  FOREIGN KEY(tournament_id,bot_id) REFERENCES bot_local_entries(tournament_id,bot_id),
+  FOREIGN KEY(tournament_id,opponent_bot_id) REFERENCES bot_local_entries(tournament_id,bot_id)
 );
 
 CREATE TABLE IF NOT EXISTS bot_local_games (

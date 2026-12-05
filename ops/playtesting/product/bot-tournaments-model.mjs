@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { ProductError } from './decks.mjs'
 import { canonicalAccountScope } from './players.mjs'
 
@@ -99,6 +99,23 @@ export async function versionDetails(db, versions) {
   return versions.map(row=>({...versionHeader(row),deck:decks.get(row.id),ruleset:row.ruleset}))
 }
 
+// Callers serialize version numbering by locking the registered bot row.
+export async function saveRulesetBotVersion(db,bot,payload,engineRevision) {
+  let {rows:[version]} = await db.query('SELECT * FROM ruleset_bot_versions WHERE bot_id=$1 AND sha256=$2',
+    [bot.id,payload.sha256])
+  if (!version) {
+    const {rows:[inserted]} = await db.query(`INSERT INTO ruleset_bot_versions(id,bot_id,number,sha256,engine_revision,ruleset)
+      VALUES ($1,$2,(SELECT coalesce(max(number),0)+1 FROM ruleset_bot_versions WHERE bot_id=$2),$3,$4,$5) RETURNING *`,
+      [randomUUID(),bot.id,payload.sha256,engineRevision,payload.ruleset])
+    version = inserted
+    const cards = Object.entries(payload.deck).flatMap(([zone,items])=>items.map(card=>({...card,zone})))
+    await db.query(`INSERT INTO ruleset_bot_version_cards(version_id,zone,card_name,amount)
+      SELECT $1,zone,card,count FROM unnest($2::text[],$3::text[],$4::int[]) cards(zone,card,count)`,
+      [version.id,cards.map(card=>card.zone),cards.map(card=>card.name),cards.map(card=>card.count)])
+  }
+  return {...version,name:bot.name,archetype:bot.archetype}
+}
+
 export function confrontation(row) {
   let winner = null
   if (row.completed === row.total && Math.abs(row.a_wins - row.b_wins) * 500 > row.total) {
@@ -124,4 +141,8 @@ export function rankFinal(entries, pairings) {
     entry.rank = previous && entry.wins === previous.wins && entry.tiebreakWins === previous.tiebreakWins ? previous.rank : index+1
   }
   return ranked
+}
+
+export function winnerHeaders(standings) {
+  return standings.filter(entry=>entry.rank===1).map(({botId,name,archetype})=>({botId,name,archetype}))
 }

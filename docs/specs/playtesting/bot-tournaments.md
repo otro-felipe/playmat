@@ -26,11 +26,17 @@ The worker publishes the first replay page before consuming the next capture rec
 
 ## BOT-LOCAL-AC-001 — Import a completed local tournament
 
-An authorized administrator can publish each game's outcome for all three rounds of a local Pioneer BO3 tournament. The server validates the round-robin schedule and series outcomes, recomputes standings, and records or reuses bots owned by the authenticated account. A repeated upload with the same local tournament ID and content returns the original publication. A different result for that ID is rejected. The imported tournament is marked as local and does not create simulation jobs or publish the registered deck and full ruleset.
+An authorized administrator can publish each game's outcome from a completed local Pioneer BO3 tournament. Version 1 accepts three rounds and results alone. The server validates the round-robin schedule and series outcomes, recomputes standings, and records or reuses bots owned by the authenticated account. A repeated upload with the same local tournament ID and content returns the original publication. A different result for that ID is rejected. The imported tournament is marked as local and creates no simulation jobs.
 
 ## BOT-LOCAL-AC-002 — Attach and review a local replay
 
 After a results import, the uploading account can attach the locally captured spectator timeline for each game. The server validates bounded gzip pages, cursor order and checksums before publishing the entire game replay. A repeated attachment with the same content returns success. The same web viewer can inspect both hands and the rules recorded in each game. Pending attachments leave the game outcome available while the replay link is unavailable. Public replay pages use the same retrieval paths as server-run tournaments. Exact simulation input stays in the local tournament archive.
+
+## BOT-LOCAL-AC-003 — Publish more rounds with donated snapshots and opening-hand evidence
+
+A version 2 import accepts up to nine consecutive completed rounds and scores only the last as the final. A round can include one published snapshot per bot. Each snapshot contains the main deck, sideboard and ruleset that played that round. The server reuses immutable version IDs for identical contents and publishes round-specific versions through the existing full and summary reads. Series and replay IDs keep the same format. The tournament index includes the names and archetypes of all first-place finishers, including shared winners.
+
+Version 2 can include per-card, per-bot and per-opponent counts for wins, losses and draws with and without the card in the kept opening hand after mulligans. Known evidence cannot exceed the completed game outcomes at that scope, and the remaining observations are reported as unknown. The public round card-winrates endpoint accepts the bot, optional opponent, limit and a cursor tied to that scope. Rates describe the sample and can vary with the strategy or deck version.
 
 | Scenario | Integration coverage |
 | --- | --- |
@@ -44,3 +50,4 @@ After a results import, the uploading account can attach the locally captured sp
 | BOT-AC-005 | `ops/playtesting/mcp/test/bot-tournaments.test.mjs` — forwards optional frozen round summary and bot scopes to Product |
 | BOT-AC-006 | `ops/playtesting/bot-worker/replay.test.mjs` — preserves first-page availability, bounds read-ahead, waits for the final write and drains failures |
 | BOT-LOCAL-AC-001, BOT-LOCAL-AC-002 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — publishes local results under the uploader, retries safely and retrieves verified replay pages |
+| BOT-LOCAL-AC-003 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — imports six rounds with frozen versions, final winners and paginated card evidence |
