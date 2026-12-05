@@ -12161,11 +12161,9 @@ fn refresh_land_types(game: &mut Game) {
     // combat damage to a player, draw a card"): Java adds it to the permanent, so it triggers like its own (an
     // activated one too, activated like its own: Retraction Helix's "{T}: Return target nonland permanent …")
     // (a mana ability too: Song of Freyalise's "{T}: Add one mana of any color" until your next turn)
-    for g in game.grants.iter() {
-        if (matches!(g.ability, AbilityDef::TriggeredAbility { .. } | AbilityDef::SimpleActivatedAbility { .. })
-            || g.ability.mana().is_some())
-            && game.obj(g.target).zone == Zone::Battlefield
-            && game.obj(g.target).zcc == g.zcc
+    for g in game.battlefield_grants() {
+        if matches!(g.ability, AbilityDef::TriggeredAbility { .. } | AbilityDef::SimpleActivatedAbility { .. })
+            || g.ability.mana().is_some()
         {
             granted.push((g.target, g.ability.clone()));
         }
@@ -14743,6 +14741,7 @@ fn apply_each_effect(
                         let at = game.timestamp();
                         let o = game.obj_mut(c);
                         o.add_counters("flying", 1);
+                        o.set_keyword_counter_timestamp("flying", at);
                         o.base_pt = Some((1, 1));
                         o.base_pt_at = at;
                         let mut types = o.def.subtypes.clone();
@@ -21196,6 +21195,12 @@ fn counters_to_add(game: &mut Game, o: ObjId, name: &str, n: i32, by: Option<Sea
 fn add_counters_by(game: &mut Game, o: ObjId, name: &str, n: i32, by: Option<Seat>) -> i32 {
     let n = counters_to_add(game, o, name, n, by, true);
     game.obj_mut(o).add_counters(name, n);
+    if n > 0 && matches!(name, "flying" | "deathtouch" | "indestructible" | "lifelink" | "trample" | "first strike"
+        | "double strike" | "menace" | "vigilance" | "reach" | "hexproof" | "haste")
+    {
+        let at = game.timestamp();
+        game.obj_mut(o).set_keyword_counter_timestamp(name, at);
+    }
     counters_put_triggers(game, o, name, n, by);
     n
 }
@@ -25027,11 +25032,9 @@ pub fn can_block(game: &Game, blocker: ObjId, attacker: ObjId) -> bool {
     }
     // Gingerbrute: creatures of a filter can't block it this turn
     let a = game.obj(attacker);
-    if game.grants.iter().any(|g| {
-        g.target == attacker
-            && g.zcc == a.zcc
-            && matches!(&g.ability, AbilityDef::CantBeBlockedByAbility { filter }
-                if game.filter_matches(filter, a.controller, Some(attacker), blocker))
+    if game.resolved_grants(attacker).any(|g| {
+        matches!(&g.ability, AbilityDef::CantBeBlockedByAbility { filter }
+            if game.filter_matches(filter, a.controller, Some(attacker), blocker))
     }) {
         return false;
     }
@@ -27052,13 +27055,21 @@ mod tests {
         let older = on_battlefield(&mut game, &db, "Cartouche of Knowledge", 1);
         let zcc = game.obj(creature).zcc;
         game.attach_to(older, creature, zcc);
+        grant(&mut game, creature, &AbilityDef::VigilanceAbility);
+        add_counters_by(&mut game, creature, "deathtouch", 1, Some(1));
         let ray = cast_ray(&mut game, &db, creature);
         assert_eq!(game.stack.len(), 1);
         assert!(!game.has_ability(creature, &AbilityDef::FlyingAbility));
+        assert!(!game.has_ability(creature, &AbilityDef::VigilanceAbility));
+        assert!(!game.has_ability(creature, &AbilityDef::DeathtouchAbility));
 
         let newer = on_battlefield(&mut game, &db, "Cartouche of Knowledge", 1);
         game.attach_to(newer, creature, zcc);
+        grant(&mut game, creature, &AbilityDef::VigilanceAbility);
+        add_counters_by(&mut game, creature, "deathtouch", 1, Some(1));
         assert!(game.has_ability(creature, &AbilityDef::FlyingAbility));
+        assert!(game.has_ability(creature, &AbilityDef::VigilanceAbility));
+        assert!(game.has_ability(creature, &AbilityDef::DeathtouchAbility));
         game.move_to(newer, Zone::Graveyard);
         assert!(!game.has_ability(creature, &AbilityDef::FlyingAbility));
 

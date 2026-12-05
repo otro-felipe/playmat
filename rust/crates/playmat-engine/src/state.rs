@@ -141,6 +141,7 @@ pub struct Obj {
     pub tapped: bool,
     pub damage: i32,
     pub counters: Vec<(String, i32)>,
+    keyword_counter_at: Vec<(String, u64)>,
     /// its counters as it last left the battlefield
     pub lki_counters: Vec<(String, i32)>,
     /// deathtouch and lifelink it had as it last left the battlefield, granted ones too (Vial Smasher's lifelink
@@ -370,6 +371,8 @@ pub struct Obj {
     pub room: Option<usize>,
     /// when it was attached (`Game.attach_clock`)
     pub attached_at: u64,
+    /// the last resolved ability grant when this attachment acquired its timestamp
+    attached_grants_before: u64,
     /// where what it gives as an attachment ("equipped creature has …") registers in Java's trigger order: after
     /// every object there was as it was attached, as a Class level's ability does
     pub attached_key: u64,
@@ -492,6 +495,14 @@ impl Obj {
         match self.counters.iter_mut().find(|(n, _)| n == name) {
             Some(c) => c.1 += amount,
             None => self.counters.push((name.to_string(), amount)),
+        }
+    }
+
+    pub(crate) fn set_keyword_counter_timestamp(&mut self, name: &str, at: u64) {
+        if let Some((_, previous)) = self.keyword_counter_at.iter_mut().find(|(counter, _)| counter == name) {
+            *previous = at;
+        } else {
+            self.keyword_counter_at.push((name.to_string(), at));
         }
     }
 }
@@ -988,6 +999,37 @@ pub struct Grant {
     pub until_turn_of: Option<Seat>,
 }
 
+/// Resolved grants in application order, retaining their sequence when expired entries are dropped.
+#[derive(Clone, Debug, Default)]
+pub struct Grants {
+    entries: Vec<(u64, Grant)>,
+    latest: u64,
+}
+
+impl Grants {
+    pub fn push(&mut self, grant: Grant) {
+        self.latest += 1;
+        self.entries.push((self.latest, grant));
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Grant> {
+        self.entries.iter().map(|(_, grant)| grant)
+    }
+
+    pub fn last_mut(&mut self) -> Option<&mut Grant> {
+        self.entries.last_mut().map(|(_, grant)| grant)
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&Grant) -> bool) {
+        self.entries.retain(|(_, grant)| keep(grant));
+    }
+
+    pub(crate) fn after(&self, cutoff: u64) -> impl Iterator<Item = &Grant> {
+        let first = self.entries.partition_point(|(sequence, _)| *sequence <= cutoff);
+        self.entries[first..].iter().map(|(_, grant)| grant)
+    }
+}
+
 /// A static handler's effect that started as a spell or ability resolved (`EffectDef::CardStatic`): it lasts until
 /// the turn's cleanup
 #[derive(Clone, Debug, PartialEq)]
@@ -1429,7 +1471,7 @@ pub struct Game {
     pub controlled_by: Vec<(Seat, Seat)>,
     /// "at the beginning of your first upkeep" delayed triggers (Devourer of Destiny's), each its controller's
     pub at_first_upkeep: Vec<StackItem>,
-    pub grants: Arc<Vec<Grant>>,
+    pub grants: Arc<Grants>,
     /// what conditional mana an effect made can be spent on (`AddConditionalManaEffect`'s ability): a
     /// `conditional_pool` entry names it by `rules::EFFECT_MANA` plus its place here
     pub effect_mana: Arc<Vec<AbilityDef>>,
@@ -1881,7 +1923,7 @@ impl Game {
             control_next_turn: Vec::new(),
             controlled_by: Vec::new(),
             at_first_upkeep: Vec::new(),
-            grants: Arc::new(Vec::new()),
+            grants: Arc::new(Grants::default()),
             effect_mana: Arc::new(Vec::new()),
             lost_until_eot: Vec::new(),
             lost_until_turn_of: Vec::new(),
@@ -2048,6 +2090,7 @@ impl Game {
             tapped: false,
             damage: 0,
             counters: Vec::new(),
+            keyword_counter_at: Vec::new(),
             lki_counters: Vec::new(),
             lki_keywords: Vec::new(),
             lki_attached_to: None,
@@ -2150,6 +2193,7 @@ impl Game {
             targeted: (0, 0),
             on_adventure: false,
             attached_at: 0,
+            attached_grants_before: 0,
             attached_key: 0,
             blocking: Vec::new(),
             blocks: 0,
@@ -2351,7 +2395,7 @@ impl Game {
                 let o = self.obj(id);
                 o.def.abilities.iter().any(named)
                     || (o.zone == Zone::Battlefield
-                        && self.grants.iter().any(|g| g.target == id && g.zcc == o.zcc && named(&g.ability)))
+                        && self.resolved_grants(id).any(|g| named(&g.ability)))
             }
             Pred::Name { n } => o.name() == n,
             Pred::PermanentCard => o.def.is_permanent_card(),
@@ -2626,14 +2670,14 @@ impl Game {
             ("deathtouch", AbilityDef::DeathtouchAbility),
             ("indestructible", AbilityDef::IndestructibleAbility),
         ] {
-            if o.counter(counter) > 0 && !(o.lost_all != 0 && o.zone == Zone::Battlefield) {
+            if self.has_keyword_counter(id, counter) && !(o.lost_all != 0 && o.zone == Zone::Battlefield) {
                 add(&a, &mut out);
             }
         }
         if o.zone != Zone::Battlefield {
             return out;
         }
-        for g in self.grants.iter().filter(|g| g.target == id && g.zcc == o.zcc) {
+        for g in self.resolved_grants(id) {
             add(&g.ability, &mut out);
         }
         let lost_at = self.abilities_lost_at(id);
@@ -2762,13 +2806,13 @@ impl Game {
         // (keyword counters' abilities, unless it lost all abilities)
         if !(o.lost_all != 0 && o.zone == Zone::Battlefield) {
             // an indestructible counter
-            if *ability == AbilityDef::IndestructibleAbility && o.counter("indestructible") > 0 {
+            if *ability == AbilityDef::IndestructibleAbility && self.has_keyword_counter(id, "indestructible") {
                 return true;
             }
-            if *ability == AbilityDef::DeathtouchAbility && o.counter("deathtouch") > 0 {
+            if *ability == AbilityDef::DeathtouchAbility && self.has_keyword_counter(id, "deathtouch") {
                 return true;
             }
-            if *ability == AbilityDef::FlyingAbility && o.counter("flying") > 0 {
+            if *ability == AbilityDef::FlyingAbility && self.has_keyword_counter(id, "flying") {
                 return true;
             }
             // the other keyword counters (122.1b)
@@ -2784,7 +2828,7 @@ impl Game {
                 AbilityDef::HasteAbility => "haste",
                 _ => "",
             };
-            if !keyword.is_empty() && o.counter(keyword) > 0 {
+            if !keyword.is_empty() && self.has_keyword_counter(id, keyword) {
                 return true;
             }
             // suspected: it has menace (`ApplyStatusEffect`, layer 6 beside the keyword counters)
@@ -2795,7 +2839,7 @@ impl Game {
         if o.zone != Zone::Battlefield {
             return self.spell_grants(id).contains(ability);
         }
-        if self.grants.iter().any(|g| g.target == id && g.zcc == o.zcc && g.ability == *ability) {
+        if self.resolved_grants(id).any(|g| g.ability == *ability) {
             return true;
         }
         let lost_at = self.abilities_lost_at(id);
@@ -2811,14 +2855,42 @@ impl Game {
         }) || crate::rules::cards::abilities(self, id, lost_at).contains(ability)
     }
 
-    pub(crate) fn conditional_attachment_loss_at(&self, id: ObjId) -> Option<u64> {
+    pub(crate) fn resolved_grants(&self, id: ObjId) -> impl Iterator<Item = &Grant> {
+        let cutoff = self.resolved_grants_cutoff(id);
+        let zcc = self.obj(id).zcc;
+        self.grants.after(cutoff).filter(move |grant| grant.target == id && grant.zcc == zcc)
+    }
+
+    pub(crate) fn battlefield_grants(&self) -> impl Iterator<Item = &Grant> {
+        self.grants.entries.iter().filter_map(|(sequence, grant)| {
+            let target = self.obj(grant.target);
+            (target.zone == Zone::Battlefield && target.zcc == grant.zcc
+                && *sequence > self.resolved_grants_cutoff(grant.target)).then_some(grant)
+        })
+    }
+
+    fn resolved_grants_cutoff(&self, id: ObjId) -> u64 {
+        self.conditional_attachment_loss(id).map_or(0, |loss| self.obj(loss.source).attached_grants_before)
+    }
+
+    fn has_keyword_counter(&self, id: ObjId, name: &str) -> bool {
+        let o = self.obj(id);
+        o.counter(name) > 0 && self.conditional_attachment_loss_at(id).is_none_or(|at| {
+            o.keyword_counter_at.iter().any(|(counter, added)| counter == name && *added > at)
+        })
+    }
+
+    fn conditional_attachment_loss(&self, id: ObjId) -> Option<&AbilityLoss> {
         let object = self.obj(id);
-        let loss = object.lost_abilities.as_ref().filter(|loss| {
+        object.lost_abilities.as_ref().filter(|loss| {
             let source = self.obj(loss.source);
-            object.zone == Zone::Battlefield && source.zone == Zone::Battlefield
+            loss.conditional_at.is_some() && object.zone == Zone::Battlefield && source.zone == Zone::Battlefield
                 && source.zcc == loss.source_zcc && self.attached(loss.source) == Some(id)
-        })?;
-        loss.conditional_at
+        })
+    }
+
+    fn conditional_attachment_loss_at(&self, id: ObjId) -> Option<u64> {
+        self.conditional_attachment_loss(id).and_then(|loss| loss.conditional_at)
     }
 
     /// The timestamp of the newest applicable Aura's ability loss. Older grants are lost in layer 6.
@@ -3079,10 +3151,12 @@ impl Game {
 
     pub fn attach_to(&mut self, id: ObjId, to: ObjId, zcc: u32) {
         let at = self.timestamp();
+        let grants_before = self.grants.latest;
         let key = (1 << 40) + self.objs.len() as u64;
         let o = self.obj_mut(id);
         o.attached_to = Some((to, zcc));
         o.attached_at = at;
+        o.attached_grants_before = grants_before;
         o.attached_key = key;
         if self.events.is_some() {
             let player = Some(self.obj(id).controller);
@@ -3253,11 +3327,10 @@ impl Game {
                 AbilityDef::SimpleStaticAbility { effects, .. } => effects.iter().any(|e| f(self, *src, e)),
                 _ => false,
             })
-        }) || self.grants.iter().any(|g| match &g.ability {
+        }) || self.battlefield_grants().any(|g| match &g.ability {
             // a static ability a resolved effect gave a permanent (backup's)
             AbilityDef::SimpleStaticAbility { effects, .. } => {
-                let o = self.obj(g.target);
-                o.zone == Zone::Battlefield && o.zcc == g.zcc && effects.iter().any(|e| f(self, g.target, e))
+                effects.iter().any(|e| f(self, g.target, e))
             }
             _ => false,
         })
@@ -5238,6 +5311,7 @@ impl Game {
                     o.lki_counters = std::mem::take(&mut o.counters);
                 }
                 o.counters.clear();
+                o.keyword_counter_at.clear();
                 o.attacking = None;
                 o.attacking_pw = None;
                 o.loyalty_used = 0;
