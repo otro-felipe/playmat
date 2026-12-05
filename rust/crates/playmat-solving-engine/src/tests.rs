@@ -637,7 +637,7 @@ fn prowess_observation_uses_effective_abilities_and_respects_hidden_cards() {
     game.obj_mut(anonymous).face_down = true;
     game.obj_mut(anonymous).face_up = Some(mage.clone());
     let prowess = mage.abilities.iter().find(|ability| ability.triggered().is_some()).unwrap().clone();
-    let option = |game: &Game, id| OptionView::new(game, 0, "target", 0, Answer::Obj(id));
+    let option = |game: &Game, id| OptionView::new(game, 0, "target", 0, Answer::Obj(id), None);
     let visible_keywords = |game: &Game, id| option(game, id).battlefield.unwrap().keywords;
 
     assert_eq!(visible_keywords(&game, visible), ["prowess"]);
