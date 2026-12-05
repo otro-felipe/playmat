@@ -48,6 +48,17 @@ pub fn visible_name(game: &Game, seat: Seat, id: ObjId) -> Option<&str> {
         .then(|| object.name())
 }
 
+fn has_prowess(game: &Game, id: ObjId) -> bool {
+    // The card export represents prowess as a triggered ability headed by the keyword.
+    let effective_prowess = |ability: &AbilityDef| {
+        matches!(ability, AbilityDef::TriggeredAbility { rule, .. }
+            if rule.split_ascii_whitespace().next() == Some("Prowess"))
+            && game.has_ability(id, ability)
+    };
+    game.obj(id).def.abilities.iter().any(effective_prowess)
+        || game.granted_abilities(id).iter().any(effective_prowess)
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct PublicCard {
     pub card: Option<String>,
@@ -148,6 +159,9 @@ impl PublicCard {
             .into_iter()
             .filter_map(|(keyword, ability)| game.has_ability(id, &ability).then_some(keyword))
             .collect();
+            if has_prowess(game, id) {
+                public.keywords.push("prowess");
+            }
         }
         public
     }

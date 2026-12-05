@@ -15,6 +15,12 @@ A face-down battlefield candidate has the characteristics publicly visible on th
 
 The underlying case came from the first Pioneer practice round, game `b36dd0ad-d818-4273-9388-f436d361a77b-g1`, decision 385.
 
+## Expose effective prowess on public creatures
+
+`keywords_all: ["prowess"]` matches a battlefield creature with effective prowess in both a battlefield filter and an offered object's battlefield selector. Rules can use it before the opponent's archetype is known. Prowess appears once in the decision metadata whether it comes from the creature or from a public grant. Ability loss removes it. A face-down creature's underlying card stays hidden.
+
+The R1 position in `da9273c8-141e-4a80-9a77-ec1a4ddfa9f8-g1`, decision 44, motivated this filter. The tests in `rust/crates/playmat-solving-engine/src/tests.rs` exercise removal and target selection against a visible Soul-Scar Mage, a Fanatical Firebrand control, ability loss, and face-down visibility.
+
 ## BOT-OBS-AC-003 — Identify the life payment to enter untapped
 
 The yes/no prompt for a permanent entering tapped unless its controller pays life exposes the visible `source_card` and the exact positive cost in `enter_untapped_life`. A ruleset can match both and decline payment. Unrelated yes/no prompts omit the new field. The engine still offers and resolves the underlying choice.

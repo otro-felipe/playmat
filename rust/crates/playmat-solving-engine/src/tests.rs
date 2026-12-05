@@ -449,6 +449,86 @@ fn general_removal_matches_a_visible_hasty_threat_and_its_legal_target() {
 }
 
 #[test]
+fn rulesets_match_prowess_on_a_visible_threat_and_its_offered_target() {
+    let threat = json!({"controller":"opponent","type":"Creature","keywords_all":["prowess"]});
+    let main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true});
+    let mut request = game_request(vec![
+        rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),
+        rule("swamp", "priority", 300, main.clone(), json!({"type":"choose","card":"Swamp","zone":"hand","pick":"first"})),
+        rule("remove", "priority", 200, json!({"stack_empty":true,"battlefield_count":{"filter":threat,"at_least":1}}),
+             json!({"type":"choose","card":"Fatal Push","zone":"hand","pick":"first"})),
+        rule("target-prowess", "target", 200, json!({"source_card":"Fatal Push"}),
+             json!({"type":"choose","battlefield":threat,"pick":"first"})),
+        rule("wait", "priority", 10, json!({}), json!({"type":"pass"})),
+    ]);
+    request["first"] = json!(1);
+    request["turn_cap"] = json!(9);
+    request["decks"][0]["main"] = json!({"Swamp":34,"Fatal Push":26});
+    request["decks"][1]["main"] = json!({"Mountain":30,"Fanatical Firebrand":15,"Soul-Scar Mage":15});
+    request["rulesets"][1]["rules"] = json!([
+        rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),
+        rule("land", "priority", 300, main.clone(), json!({"type":"choose","card":"Mountain","zone":"hand","pick":"first"})),
+        rule("mage", "priority", 210, json!({"all":[main.clone(),{"battlefield_count":{
+            "filter":{"card":"Fanatical Firebrand","controller":"self"},"at_least":1
+        }}]}), json!({"type":"choose","card":"Soul-Scar Mage","zone":"hand","pick":"first"})),
+        rule("firebrand", "priority", 200, main, json!({"type":"choose","card":"Fanatical Firebrand","zone":"hand","pick":"first"})),
+        rule("wait", "priority", 10, json!({}), json!({"type":"pass"})),
+    ]);
+    let result = simulate(request);
+    let decisions = result["decisions"].as_array().unwrap();
+    let mut before_mage = decisions.iter().take_while(|decision| decision["rule_id"] != "mage");
+    assert!(before_mage.clone().any(|decision| decision["rule_id"] == "firebrand"));
+    assert!(!before_mage.any(|decision| decision["rule_id"] == "remove"));
+
+    let target = decisions.iter().find(|row| row["rule_id"] == "target-prowess")
+        .expect("the visible Mage should trigger removal and be recognized among its legal targets");
+    assert_eq!(target["observation"]["opponent_archetype"], serde_json::Value::Null);
+    assert_eq!(target["chosen"]["card"], "Soul-Scar Mage");
+    assert_eq!(target["chosen"]["battlefield"]["keywords"], json!(["prowess"]));
+    assert!(target["options"].as_array().unwrap().iter().any(|option| option["card"] == "Fanatical Firebrand"));
+    assert!(decisions.iter().any(|row| row["seat"] == 0 && row["observation"]["graveyard"].as_array().unwrap().iter()
+        .any(|card| card["card"] == "Soul-Scar Mage" && card["controller"] == "opponent")));
+}
+
+#[test]
+fn prowess_observation_uses_effective_abilities_and_respects_hidden_cards() {
+    use playmat_engine::card::FaceDown;
+    use playmat_engine::state::Grant;
+    use std::sync::Arc;
+
+    let db = playmat_engine::cards();
+    let deck = Deck { name: "Fixture".to_owned(), cards: vec!["Mountain".to_owned(); 60] };
+    let mut game = new_duel(&db, [&deck, &deck], 21, 0).unwrap();
+    let mage = db.get("Soul-Scar Mage").unwrap();
+    let visible = game.create_obj(mage.clone(), 1, Zone::Battlefield);
+    let hidden = game.create_obj(mage.clone(), 1, Zone::Hand);
+    let anonymous = game.create_obj(Arc::new(mage.face_down(FaceDown::Manifest)), 1, Zone::Battlefield);
+    game.obj_mut(anonymous).face_down = true;
+    game.obj_mut(anonymous).face_up = Some(mage.clone());
+    let prowess = mage.abilities.iter().find(|ability| ability.triggered().is_some()).unwrap().clone();
+    let option = |game: &Game, id| OptionView::new(game, 0, "target", 0, Answer::Obj(id));
+    let visible_keywords = |game: &Game, id| option(game, id).battlefield.unwrap().keywords;
+
+    assert_eq!(visible_keywords(&game, visible), ["prowess"]);
+    assert!(option(&game, hidden).card.is_none());
+    assert!(option(&game, hidden).battlefield.is_none());
+    assert!(option(&game, anonymous).card.is_none());
+    assert!(visible_keywords(&game, anonymous).is_empty());
+
+    game.lost_until_eot.push((visible, game.obj(visible).zcc, prowess.clone(), game.turn));
+    assert!(visible_keywords(&game, visible).is_empty());
+    Arc::make_mut(&mut game.grants).push(Grant {
+        target: anonymous,
+        zcc: 0,
+        ability: prowess,
+        until_end_of_turn: true,
+        until_turn_of: None,
+    });
+    assert!(option(&game, anonymous).card.is_none());
+    assert_eq!(visible_keywords(&game, anonymous), ["prowess"]);
+}
+
+#[test]
 fn keeps_best_matching_rule_when_an_earlier_answer_is_unavailable() {
     let request = game_request(vec![
         rule(
