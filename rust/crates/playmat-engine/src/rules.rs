@@ -2360,8 +2360,20 @@ fn castable(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> bool {
         && (game.player(seat).no_noncreature_turn != Some(game.turn) || def.is(CardType::Creature))
         && game.player(seat).no_spells_turn != Some(game.turn)
         && {
-            // Java's playable check counts conditional mana for any spell (the payment then enforces it)
-            let paying = game.paying_for.replace(Some(ANY_SPELL));
+            // Probe the spell and face that would be cast so restricted mana sees the same source as payment.
+            let preview;
+            let game = if std::ptr::eq(def, game.obj(id).def.as_ref()) && game.obj(id).controller == seat {
+                game
+            } else {
+                let mut copy = game.clone();
+                let object = copy.obj_mut(id);
+                object.def = Arc::new(def.clone());
+                object.controller = seat;
+                preview = copy;
+                &preview
+            };
+            let paying = (game.paying_for.replace(Some(id)), game.paying_ability.replace(false),
+                game.paying_index.replace(None));
             let pays = |cost: ManaCost| {
                 can_pay_extra(
                     game,
@@ -2405,7 +2417,9 @@ fn castable(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> bool {
                 // doesn't count the mana available, so it's playable whatever there is to pay with
                 || game.obj(id).pay_tax > 0
                 || free_cast_playable(game, seat, id, def, game.obj(id).zone);
-            game.paying_for.set(paying);
+            game.paying_for.set(paying.0);
+            game.paying_ability.set(paying.1);
+            game.paying_index.set(paying.2);
             ok
         }
         // (mana among the other costs, a `CompositeCost`'s, isn't mana to Java's playable check)
@@ -3388,7 +3402,7 @@ fn can_pay_extra(game: &Game, seat: Seat, cost: &ManaCost, extra: Vec<Vec<Mana>>
         c.phyrexian = [0; 5];
         return can_pay_extra(game, seat, &c, extra);
     }
-    let (options, _) = mana_options(game, seat, extra.clone(), false);
+    let (options, _) = mana_options(game, seat, extra.clone(), false, None);
     if options_pay(&options, cost) {
         return true;
     }
@@ -3397,6 +3411,7 @@ fn can_pay_extra(game: &Game, seat: Seat, cost: &ManaCost, extra: Vec<Vec<Mana>>
     let costly: Vec<(ObjId, Mana, ManaCost)> = mana_sources(game, seat)
         .into_iter()
         .flat_map(|(id, a)| a.into_iter().map(move |(i, m)| (id, i, m)))
+        .filter(|(_, _, mana)| mana.total() > 0)
         .filter_map(|(id, i, m)| {
             let c = game.obj(id).def.abilities[i].mana_ability_mana_cost()?;
             Some((id, m, ManaCost::parse(c).ok()?))
@@ -3409,19 +3424,70 @@ fn can_pay_extra(game: &Game, seat: Seat, cost: &ManaCost, extra: Vec<Vec<Mana>>
             return true;
         }
     }
-    // Nykthos's other way: two other sources pay its {2} (Sunken Citadel's land-only mana too), and it makes its
-    // devotion to a color
-    let (options, devotions) = mana_options(game, seat, extra, true);
-    devotions.iter().any(|(c, n)| {
-        (0..options.len()).any(|a| {
-            (a + 1..options.len()).any(|b| {
-                let mut left: Vec<Vec<Mana>> =
-                    options.iter().enumerate().filter(|(k, _)| *k != a && *k != b).map(|(_, o)| o.clone()).collect();
-                left.extend((0..*n).map(|_| vec![Mana::of(*c, 1)]));
+    // Nykthos makes its actual devotion after other sources pay the land's {2} activation.
+    let (options, devotions) = mana_options(game, seat, extra.clone(), true, None);
+    devotions.into_iter().any(|(id, ability, color, amount)| {
+        let pays = |options: &[Vec<Mana>], generic: usize| {
+            let test = |skip: &[usize]| {
+                let mut left: Vec<_> =
+                    options.iter().enumerate().filter(|(index, _)| !skip.contains(index)).map(|(_, o)| o.clone()).collect();
+                left.extend((0..amount).map(|_| vec![Mana::of(color, 1)]));
                 options_pay(&left, cost)
-            })
+            };
+            match generic {
+                0 => test(&[]),
+                1 => (0..options.len()).any(|a| test(&[a])),
+                _ => (0..options.len()).any(|a| (a + 1..options.len()).any(|b| test(&[a, b]))),
+            }
+        };
+        if pays(&options, 2) {
+            return true;
+        }
+        let (floating, restricted) = restricted_nykthos_mana(game, seat, id, ability);
+        let generic = 2 - floating;
+        (floating > 0 && pays(&options, generic)) || restricted.into_iter().any(|(source, made)| {
+            let (left, _) = mana_options(game, seat, extra.clone(), true, Some(source));
+            pays(&left, generic.saturating_sub(made))
         })
     })
+}
+
+/// Mana that can fund Nykthos's activation while being unusable for the outer payment.
+fn restricted_nykthos_mana(game: &Game, seat: Seat, id: ObjId, ability: usize)
+    -> (usize, Vec<(ObjId, usize)>)
+{
+    let regular = mana_sources(game, seat);
+    let unused_pool: Vec<_> = game.player(seat).conditional_pool.iter()
+        .filter(|(_, src, index)| !conditional_usable(game, seat, *src, *index)).collect();
+    let paying = (game.paying_for.replace(Some(id)), game.paying_ability.replace(true),
+        game.paying_index.replace(Some(ability)));
+    let floating = unused_pool.into_iter()
+        .filter(|(_, src, index)| conditional_usable(game, seat, *src, *index))
+        .map(|(mana, _, _)| mana.total() as usize).sum::<usize>().min(2);
+    let sources = mana_sources(game, seat);
+    game.paying_for.set(paying.0);
+    game.paying_ability.set(paying.1);
+    game.paying_index.set(paying.2);
+
+    let restricted = sources.into_iter().filter_map(|(source, abilities)| {
+        if source == id {
+            return None;
+        }
+        let ordinary = regular.iter().find(|(object, _)| *object == source).map(|(_, options)| options.as_slice())
+            .unwrap_or_default();
+        abilities.into_iter().filter_map(|(index, mana)| {
+            if ordinary.iter().any(|(candidate, _)| *candidate == index) || mana.total() == 0 {
+                return None;
+            }
+            match &game.obj(source).def.abilities[index] {
+                AbilityDef::ConditionalManaAbility { amount, mana: fixed, cost, .. } if cost.is_empty() => {
+                    Some(if fixed.is_some() { mana.total() as usize } else { *amount as usize })
+                }
+                _ => None,
+            }
+        }).max().map(|count| (source, count))
+    }).collect();
+    (floating, restricted)
 }
 
 /// `can_pay_extra` with some of the mana abilities that have a mana cost used, from `costly[from..]`: each chosen
@@ -3480,7 +3546,7 @@ fn pay_with_costly(
                 let others: Vec<Vec<Mana>> = {
                     let ids: Vec<ObjId> = chosen.iter().map(|(c, ..)| *c).collect();
                     let outer = CHECKING_MANA_COST.with(|f| std::mem::replace(&mut *f.borrow_mut(), ids));
-                    let o = mana_options(game, seat, extra.to_vec(), false).0;
+                    let o = mana_options(game, seat, extra.to_vec(), false, None).0;
                     CHECKING_MANA_COST.with(|f| *f.borrow_mut() = outer);
                     o
                 };
@@ -3525,22 +3591,27 @@ fn mana_options(
     seat: Seat,
     extra: Vec<Vec<Mana>>,
     nykthos_paid: bool,
-) -> (Vec<Vec<Mana>>, Vec<(Color, u32)>) {
+    spent_source: Option<ObjId>,
+) -> (Vec<Vec<Mana>>, Vec<(ObjId, usize, Color, u32)>) {
     let mut devotions = Vec::new();
     let mut options: Vec<Vec<Mana>> = Vec::new();
     let sources = mana_sources(game, seat);
     // `ManaOptions.addManaWithCost` pays Nykthos's {2} from the options before it, its own mana among them: with
     // nothing else to make mana, its devotion ability can't be paid
     let pool = game.player(seat).mana_pool;
-    let more = sources.len() > 1
+    let more = sources.iter().filter(|(_, abilities)| abilities.iter().any(|(_, mana)| mana.total() > 0)).take(2).count() > 1
         || !extra.is_empty()
         || pool.colorless > 0
         || pool.colored.iter().any(|n| *n > 0)
         || !game.player(seat).conditional_pool.is_empty();
     for (id, a) in sources {
-        // the mana its tapping triggers: one more source each
-        let made: Vec<Mana> = a.iter().map(|(_, m)| *m).collect();
-        for k in tap_for_mana_extra(game, seat, id, &made) {
+        if spent_source == Some(id) {
+            continue;
+        }
+        // The mana its tapping triggers is usable even if the ability itself produces zero.
+        let made: Vec<Mana> = a.iter().filter(|(i, _)| game.obj(id).def.abilities[*i].taps_source())
+            .map(|(_, m)| *m).collect();
+        for k in if made.is_empty() { Vec::new() } else { tap_for_mana_extra(game, seat, id, &made) } {
             options.push(vec![if k == 5 {
                 Mana { colorless: 1, ..Mana::default() }
             } else {
@@ -3548,13 +3619,14 @@ fn mana_options(
             }]);
         }
         // Nykthos: its {2} and itself spent, the rest of its devotion more sources of that color
-        if let Some((_, m)) = a
+        if let Some((ability, m)) = a
             .iter()
             .find(|(i, _)| matches!(game.obj(id).def.abilities[*i], AbilityDef::NykthosShrineToNyxManaAbility { .. }))
         {
             if nykthos_paid {
                 // (or, as ManaOptions has it, its {2} paid by two other sources and its devotion made)
-                devotions.extend(Color::ALL.iter().map(|c| (*c, m.colored[c.index()])).filter(|(_, n)| *n > 0));
+                devotions.extend(Color::ALL.iter().map(|c| (id, *ability, *c, m.colored[c.index()]))
+                    .filter(|(_, _, _, n)| *n > 0));
                 continue;
             }
             if let Some(c) = Color::ALL.iter().copied().max_by_key(|c| m.colored[c.index()]).filter(|_| more) {
@@ -3565,7 +3637,10 @@ fn mana_options(
         }
         let a: Vec<(usize, Mana)> = a
             .into_iter()
-            .filter(|(i, _)| {
+            .filter(|(i, mana)| {
+                if mana.total() == 0 {
+                    return false;
+                }
                 let a = &game.obj(id).def.abilities[*i];
                 // (one with a mana cost is counted by `can_pay_extra`, with what pays for it)
                 // (Command Tower's, with no commander, makes nothing: `getNetMana` is empty)
@@ -3624,18 +3699,17 @@ fn mana_options(
         }
     }
     options.extend(extra);
-    // conditional mana left in the pool (counted for any spell, as Java's playable check does)
-    if game.paying_for.get() == Some(ANY_SPELL) {
-        // each mana its own source (Nykthos's or Sunken Citadel's two are one entry)
-        for (m, _, _) in &game.player(seat).conditional_pool {
-            for c in Color::ALL {
-                for _ in 0..m.colored[c.index()] {
-                    options.push(vec![Mana::of(c, 1)]);
-                }
+    for (mana, source, ability) in &game.player(seat).conditional_pool {
+        if game.paying_for.get() != Some(ANY_SPELL) && !conditional_usable(game, seat, *source, *ability) {
+            continue;
+        }
+        for c in Color::ALL {
+            for _ in 0..mana.colored[c.index()] {
+                options.push(vec![Mana::of(c, 1)]);
             }
-            for _ in 0..m.colorless {
-                options.push(vec![Mana { colorless: 1, ..Mana::default() }]);
-            }
+        }
+        for _ in 0..mana.colorless {
+            options.push(vec![Mana { colorless: 1, ..Mana::default() }]);
         }
     }
     let pool = game.player(seat).mana_pool;
@@ -9517,18 +9591,21 @@ fn pay_mana_from(game: &mut Game, d: &mut dyn Decider, seat: Seat, cost: &ManaCo
         if unpaid.mana_value() == 0 {
             return true;
         }
-        let sources: Vec<ObjId> = game
-            .battlefield
-            .iter()
-            .copied()
-            .filter(|id| {
-                let o = game.obj(*id);
-                o.controller == seat
-                    && o.def.abilities.iter().any(|a| a.mana().is_some() && (!o.tapped || !a.taps_source()))
-            })
-            .collect();
-        // after a special payment the spell's mana abilities can't be activated (`ActivationManaAbilityStep.AFTER`)
-        let sources = if special_used { Vec::new() } else { sources };
+        // Offer activatable mana abilities, even if their restrictions prevent spending here.
+        // A zero-output source remains a legal priority action, but it cannot fund this payment.
+        let offered = if special_used {
+            Vec::new()
+        } else {
+            let paying = game.paying_for.replace(Some(ANY_SPELL));
+            let mut offered = mana_sources_with_kinds(game, seat);
+            game.paying_for.set(paying);
+            offered.retain(|(id, abilities)| abilities.iter().any(|(index, mana, _)| {
+                mana.total() > 0 || game.obj(*id).def.abilities[*index].taps_source()
+                    && !tap_for_mana_extra(game, seat, *id, &[*mana]).is_empty()
+            }));
+            offered
+        };
+        let sources = offered.iter().map(|(id, _)| *id).collect();
         let specials = special_mana_actions(game, seat, &unpaid);
         let q = Query::PlayMana { cost: unpaid_text(&unpaid), sources };
         game.special_mana = !specials.is_empty();
@@ -9546,11 +9623,7 @@ fn pay_mana_from(game: &mut Game, d: &mut dyn Decider, seat: Seat, cost: &ManaCo
             }
             Answer::Obj(_) if special_used => {}
             Answer::Obj(id) => {
-                // a payment offers a source's conditional mana too, even what it can't spend
-                let paying = game.paying_for.get();
-                game.paying_for.set(Some(ANY_SPELL));
-                let mut offered = mana_sources_with_kinds(game, seat).into_iter().find(|(s, _)| *s == id);
-                game.paying_for.set(paying);
+                let mut offered = offered.into_iter().find(|(source, _)| *source == id);
                 // (`getUseableManaAbilities` lists a handler's mana ability with no mana now beside the others:
                 // Three Tree City's "{2}, {T}: Choose a color. Add …" with its {T}: Add {C})
                 if let Some((_, abilities)) = offered.as_mut() {
@@ -26697,6 +26770,136 @@ mod tests {
                 assert!(probe.blockers.iter().all(Vec::is_empty), "a single legal creature cannot start this block");
             }
         }
+    }
+
+    fn mana_fixture(seed: i64) -> Game {
+        let mut game = Game::new(2, seed);
+        game.active = Some(0);
+        game.priority = Some(0);
+        game.turn = 3;
+        game.step = Some(Step::PrecombatMain);
+        game
+    }
+
+    fn mana_card_in_hand(game: &mut Game, db: &crate::card::CardDb, name: &str) -> ObjId {
+        let id = game.create_obj(db.get(name).unwrap_or_else(|| panic!("missing fixture card {name}")), 0, Zone::Library);
+        game.move_to(id, Zone::Hand);
+        id
+    }
+
+    #[derive(Default)]
+    struct ManaProbe {
+        sources: Vec<ObjId>,
+        planned: std::collections::VecDeque<ObjId>,
+    }
+
+    impl Decider for ManaProbe {
+        fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+            match query {
+                Query::Choice { choices, .. } if choices.iter().any(|name| name == "Black") => Answer::Text("Black".into()),
+                Query::PlayMana { sources, .. } => {
+                    self.sources = sources.clone();
+                    self.planned.pop_front().map_or(Answer::Bool(false), |id| {
+                        assert!(sources.contains(&id));
+                        Answer::Obj(id)
+                    })
+                }
+                Query::ChooseAbility { source, abilities } => {
+                    let useful = |index: usize| matches!(game.obj(*source).def.abilities[index],
+                        AbilityDef::ConditionalManaAbility { .. } | AbilityDef::NykthosShrineToNyxManaAbility { .. });
+                    abilities.iter().find(|index| useful(**index)).map_or(Answer::Bool(false), |index| Answer::Ability(*source, *index))
+                }
+                _ => Passer.answer(game, seat, query),
+            }
+        }
+    }
+
+    fn mana_citadel(game: &mut Game, db: &crate::card::CardDb) -> ObjId {
+        let id = mana_card_in_hand(game, db, "Sunken Citadel");
+        enter_battlefield(game, &mut ManaProbe::default(), id, 0, false);
+        game.obj_mut(id).tapped = false;
+        id
+    }
+
+    #[test]
+    fn r2_mana_citadel_does_not_pay_for_unholy_annex_and_can_fund_land_abilities() {
+        let db = crate::cards();
+        for seed in [5_873_907_150_532_282_884, -7_426_792_537_236_884_176] {
+            let mut game = mana_fixture(seed);
+            let citadel = mana_citadel(&mut game, &db);
+            let swamp = on_battlefield(&mut game, &db, "Swamp", 0);
+            let annex = mana_card_in_hand(&mut game, &db, "Unholy Annex // Ritual Chamber");
+            assert!(!playable(&game, 0).contains(&annex), "the two lands make only two mana for this spell");
+            assert!(!playable_abilities(&game, 0).iter().any(|(id, ..)| *id == annex));
+            assert!(!game.obj(citadel).tapped && !game.obj(swamp).tapped);
+            let restricted = game.obj(citadel).def.abilities.iter().position(|a|
+                matches!(a, AbilityDef::ConditionalManaAbility { land_abilities: true, .. })).unwrap();
+            game.obj_mut(citadel).tapped = true;
+            game.player_mut(0).conditional_pool.push((Mana::of(Color::B, 2), citadel, restricted));
+            assert!(!playable(&game, 0).contains(&annex), "restricted mana already floating remains restricted");
+            game.player_mut(0).conditional_pool.clear();
+            game.obj_mut(citadel).tapped = false;
+            on_battlefield(&mut game, &db, "Swamp", 0);
+            assert!(playable(&game, 0).contains(&annex), "a third ordinary source pays for Annex");
+        }
+
+        let mut game = mana_fixture(42);
+        let citadel = mana_citadel(&mut game, &db);
+        let nykthos = on_battlefield(&mut game, &db, "Nykthos, Shrine to Nyx", 0);
+        on_battlefield(&mut game, &db, "Gifted Aetherborn", 0);
+        on_battlefield(&mut game, &db, "Gifted Aetherborn", 0);
+        let sheoldred = mana_card_in_hand(&mut game, &db, "Sheoldred, the Apocalypse");
+        assert!(playable(&game, 0).contains(&sheoldred), "Citadel can pay for the land ability that produces four black");
+        let mut payer = ManaProbe { planned: [nykthos, citadel].into(), ..ManaProbe::default() };
+        assert!(cast(&mut game, &mut payer, 0, sheoldred), "the real nested payment consumes Citadel's restricted mana");
+        assert_eq!(game.obj(sheoldred).zone, Zone::Stack);
+        assert!(game.obj(nykthos).tapped && game.obj(citadel).tapped);
+        assert!(game.player(0).conditional_pool.is_empty());
+    }
+
+    #[test]
+    fn r2_mana_mox_amber_does_not_cover_generic_cost_without_a_colored_legend() {
+        let db = crate::cards();
+        let mut game = mana_fixture(-1_394_362_793_794_899_867);
+        let swamp = on_battlefield(&mut game, &db, "Swamp", 0);
+        let mox = on_battlefield(&mut game, &db, "Mox Amber", 0);
+        let betrayal = mana_card_in_hand(&mut game, &db, "Strategic Betrayal");
+        assert!(!playable(&game, 0).contains(&betrayal));
+        assert!(playable_abilities(&game, 0).iter().any(|(id, ..)| *id == mox));
+        let mut payer = ManaProbe::default();
+        assert!(!pay_mana(&mut game, &mut payer, 0, &ManaCost::parse("{1}{B}").unwrap()));
+        assert_eq!(payer.sources, [swamp]);
+
+        let mut activated = game.clone();
+        play(&mut activated, &mut Passer, 0, mox);
+        assert!(activated.obj(mox).tapped);
+        assert_eq!(activated.player(0).mana_pool.total(), 0);
+
+        on_battlefield(&mut game, &db, "Greasefang, Okiba Boss", 0);
+        assert!(playable(&game, 0).contains(&betrayal));
+        let mut payer = ManaProbe::default();
+        assert!(!pay_mana(&mut game, &mut payer, 0, &ManaCost::parse("{1}{B}").unwrap()));
+        assert!(payer.sources.contains(&mox));
+    }
+
+    #[test]
+    fn r2_mana_payment_only_offers_elves_that_can_tap() {
+        let db = crate::cards();
+        let mut game = mana_fixture(2_722_630_529_992_746_495);
+        let town = on_battlefield(&mut game, &db, "Starting Town", 0);
+        let llanowar = on_battlefield(&mut game, &db, "Llanowar Elves", 0);
+        let mystic = on_battlefield(&mut game, &db, "Elvish Mystic", 0);
+        game.obj_mut(llanowar).sick = true;
+        game.obj_mut(mystic).sick = true;
+        let mut payer = ManaProbe::default();
+        assert!(!pay_mana(&mut game, &mut payer, 0, &ManaCost::parse("{G}").unwrap()));
+        assert_eq!(payer.sources, [town]);
+
+        game.obj_mut(llanowar).sick = false;
+        grant(&mut game, mystic, &AbilityDef::HasteAbility);
+        let mut payer = ManaProbe::default();
+        assert!(!pay_mana(&mut game, &mut payer, 0, &ManaCost::parse("{G}").unwrap()));
+        assert_eq!(payer.sources, [town, llanowar, mystic]);
     }
 
     struct HallPayer {
