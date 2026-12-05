@@ -10,8 +10,8 @@ use crate::decide::{Answer, Decider, Query};
 use crate::log;
 use crate::state::{
     Boost, CreaturePowerPayment, CreaturePowerPaymentKind, Delayed, EnterUntappedPayment, EventKind, Game, GameEvent,
-    Grant, ObjId, Requirement, RequirementKind, ResourceChoice, ResourceCost, ResourceReason, ResourceStage,
-    RevealedHandChoice, Seat, StackItem, Step, Target, TriggerCause, Zone,
+    Grant, LookedCardChoice, ObjId, Requirement, RequirementKind, ResourceChoice, ResourceCost, ResourceReason,
+    ResourceStage, RevealedHandChoice, Seat, StackItem, Step, Target, TriggerCause, Zone,
 };
 use std::sync::Arc;
 
@@ -9324,11 +9324,15 @@ fn scry(game: &mut Game, d: &mut dyn Decider, seat: Seat, amount: i32, rule: &st
         scried(game, seat, amount, false);
         return true;
     }
-    let Some(bottom) = choose_cards(game, d, seat, &cards, &cards, 0, cards.len(), rule) else {
-        return false;
+    let previous = game.looked_card_choice.replace(LookedCardChoice { chooser: seat, cards: cards.clone() });
+    let done = match choose_cards(game, d, seat, &cards, &cards, 0, cards.len(), rule) {
+        Some(bottom) => {
+            let top: Vec<ObjId> = cards.iter().copied().filter(|c| !bottom.contains(c)).collect();
+            put_on_library(game, d, seat, &bottom, false, true) && put_on_library(game, d, seat, &top, true, true)
+        }
+        None => false,
     };
-    let top: Vec<ObjId> = cards.iter().copied().filter(|c| !bottom.contains(c)).collect();
-    let done = put_on_library(game, d, seat, &bottom, false, true) && put_on_library(game, d, seat, &top, true, true);
+    game.looked_card_choice = previous;
     if done {
         scried(game, seat, amount, false);
     }

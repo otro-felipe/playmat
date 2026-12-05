@@ -669,6 +669,13 @@ pub struct RevealedHandChoice {
     pub chosen: Vec<ObjId>,
 }
 
+/// Private card identities visible while one seat makes a choice, without creating a public reveal.
+#[derive(Clone, Debug)]
+pub struct LookedCardChoice {
+    pub chooser: Seat,
+    pub cards: Vec<ObjId>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CreaturePowerPaymentKind {
     Crew,
@@ -1242,6 +1249,7 @@ pub struct Game {
     /// (Java's `possibleTargets`).
     pub searching: Option<(Vec<ObjId>, Vec<ObjId>)>,
     pub revealed_hand_choice: Option<RevealedHandChoice>,
+    pub looked_card_choice: Option<LookedCardChoice>,
     pub creature_power_payment: Option<CreaturePowerPayment>,
     pub resource_choice: Option<ResourceChoice>,
     pub loop_stack: usize,
@@ -1748,6 +1756,7 @@ impl Game {
             mana_kicker_unpayable: None,
             searching: None,
             revealed_hand_choice: None,
+            looked_card_choice: None,
             creature_power_payment: None,
             resource_choice: None,
             loop_stack: 0,

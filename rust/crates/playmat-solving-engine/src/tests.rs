@@ -1605,3 +1605,92 @@ fn resource_context_marks_liliana_self_discard_but_not_thoughtseizes_opponent_ha
         o["type"] != "card" || o["controller"] == "opponent" && o.get("card_types").is_none()
     }));
 }
+
+#[test]
+fn omen_scry_exposes_exactly_the_offered_cards_to_the_choosing_seat() {
+    use playmat_engine::decide::Passer;
+
+    struct ScryProbe {
+        viewer: Seat,
+        top: Vec<ObjId>,
+        deeper: ObjId,
+        rival_top: ObjId,
+        cancel: bool,
+        stopped: bool,
+        saw_selection: bool,
+        saw_ordering: bool,
+    }
+
+    impl Decider for ScryProbe {
+        fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+            let Query::Cards { objs, required } = query else {
+                return Passer.answer(game, seat, query);
+            };
+            assert_eq!(seat, self.viewer);
+            assert_eq!(objs, &self.top);
+            let names: Vec<_> = objs.iter().enumerate().map(|(index, &card)| {
+                OptionView::new(game, seat, "cards", index, Answer::Obj(card), None).card
+            }).collect();
+            assert_eq!(names, vec![Some("Opt".into()), Some("Memory Deluge".into())]);
+            let rival = game.opponent(seat);
+            assert!(objs.iter().all(|&card| observation::visible_name(game, rival, card).is_none()));
+            assert!(observation::visible_name(game, seat, self.deeper).is_none());
+            assert!(observation::visible_name(game, seat, self.rival_top).is_none());
+
+            let visible = playmat_engine::view::game_view(game, seat, &["one", "two"]);
+            // Scry gives the chooser card identities without adding a reveal to either board view.
+            assert_eq!(visible["lookedAt"], json!([]));
+            let hidden = playmat_engine::view::game_view(game, rival, &["one", "two"]);
+            assert_eq!(hidden["lookedAt"], json!([]));
+
+            if *required {
+                self.saw_ordering = true;
+                Answer::Obj(objs[0])
+            } else {
+                self.saw_selection = true;
+                self.stopped = self.cancel;
+                if self.cancel { Answer::Stop } else { Answer::Bool(false) }
+            }
+        }
+
+        fn stopped(&self) -> bool {
+            self.stopped
+        }
+
+        fn stop_after(&mut self, _game: &Game, _step: Step) -> bool {
+            true
+        }
+    }
+
+    let db = playmat_engine::cards();
+    for (viewer, cancel) in [(0, false), (1, false), (0, true)] {
+        let mut game = Game::new(2, 0);
+        game.turn = 1;
+        game.active = Some(viewer);
+        game.step = Some(Step::PrecombatMain);
+        let own: Vec<_> = ["Opt", "Memory Deluge", "Island"].into_iter().map(|name| {
+            game.create_obj(db.get(name).unwrap().clone(), viewer, Zone::Library)
+        }).collect();
+        game.player_mut(viewer).library.extend(own.iter().copied());
+        let rival = game.opponent(viewer);
+        let rival_top = game.create_obj(db.get("Shock").unwrap().clone(), rival, Zone::Library);
+        game.player_mut(rival).library.push(rival_top);
+        let omen = game.create_obj(db.get("Omen of the Sea").unwrap().clone(), viewer, Zone::Hand);
+        let mut probe = ScryProbe { viewer, top: own[..2].to_vec(), deeper: own[2], rival_top, cancel,
+                                    stopped: false, saw_selection: false, saw_ordering: false };
+
+        playmat_engine::rules::put_onto_battlefield(&mut game, &mut probe, omen, viewer);
+        assert_eq!(game.pending.len(), 1);
+        playmat_engine::rules::play_from_priority(&mut game, &mut probe, 2);
+
+        assert!(probe.saw_selection);
+        assert_eq!(probe.saw_ordering, !cancel);
+        assert!(game.looked_card_choice.is_none());
+        assert!(observation::visible_name(&game, viewer, own[0]).is_none());
+        assert!(observation::visible_name(&game, rival, own[1]).is_none());
+        if !cancel {
+            assert_eq!(game.player(viewer).hand, vec![own[1]]);
+            assert_eq!(game.player(viewer).library, vec![own[0], own[2]]);
+        }
+    }
+}

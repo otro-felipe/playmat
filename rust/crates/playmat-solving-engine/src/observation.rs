@@ -36,6 +36,10 @@ pub fn visible_name(game: &Game, seat: Seat, id: ObjId) -> Option<&str> {
             .as_ref()
             .is_some_and(|choice| choice.chooser == seat && choice.shown.contains(&id))
         || game
+            .looked_card_choice
+            .as_ref()
+            .is_some_and(|choice| choice.chooser == seat && choice.cards.contains(&id))
+        || game
             .looked_at
             .iter()
             .any(|look| look.viewer == seat && look.cards.contains(&id));
