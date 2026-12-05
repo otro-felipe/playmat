@@ -100,11 +100,12 @@ async function pairingRows(db,tournamentIds,round=null) {
 const gameQuery = `SELECT m.id,m.round_number,m.match_number,m.ordinal,g.number,g.winner,g.turns,g.start_seat,
   a.id AS a_id,a.name AS a_name,a.archetype AS a_archetype,va.version_id AS a_version,
   b.id AS b_id,b.name AS b_name,b.archetype AS b_archetype,vb.version_id AS b_version,
-  r.frame_count,r.decision_count,r.base_policy,r.encoding
+  r.frame_count,r.decision_count,r.base_policy,r.encoding,re.engine_revision
   FROM bot_local_series m JOIN bot_local_games g ON (g.tournament_id,g.series_id)=(m.tournament_id,m.id)
   JOIN ruleset_bots a ON a.id=m.bot_a JOIN ruleset_bots b ON b.id=m.bot_b
   LEFT JOIN bot_local_round_versions va ON (va.tournament_id,va.round_number,va.bot_id)=(m.tournament_id,m.round_number,m.bot_a)
   LEFT JOIN bot_local_round_versions vb ON (vb.tournament_id,vb.round_number,vb.bot_id)=(m.tournament_id,m.round_number,m.bot_b)
+  LEFT JOIN bot_local_round_engines re ON (re.tournament_id,re.round_number)=(m.tournament_id,m.round_number)
   LEFT JOIN bot_local_replays r ON (r.tournament_id,r.series_id,r.game_number)=(m.tournament_id,m.id,g.number)`
 
 function gameSummary(row) {
@@ -154,7 +155,9 @@ export function createLocalBotTournaments(pool,store) {
         const identities = new Map(upload.bots.map(bot=>[bot.id,bot]))
         for (const round of upload.rounds) {
           await saveRound(db,id,round,bots)
-          await saveRoundVersions(db,id,round,bots,identities,upload.engineRevision)
+          if (round.engineRevision!==undefined) await db.query(`INSERT INTO bot_local_round_engines(tournament_id,round_number,engine_revision)
+            VALUES($1,$2,$3)`,[id,round.number,round.engineRevision])
+          await saveRoundVersions(db,id,round,bots,identities,round.engineRevision??upload.engineRevision)
           await saveLocalCardWinrates(db,id,round.number,round.cardWinrates,bots)
         }
       }
@@ -235,7 +238,7 @@ export function createLocalBotTournaments(pool,store) {
       const enrolled = await pool.query('SELECT 1 FROM bot_local_entries WHERE tournament_id=$1 AND bot_id=$2',[row.id,botId])
       if (!enrolled.rowCount) throw notFound('Bot')
     }
-    const [{rows:versions},pairs] = await Promise.all([
+    const [{rows:versions},pairs,{rows:[roundEngine]}] = await Promise.all([
       pool.query(`SELECT v.*,b.name,b.archetype FROM bot_local_round_versions rv
         JOIN ruleset_bot_versions v ON v.id=rv.version_id
         JOIN ruleset_bots b ON b.id=rv.bot_id
@@ -243,9 +246,10 @@ export function createLocalBotTournaments(pool,store) {
         WHERE rv.tournament_id=$1 AND rv.round_number=$2 AND ($3::uuid IS NULL OR rv.bot_id=$3) ORDER BY e.seat`,
         [row.id,round,botId??null]),
       pairingRows(pool,[row.id],round),
+      pool.query("SELECT engine_revision FROM bot_local_round_engines WHERE tournament_id=$1 AND round_number=$2",[row.id,round]),
     ])
     return {number:round,kind:round===row.round_count?'final':'practice',status:'finished',startedAt:null,finishedAt:null,
-      source:'local',engineRevision:row.engine_revision,baselinePolicy:null,settings:{format:pilotFormat,bestOf:3,
+      source:'local',engineRevision:roundEngine?.engine_revision??row.engine_revision,baselinePolicy:null,settings:{format:pilotFormat,bestOf:3,
         matchesPerPair:row.matches_per_pair,openArchetypesGameOne:false},
     versions:view==='summary'?versions.map(versionHeader):await versionDetails(pool,versions),pairings:pairs.map(confrontation)}
   }
@@ -279,7 +283,7 @@ export function createLocalBotTournaments(pool,store) {
     if (!summary.replayAvailable) return {...summary,artifact:null,pages:[]}
     const {rows:pages} = await pool.query(`SELECT * FROM bot_local_replay_pages
       WHERE tournament_id=$1 AND series_id=$2 AND game_number=$3 ORDER BY page_number`,args)
-    return {...summary,artifact:{version:1,encoding:game.encoding,gameId,engineRevision:row.engine_revision,pageCount:pages.length,
+    return {...summary,artifact:{version:1,encoding:game.encoding,gameId,engineRevision:game.engine_revision??row.engine_revision,pageCount:pages.length,
       frameCount:game.frame_count,decisionCount:game.decision_count,basePolicy:game.base_policy},
     pages:pages.map(page=>pageSummary(row.id,gameId,page,game.encoding))}
   }

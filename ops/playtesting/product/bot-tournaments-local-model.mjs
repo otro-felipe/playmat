@@ -120,7 +120,7 @@ export function normalizeLocalTournament(value) {
   const matchIds = new Set()
   const rounds = value.rounds.map((round,index)=>{
     const required = ['number','matches']
-    const optional = value.version===2?['versions','cardWinrates']:[]
+    const optional = value.version===2?['versions','cardWinrates','engineRevision']:[]
     if (!object(round) || !required.every(key=>Object.hasOwn(round,key))
       || Object.keys(round).some(key=>!required.includes(key) && !optional.includes(key))
       || round.number!==index+1 || !Array.isArray(round.matches)
@@ -138,8 +138,11 @@ export function normalizeLocalTournament(value) {
       pairCounts.set(key,count)
       return {id,a:match.a,b:match.b,winner:match.winner,matchNumber:count,games:gameResults(match.games,match.winner)}
     })
+    const roundRevision = Object.hasOwn(round,'engineRevision')
+      ? textValue(round.engineRevision,'round engine revision',120) : undefined
     return {number:round.number,matches,
-      ...(Object.hasOwn(round,'versions')&&{versions:versionsForRound(round.versions,bots,engineRevision)}),
+      ...(roundRevision!==undefined&&{engineRevision:roundRevision}),
+      ...(Object.hasOwn(round,'versions')&&{versions:versionsForRound(round.versions,bots,roundRevision??engineRevision)}),
       ...(Object.hasOwn(round,'cardWinrates')&&{cardWinrates:cardWinratesForRound(round.cardWinrates,matches,bots)})}
   })
   return {localId:value.localId.toLowerCase(),name:textValue(value.name,'tournament name'),

@@ -45,6 +45,13 @@ BEGIN
 END
 $$;
 
+CREATE TABLE IF NOT EXISTS bot_local_round_engines (
+  tournament_id uuid NOT NULL REFERENCES bot_local_tournaments(id),
+  round_number smallint NOT NULL CHECK (round_number BETWEEN 1 AND 9),
+  engine_revision text NOT NULL,
+  PRIMARY KEY(tournament_id,round_number)
+);
+
 CREATE TABLE IF NOT EXISTS bot_local_round_versions (
   tournament_id uuid NOT NULL,
   round_number smallint NOT NULL CHECK (round_number BETWEEN 1 AND 9),

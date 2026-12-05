@@ -263,7 +263,7 @@ test('[BOT-LOCAL-AC-003] six local rounds preserve frozen decks, final winners a
     const number=index+1
     const wins=number===6?1:0
     const report={botId:'red',opponentBotId:'black',with:{wins:1,losses:0,draws:0},without:{wins:0,losses:0,draws:0}}
-    return {number,matches:[{id:randomUUID(),a:'red',b:'black',winner:wins,games:[
+    return {number,...(number===1&&{engineRevision:'practice-sha'}),matches:[{id:randomUUID(),a:'red',b:'black',winner:wins,games:[
       {winner:wins,turns:8,startSeat:0},{winner:wins,turns:9,startSeat:1-wins},
     ]}],versions:old.bots.map(({id,archetype})=>({botId:id,
       deck:{main:[{name:id==='red'?'Mountain':'Swamp',count:60}],
@@ -298,6 +298,13 @@ test('[BOT-LOCAL-AC-003] six local rounds preserve frozen decks, final winners a
   assert.deepEqual(final.versions[0].deck.sideboard,[{name:'Abrade',count:2},{name:'Yorion, Sky Nomad',count:1}])
   assert.equal(final.versions[0].deck.companion,'Yorion, Sky Nomad')
   const firstVersion=await (await f.request(base+'/rounds/1?view=summary&botId='+red.botId)).json()
+  assert.equal(firstVersion.engineRevision,'practice-sha')
+  assert.equal(firstVersion.versions[0].engineRevision,'practice-sha')
+  assert.equal(final.engineRevision,'local-sha')
+  const practiceGame=base+'/games/'+input.rounds[0].matches[0].id+'-g1'
+  assert.equal((await f.request(practiceGame+'/replay',f.staff,localReplay('zstd'))).status,200)
+  const practiceReplay=await (await f.request(practiceGame)).json()
+  assert.equal(practiceReplay.artifact.engineRevision,'practice-sha')
   assert.equal(firstVersion.versions.length,1)
   assert.notEqual(firstVersion.versions[0].versionId,red.versionId)
   assert.equal(firstVersion.versions[0].deck,undefined)
