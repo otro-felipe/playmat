@@ -22,6 +22,11 @@ RUN cd /engine \
     && mv db/cards.h2.mv.db catalog.sqlite cards-prebuilt/ \
     && rm -rf db saved extensions mageserver.log
 
+FROM rust:1.94-slim-bookworm AS rust-engine
+WORKDIR /source/rust
+COPY rust/ ./
+RUN cargo build --locked --release -p playmat-solving-engine
+
 FROM node:22-bookworm-slim AS web
 WORKDIR /app
 COPY Mage.Web.Client/package*.json ./
@@ -35,6 +40,7 @@ WORKDIR /source/ops/playtesting/product
 COPY ops/playtesting/product/package*.json ./
 RUN npm ci --omit=dev
 COPY ops/playtesting/product/ ./
+COPY ops/playtesting/bot-worker/ ../bot-worker/
 COPY Mage.Web.Client/src/core/decks/archetypes/ ./archetypes/
 WORKDIR /source/ops/playtesting/mcp
 COPY ops/playtesting/mcp/package*.json ./
@@ -54,6 +60,7 @@ WORKDIR /opt/xmage
 COPY --from=engine /engine/ ./
 COPY --from=caddy /usr/bin/caddy /usr/local/bin/caddy
 COPY --from=tools /usr/local/bin/node /usr/local/bin/node
+COPY --from=rust-engine /source/rust/target/release/solving-engine /usr/local/bin/solving-engine
 COPY --from=tools /source/ops/playtesting /opt/playtesting
 COPY --from=web /app/dist /srv/playmat
 COPY Mage.Server/src/main/resources/career /opt/xmage/career-content

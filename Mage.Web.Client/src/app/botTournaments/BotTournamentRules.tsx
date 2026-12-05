@@ -1,0 +1,220 @@
+import { Fragment, useRef, useState } from 'react';
+import { CodeXml } from 'lucide-react';
+import { useT, type MessageKey } from '../i18n';
+import { CardMarkdown, CardPreviewName, type PreviewCard } from '../ui/CardMarkdown';
+import { DeckListView } from '../ui/DeckListView';
+import { Dialog } from '../ui/Dialog';
+import { IconButton } from '../ui/Button';
+import type { BotDecision, FrozenVersion, Rule, Ruleset } from './botTournamentApi';
+import styles from './BotTournaments.module.css';
+
+const humanize = (key: string) => key.replaceAll('_', ' ').replace(/^./, (first) => first.toUpperCase());
+const label = (item: Rule) => item.title ?? item.archetype ?? item.id ?? (item.decision ? humanize(item.decision) : '');
+
+function RuleText({ text, cards }: { text: string; cards?: PreviewCard[] }) {
+  return <>{text.split(/(\[\[[^\]\n]+\]\])/).map((part, index) => <Fragment key={index}>{
+    part.startsWith('[[') && part.endsWith(']]')
+      ? <CardPreviewName card={{ name: part.slice(2, -2) }} />
+      : <CardMarkdown cards={cards} text={part} />
+  }</Fragment>)}</>;
+}
+
+function RuleValues({ value, cards, property = '' }: { value: unknown; cards?: PreviewCard[]; property?: string }) {
+  if (Array.isArray(value)) return <ul>{value.map((item, index) =>
+    <li key={index}><RuleValues value={item} cards={cards} property={property} /></li>)}</ul>;
+  if (value && typeof value === 'object') return <ul>{Object.entries(value).map(([name, item]) => <li key={name}>
+    <span className={styles.field}>{humanize(name)}</span><RuleValues value={item} cards={cards} property={name} />
+  </li>)}</ul>;
+  if (value == null) return <span>—</span>;
+  const display = typeof value === 'string' ? value : String(value);
+  return <span>{typeof value === 'string' && ['card', 'source_card', 'hand_has', 'opponent_has_played', 'opponent_has_revealed'].includes(property)
+    ? <CardPreviewName card={{ name: value }} /> : <RuleText text={display} cards={cards} />}</span>;
+}
+
+function RuleJson({ data }: { data: Rule }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  return <>
+    <IconButton ref={button} label={t('botCup.ruleJson')} icon={<CodeXml size={16} />}
+      onClick={() => setOpen(true)} />
+    <Dialog open={open} onOpenChange={setOpen} title={label(data) || t('botCup.ruleJson')} returnFocusRef={button} width="lg">
+      <pre className={styles.ruleJson}>{JSON.stringify(data, null, 2)}</pre>
+    </Dialog>
+  </>;
+}
+
+function SideboardCards({ cards }: { cards: Record<string, number> }) {
+  return <p className={styles.cardCounts}>{Object.entries(cards).map(([name, count]) =>
+    <span key={name}>{count}× <CardPreviewName card={{ name }} /></span>)}</p>;
+}
+
+function RuleCard({ data, cards }: { data: Rule; cards?: PreviewCard[] }) {
+  const t = useT();
+  return <article className={styles.ruleCard}>
+    <header>
+      <strong><RuleText text={label(data)} cards={cards} /></strong>
+      <div>{typeof data.priority === 'number' && <small>{t('botCup.priority', { number: data.priority })}</small>}
+        <RuleJson data={data} /></div>
+    </header>
+    {data.explanation && <p><RuleText text={data.explanation} cards={cards} /></p>}
+    <dl className={styles.ruleShape}>
+      {data.when && Object.keys(data.when).length > 0 && <div>
+        <dt>{t('botCup.conditions')}</dt><dd><RuleValues value={data.when} cards={cards} /></dd>
+      </div>}
+      {data.then && Object.keys(data.then).length > 0 && <div>
+        <dt>{t('botCup.response')}</dt><dd><RuleValues value={data.then} cards={cards} /></dd>
+      </div>}
+      {data.in && <div><dt>{t('botCup.cardIn')}</dt><dd><SideboardCards cards={data.in} /></dd></div>}
+      {data.out && <div><dt>{t('botCup.cardOut')}</dt><dd><SideboardCards cards={data.out} /></dd></div>}
+    </dl>
+  </article>;
+}
+
+function matchupCondition(condition: unknown): boolean {
+  if (Array.isArray(condition)) return condition.some(matchupCondition);
+  if (!condition || typeof condition !== 'object') return false;
+  return Object.entries(condition).some(([key, value]) =>
+    key === 'opponent_is_archetype' || key === 'opponent_has_played' || key === 'opponent_has_revealed' || matchupCondition(value));
+}
+
+function RuleGroups({ ruleset, cards }: { ruleset: Ruleset; cards: PreviewCard[] }) {
+  const t = useT();
+  const all = ruleset.rules ?? [];
+  const openingRules = all.filter((rule) => rule.decision === 'mulligan' || rule.decision === 'bottom');
+  const nonOpening = all.filter((rule) => !openingRules.includes(rule));
+  const groups: [MessageKey, Rule[]][] = [
+    ['botCup.openingRules', openingRules],
+    ['botCup.generalRules', nonOpening.filter((rule) => !matchupCondition(rule.when))],
+    ['botCup.matchupRules', nonOpening.filter((rule) => matchupCondition(rule.when))],
+    ['botCup.profiles', ruleset.profiles ?? []],
+    ['botCup.sideboard', ruleset.sideboard ?? []],
+  ];
+  return <div className={styles.ruleGroups}>{groups.filter(([, items]) => items.length > 0).map(([title, items]) =>
+    <details key={title}>
+      <summary>{t(title)} <small>{items.length}</small></summary>
+      <div className={styles.ruleList}>{items.map((item, index) =>
+        <RuleCard key={item.id ?? item.archetype ?? index} data={item} cards={cards} />)}</div>
+    </details>)}</div>;
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => sameJson(value, b[index]));
+  }
+  const left = Object.entries(a);
+  const right = b as Record<string, unknown>;
+  return left.length === Object.keys(right).length && left.every(([name, value]) => Object.hasOwn(right, name) && sameJson(value, right[name]));
+}
+
+function ruleDiff(current: Rule[], before: Rule[]) {
+  const indexOf = (items: Rule[]) => new Map(items.map((item, index) => [item.id ?? item.archetype ?? String(index), { item, index }]));
+  const next = indexOf(current);
+  const prior = indexOf(before);
+  return [...new Set([...next.keys(), ...prior.keys()])].flatMap((id) => {
+    const from = prior.get(id);
+    const to = next.get(id);
+    const item = to?.item ?? from?.item;
+    if (!item || (from && to && from.index === to.index && sameJson(from.item, to.item))) return [];
+    return [{ id, item, kind: from && to ? 'changed' as const : from ? 'removed' as const : 'added' as const }];
+  });
+}
+
+function cardDiff(next: FrozenVersion['deck']['main'], previous: FrozenVersion['deck']['main']) {
+  const now = new Map(next.map(({ name, count }) => [name, count]));
+  const before = new Map(previous.map(({ name, count }) => [name, count]));
+  return [...new Set([...now.keys(), ...before.keys()])].flatMap((name) => {
+    const count = (now.get(name) ?? 0) - (before.get(name) ?? 0);
+    return count ? [{ name, count }] : [];
+  });
+}
+
+function VersionDelta({ current, previous }: { current: FrozenVersion; previous: FrozenVersion }) {
+  const t = useT();
+  const groups = (['rules', 'profiles', 'sideboard'] as const).map((key) =>
+    [key, ruleDiff(current.ruleset[key] ?? [], previous.ruleset[key] ?? [])] as const);
+  const cards = (['main', 'sideboard'] as const).map((key) => [key, cardDiff(current.deck[key], previous.deck[key])] as const);
+  const count = [...groups, ...cards].reduce((total, [, items]) => total + items.length, 0);
+  return <details className={styles.delta}>
+    <summary>{t('botCup.changes')} <small>{count}</small></summary>
+    {!count && <p>{t('botCup.noChanges')}</p>}
+    {groups.map(([group, items]) => items.length > 0 && <div key={group}>
+      <strong>{t(`botCup.${group}`)}</strong>
+      <ul>{items.map(({ id, item, kind }) => <li key={id}>
+        <span data-change={kind}>{t(`botCup.change.${kind}`)}</span> <RuleText text={label(item) || id} />
+      </li>)}</ul>
+    </div>)}
+    {cards.map(([zone, items]) => items.length > 0 && <div key={zone}>
+      <strong>{t(zone === 'main' ? 'decklist.group.all' : 'decklist.group.sideboard')}</strong>
+      <ul>{items.map(({ name, count: delta }) => <li key={name}>
+        <span data-change={delta > 0 ? 'added' : 'removed'}>{delta > 0 ? '+' : '−'}{Math.abs(delta)}</span> <CardPreviewName card={{ name }} />
+      </li>)}</ul>
+    </div>)}
+  </details>;
+}
+
+export function FrozenVersions({ versions, previous }: { versions: FrozenVersion[]; previous?: FrozenVersion[] }) {
+  const t = useT();
+  return <section className={styles.panel}>
+    <h2>{t('botCup.versions')}</h2>
+    <div className={styles.versions}>{versions.map((version) => {
+      const prior = previous?.find((item) => item.botId === version.botId);
+      const deck = {
+        main: version.deck.main.map(({ name, count }) => ({ name, amount: count })),
+        sideboard: version.deck.sideboard.map(({ name, count }) => ({ name, amount: count })),
+      };
+      return <article className={styles.version} key={version.botId}>
+        <header><h3>{version.name}</h3><p>{version.archetype} · {t('botCup.version', { number: version.number })}</p></header>
+        {prior && <VersionDelta current={version} previous={prior} />}
+        <details>
+          <summary>{t('botCup.mainAndSideboard')}</summary>
+          <DeckListView {...deck} />
+        </details>
+        <RuleGroups ruleset={version.ruleset} cards={[...deck.main, ...deck.sideboard]} />
+        <a className={styles.download}
+          href={'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(version, null, 2))}
+          download={`${version.botId}-${version.number}.json`}>{t('botCup.downloadVersion')}</a>
+      </article>;
+    })}</div>
+  </section>;
+}
+
+export function DecisionCard({ decision, basePolicy }: { decision?: BotDecision; basePolicy?: string }) {
+  const t = useT();
+  if (!decision) return <section className={styles.decision} aria-label={t('botCup.decision')}><h2>{t('botCup.frameState')}</h2></section>;
+  const selected = decision.selected;
+  const action = typeof selected === 'string' ? selected : selected?.label ?? selected?.name ?? selected?.kind;
+  const title = decision.title ?? decision.rule?.title ?? decision.rule_id;
+  const fallback = decision.provenance?.kind === 'base_policy' || decision.source === 'fallback';
+  const guard = decision.provenance?.kind === 'guard';
+  const source = guard ? 'guardSource' : fallback ? 'baseSource' : title ? 'ruleSource' : 'actionSource';
+  const profile = typeof decision.opponent_profile === 'string' ? decision.opponent_profile : decision.opponent_profile?.archetype;
+  const choices = Array.isArray(decision.chosen) ? decision.chosen : decision.chosen ? [decision.chosen] : [];
+  const targets = decision.kind === 'target' || decision.kind === 'block_target'
+    ? choices.flatMap((choice) => choice.card ? [choice.card] : choice.player ? [choice.player] : []) : [];
+  const card = decision.context?.source_card;
+  const cards = [card, ...choices.map((item) => item.card), ...(decision.options ?? []).map((item) => item.card)]
+    .flatMap((name) => name ? [{ name }] : []);
+  return <section className={styles.decision} data-seat={decision.actor_seat} aria-label={t('botCup.decision')}>
+    <div className={styles.decisionHeader}><strong>{decision.actor}</strong><small>{t(`botCup.${source}`)}</small></div>
+    <h2><RuleText text={action || decision.kind || t('botCup.decision')} cards={cards} /></h2>
+    {title && !decision.rule && <strong><RuleText text={title} cards={cards} /></strong>}
+    {decision.explanation && decision.explanation !== decision.rule?.explanation && <p><RuleText text={decision.explanation} cards={cards} /></p>}
+    {fallback && !guard && !decision.explanation && <p className={styles.muted}>{t('botCup.baseExplanation')}
+      {decision.provenance?.policy || basePolicy ? <> · {decision.provenance?.policy ?? basePolicy}</> : null}</p>}
+    <dl className={styles.ruleShape}>
+      {card && <div><dt>{t('botCup.sourceCard')}</dt><dd><CardPreviewName card={{ name: card }} /></dd></div>}
+      {targets.length > 0 && <div><dt>{t('botCup.target')}</dt><dd><RuleText text={targets.join(', ')} cards={cards} /></dd></div>}
+      {profile && <div><dt>{t('botCup.profile')}</dt><dd>{profile}</dd></div>}
+    </dl>
+    {decision.rule && <RuleCard data={decision.rule} cards={cards} />}
+    {!!decision.options?.length && <details>
+      <summary>{t('botCup.possibleActions')} <small>{decision.options.length}</small></summary>
+      <ul>{decision.options.map((option, index) => <li key={`${option.id ?? ''}:${index}`}>
+        {option.card ? <CardPreviewName card={{ name: option.card }} /> : option.player ?? option.value ?? option.type ?? option.id}
+      </li>)}</ul>
+    </details>}
+  </section>;
+}

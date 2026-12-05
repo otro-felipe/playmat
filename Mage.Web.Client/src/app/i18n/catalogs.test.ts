@@ -11,17 +11,18 @@ import support from './en/support';
 import social from './en/social';
 import replay from './en/replay';
 import analysis from './en/analysis';
+import botTournaments from './en/botTournaments';
 import es from './es';
 import { createTranslator, type Message } from './translate';
 
-const english: Record<string, Message> = { ...core, ...settings, ...events, ...about, ...career, ...match, ...legal, ...whatsNew, ...support, ...social, ...replay, ...analysis };
+const english: Record<string, Message> = { ...core, ...settings, ...events, ...about, ...career, ...match, ...legal, ...whatsNew, ...support, ...social, ...replay, ...analysis, ...botTournaments };
 
 const placeholders = (message: Message) =>
   new Set((typeof message === 'string' ? [message] : Object.values(message)).flatMap((text) => [...(text ?? '').matchAll(/\{(\w+)\}/g)].map((match) => match[1])));
 
 describe('catalogs', () => {
   test('English namespaces do not reuse a key', () => {
-    const count = [core, settings, events, about, career, match, legal, whatsNew, support, social, replay, analysis].reduce((total, catalog) => total + Object.keys(catalog).length, 0);
+    const count = [core, settings, events, about, career, match, legal, whatsNew, support, social, replay, analysis, botTournaments].reduce((total, catalog) => total + Object.keys(catalog).length, 0);
     expect(Object.keys(english)).toHaveLength(count);
   });
 

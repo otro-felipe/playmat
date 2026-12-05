@@ -16,6 +16,9 @@ import { listPlayers, createPlayer, createPlayerSlot, renamePlayerSlot, updatePl
 import { changeReservation, restorePlayerReservations } from './player-reservations.mjs'
 import { ownedPlayer, readTournamentDeck, setTournamentAdmins, tournamentActor, validateTournamentDeck as engineDeckCheck } from './tournament-access.mjs'
 import { createTournamentRoutes } from './tournament-routes.mjs'
+import { createBotTournamentRoutes } from './bot-tournaments-routes.mjs'
+import { createBotTournamentService } from './bot-tournaments-service.mjs'
+import { unavailable as botWorkerUnavailable } from './bot-tournaments-model.mjs'
 import { publicDeckStatistics } from './public-deck-statistics.mjs'
 import { createTournamentService } from './tournaments.mjs'
 import { createTournamentTableBridge, restoreTournamentTable } from './tournament-table-bridge.mjs'
@@ -140,7 +143,7 @@ export async function createProduct({
   databaseUrl, schema = 'playmat_product', replayDirectory, store, insecureCookie = false, enableInternal = true,
   purgeExpiredHistory = false,
   publicUrl, oauthClients = [], oauthClientOptions, eventOptions, signup, turnstile, readSpectatorEngine, validateTournamentDeck = engineDeckCheck,
-  analysisEngine,
+  analysisEngine, validateRulesetBotVersion, botEngineRevision,
 }) {
   if (!databaseUrl || !/^[a-z_][a-z0-9_]{0,60}$/.test(schema)) throw Error('A valid product database configuration is required')
   const challenge = createTurnstile(publicUrl, turnstile)
@@ -157,6 +160,7 @@ export async function createProduct({
     await pool.query(await readFile(resolve(directory, 'theory-schema.sql'), 'utf8'))
     await pool.query(await readFile(resolve(directory, 'tournament-access.sql'), 'utf8'))
     await pool.query(await readFile(resolve(directory, 'tournaments.sql'), 'utf8'))
+    await pool.query(await readFile(resolve(directory, 'bot-tournaments-schema.sql'), 'utf8'))
     await pool.query(await readFile(resolve(directory, 'tournament-table-bridge.sql'), 'utf8'))
     await pool.query(await readFile(resolve(directory, 'history-retention.sql'), 'utf8'))
     await pool.query(await readFile(resolve(directory, 'admin-analysis.sql'), 'utf8'))
@@ -193,6 +197,22 @@ export async function createProduct({
   const tournamentRoutes = createTournamentRoutes({
     pool, tournaments, bridge:tournamentBridge, broadcast, annotatePairings: analyses.annotatePairings,
     resolveActor:async req=>tournamentActor(pool,await id.resolve(req)), body, send, requireScope,
+  })
+  const botValidationSlots = createConcurrencyLimit(3,1)
+  const botTournamentService = createBotTournamentService(pool, {
+    engineRevision:botEngineRevision,
+    async validateVersion(payload) {
+      if (!validateRulesetBotVersion) throw botWorkerUnavailable()
+      await validateRulesetBotVersion(payload)
+      const deck = { name:payload.name,data:{ cards:payload.deck.main.map(card=>({cardName:card.name,amount:card.count})),
+        sideboard:payload.deck.sideboard.map(card=>({cardName:card.name,amount:card.count})) } }
+      await validateTournamentDeck(pool,null,deck,payload.format)
+    },
+  })
+  const botTournamentRoutes = createBotTournamentRoutes({
+    service:botTournamentService, resolveActor:async req=>tournamentActor(pool,await id.resolve(req)), body, send,
+    readPage:store ? key=>store.get(key) : undefined,
+    signPage:store?.signGet ? key=>store.signGet(key,{expiresIn:300}) : undefined, validateWork:botValidationSlots,
   })
   const spectators = createSpectators({storage:spectatorStorage(pool, archive),readEngine:readSpectatorEngine})
   const theory = createTheoryStore(pool, review)
@@ -331,6 +351,7 @@ export async function createProduct({
       }))
     }
     if (await tournamentRoutes.route(req,res,url)) return
+    if (await botTournamentRoutes.route(req,res,url)) return
     if (await analyses.route(req, res, url, { resolve: id.resolve, body, send, heavy: key => {
       const release = heavyWork('analysis:' + key)
       if (!release) throttleRequest(res, 2)

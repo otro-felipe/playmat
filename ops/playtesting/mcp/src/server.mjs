@@ -17,6 +17,7 @@ import { registerPostMatchReviewPrompt, reviewManifestInput, reviewEvidenceInput
 import { closedPlayerReceipts, playLine, waitForLine, withLineRecovery } from './line-runtime.mjs';
 import { scopeLineAction, unverifiedLineAction } from './line-recovery.mjs';
 import { registerTheorycraftTools } from './theorycraft.mjs';
+import { botOwnerOperations, isBotTournamentOperation, registerBotTournamentTools } from './bot-tournaments.mjs';
 import { analysisScope, registerAnalysisPrompt, registerAnalysisTools } from './admin-analysis.mjs';
 import { compactGameState, createViewMemory, formatGameReceipt, resetViewMemory } from './state-view.mjs';
 import { cancelPlayerReservation, checkPlayerSelection, inspectPlayerReservation, playerLease, requirePlayerControl, resolvePlayerActor, samePlayerControl } from './player-seats.mjs';
@@ -289,9 +290,10 @@ function registerTools(mcp, { contextFor, invitationOrigin, onResponseWritten })
       humanTableId: Uuid.optional().describe('Supply the opted-in table ID on every call for the Human Player. Omit to use the MCP Player.') };
     const tournamentManagement = scope === 'tournaments:manage';
     const staffAnalysis = scope === analysisScope;
-    const accountMutation = tournamentManagement || staffAnalysis || name === 'rename_player_slot';
+    const botOwner = botOwnerOperations.has(name);
+    const accountMutation = tournamentManagement || staffAnalysis || botOwner || name === 'rename_player_slot';
     const idempotent = ['create_tournament', 'start_tournament', 'stop_tournament', 'void_tournament', 'release_stale_tournament_reservation', 'rename_player_slot'].includes(name);
-    inputSchema = accountMutation ? z.strictObject(inputSchema) : { ...inputSchema, playerId: Uuid.optional().describe('Persistent Thoughtseize player ID from list_players. Supply it on each seat call when your connection controls named players. A profile-bound grant keeps its own player when omitted. Use game object IDs for targets inside actions.') };
+    inputSchema = accountMutation || isBotTournamentOperation(name) ? z.strictObject(inputSchema) : { ...inputSchema, playerId: Uuid.optional().describe('Persistent Thoughtseize player ID from list_players. Supply it on each seat call when your connection controls named players. A profile-bound grant keeps its own player when omitted. Use game object IDs for targets inside actions.') };
     mcp.registerTool(name, { description, inputSchema, annotations: { readOnlyHint, ...(idempotent && { idempotentHint: true }),
       ...(['stop_tournament', 'void_tournament'].includes(name) && { destructiveHint: true }) },
       _meta: { securitySchemes: scopes.map(value => ({ type: 'oauth2', scopes: [value] })) },
@@ -319,7 +321,8 @@ function registerTools(mcp, { contextFor, invitationOrigin, onResponseWritten })
           throw new ToolError('forbidden', tournamentManagement
             ? 'An administrator must authorize the account connection with the optional tournaments:manage permission.'
             : staffAnalysis ? 'Staff analyses require the administrator account connection with the optional analyses:manage permission.'
-              : 'This credential lacks the required scope.');
+              : botOwner ? 'Ruleset Bot ownership requires the account connection with the library permission.'
+                : 'This credential lacks the required scope.');
         }
         checkPlayerSelection(actor, scope === 'history' ? { ...args, playerId: undefined } : args, name);
         const humanRoute = args.humanTableId && (gameTool || name === 'start_match');
@@ -800,6 +803,7 @@ function registerTools(mcp, { contextFor, invitationOrigin, onResponseWritten })
   tool('save_game_quality', 'Save a game-wide quality verdict with an optional Markdown reason and evidence anchor. The account must own both seats. Use the game ID and archive revision from get_match_review. Only representative games without major interruptions, confusion or misplays qualify for true.',
     saveGameQualityInput, 'history', (args) => fromProduct('save_game_quality', args));
   registerTheorycraftTools(tool, fromProduct);
+  registerBotTournamentTools(tool, fromProduct);
   registerAnalysisTools(tool, fromProduct);
   tool('join_analysis_fork', 'Join the reserved seat of a staff analysis fork with the single-use joinToken you were given, then play it with the usual tools (get_game_state, play_line). You see only your own seat. The engine first replays the earlier part of the game; wait for your first decision.', {
     joinToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/), ...agentRuntime,
@@ -813,7 +817,7 @@ function registerTools(mcp, { contextFor, invitationOrigin, onResponseWritten })
 }
 
 export function createMcpServer({
-  authorize, createEngine, product, eventRequest, publishSeatEvent, oauthResourceMetadata, invitationOrigin, allowedOrigins = [], maxSeats = 64,
+  authorize, createEngine, product, eventRequest, publishSeatEvent, oauthResourceMetadata, invitationOrigin, allowedOrigins = [], maxSeats = 64, rateClock,
 }) {
   const seats = new Map();
   const seatWatchers = new Map();
@@ -852,7 +856,7 @@ export function createMcpServer({
   const rate = createLimits({
     ingress: { client: 1200, total: 6000, window: 60_000 },
     account: { client: 600, total: 4000, window: 60_000 },
-  });
+  }, { now: rateClock });
   // An SDK client keeps its GET event stream open while making tool calls.
   // An eight-seat tournament plus its organizer can use nine of each per account.
   // A rate-exempt (administrator) account skips its per-account rate and caps and is

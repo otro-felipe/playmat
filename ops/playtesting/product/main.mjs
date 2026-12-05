@@ -1,6 +1,7 @@
 import { createProduct } from './product.mjs'
 import { s3Store } from './archive.mjs'
 import { postmarkSignupMailer } from './signup.mjs'
+import { readEngineRevision, validateBotVersion } from '../bot-worker/runner.mjs'
 
 async function start() {
   const bucket = process.env.PLAYMAT_S3_BUCKET
@@ -15,6 +16,8 @@ async function start() {
     databaseUrl: process.env.DATABASE_URL,
     replayDirectory: process.env.PLAYMAT_REPLAY_DIR ?? '/opt/xmage/saved/replays',
     store,
+    botEngineRevision: await readEngineRevision(),
+    validateRulesetBotVersion: validateBotVersion,
     purgeExpiredHistory: process.env.PLAYMAT_PURGE_EXPIRED_MATCH_HISTORY === 'true',
     insecureCookie: process.env.PLAYMAT_INSECURE_COOKIE === 'true',
     publicUrl: process.env.PLAYMAT_PUBLIC_URL,

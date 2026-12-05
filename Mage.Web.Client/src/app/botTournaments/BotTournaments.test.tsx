@@ -1,0 +1,120 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, expect, test, vi } from 'vitest';
+import { BotTournamentScreen, BotTournamentsScreen } from './BotTournaments';
+
+const root = '/api/playtesting/bot-tournaments';
+const draft = {
+  id: 'pilot', name: 'Pioneer pilot', status: 'draft', capacity: 4, entryCount: 0, matchesPerPair: 25, bestOf: 3,
+  entries: [], rounds: [], standings: [], viewer: { isAdmin: true, username: 'Felipe' },
+};
+let client: QueryClient;
+
+afterEach(() => {
+  cleanup();
+  client?.clear();
+  vi.unstubAllGlobals();
+});
+
+function mount(path: string, respond: (path: string, init?: RequestInit) => unknown) {
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => Response.json(respond(String(url), init)));
+  vi.stubGlobal('fetch', fetcher);
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/tournaments/bots" element={<BotTournamentsScreen />} />
+          <Route path="/tournaments/bots/:id" element={<BotTournamentScreen />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return { view, fetcher };
+}
+
+test('[BOT-WEB-01] creating a Pioneer draft keeps release explicit', async () => {
+  const { view, fetcher } = mount('/tournaments/bots', (path, init) => {
+    if (path === root && init?.method !== 'POST') return { tournaments: [], viewer: draft.viewer };
+    if (path.endsWith('ruleset-bots')) return { bots: [], viewer: draft.viewer };
+    return draft;
+  });
+
+  fireEvent.click(await view.findByRole('button', { name: 'Create draft' }));
+  fireEvent.change(view.getByRole('textbox', { name: 'Name' }), { target: { value: draft.name } });
+  fireEvent.click(view.getByRole('button', { name: 'Save draft' }));
+  await view.findByRole('heading', { name: draft.name });
+  expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url, init]) => [
+    url,
+    JSON.parse(String(init?.body)),
+  ])).toEqual([[root, { name: draft.name, capacity: 4, matchesPerPair: 25, bestOf: 3 }]]);
+  expect(view.getByRole('button', { name: 'Open registration' })).toBeTruthy();
+});
+
+test('[BOT-WEB-02] observers can open frozen rules and replays without enrollment controls', async () => {
+  const version = {
+    botId: 'black', versionId: 'v1', name: 'Luna', archetype: 'Waste Not', number: 1,
+    deck: { main: [{ name: 'Swamp', count: 24 }], sideboard: [{ name: 'Duress', count: 4 }] },
+    ruleset: { id: 'waste-not', version: '1', rules: [{ id: 'push', title: 'Save Push' }] },
+  };
+  const { view, fetcher } = mount('/tournaments/bots/pilot', (path) => {
+    if (path.includes('/rounds/1/games')) return {
+      games: [{ id: 'g1', roundNumber: 1, gameNumber: 1, matchNumber: 1, status: 'finished', bots: [{ id: 'black', name: 'Luna' }, { id: 'red', name: 'Red' }] }],
+      nextCursor: null,
+    };
+    if (path.endsWith('/rounds/1')) return { number: 1, status: 'finished', kind: 'practice', versions: [version], pairings: [] };
+    return {
+      ...draft, viewer: null, status: 'running', roundNumber: 1, entryCount: 4,
+      rounds: [{ number: 1, kind: 'practice', status: 'running', completedJobs: 10, totalJobs: 150 }],
+    };
+  });
+  await view.findByText('Save Push');
+  expect((await view.findByRole('link', { name: /Luna.*Red/i })).getAttribute('href')).toBe('/tournaments/bots/pilot/replay/g1');
+  expect(view.queryByRole('button', { name: 'Open registration' })).toBeNull();
+  expect(view.queryByRole('button', { name: 'Enroll bot' })).toBeNull();
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith('ruleset-bots'))).toBe(false);
+});
+
+test('[BOT-WEB-05] a filled draft announces what release does and requires confirmation', async () => {
+  let entryCount = 3;
+  const { view, fetcher } = mount('/tournaments/bots/pilot', (path, init) => {
+    if (path.endsWith('ruleset-bots')) return { viewer: draft.viewer, bots: [{ id: 'red', name: 'Red', archetype: 'Mono Red', latestVersionId: 'v2', latestVersionNumber: 2 }] };
+    if (path.endsWith('/entries') && init?.method === 'POST') entryCount = 4;
+    if (path.endsWith('/open') && init?.method === 'POST') return { ...draft, status: 'running', entryCount };
+    return { ...draft, entryCount };
+  });
+  fireEvent.change(await view.findByRole('combobox', { name: 'Your bot' }), { target: { value: 'red' } });
+  fireEvent.click(view.getByRole('button', { name: 'Enroll bot' }));
+  await waitFor(() => expect(fetcher.mock.calls.some(([url, init]) =>
+    url.endsWith('/entries') && JSON.parse(String(init?.body)).botId === 'red')).toBe(true));
+  fireEvent.click(await view.findByRole('button', { name: 'Release and start' }));
+  await view.findByText('Round 1 starts as soon as this draft is released.');
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/open'))).toBe(false);
+  fireEvent.click(view.getByRole('button', { name: 'Confirm start' }));
+  await waitFor(() => expect(fetcher.mock.calls.some(([url, init]) => url.endsWith('/open') && init?.method === 'POST')).toBe(true));
+});
+
+test('[BOT-WEB-06] publishing a ruleset draft only creates a bot and a version', async () => {
+  const published = { id: 'black', name: 'Waste Not', archetype: 'Waste Not', latestVersionId: 'black-v1', latestVersionNumber: 1 };
+  let hasVersion = false;
+  const { view, fetcher } = mount('/tournaments/bots/pilot', (path, init) => {
+    if (path.endsWith('/ruleset-bots') && init?.method === 'POST') return published;
+    if (path.endsWith('/ruleset-bots')) return { viewer: draft.viewer, bots: hasVersion ? [published] : [] };
+    if (path.endsWith('/black/versions')) { hasVersion = true; return { versionId: 'black-v1' }; }
+    return draft;
+  });
+  fireEvent.click(await view.findByRole('button', { name: 'Publish bot version' }));
+  fireEvent.change(view.getByRole('textbox', { name: 'Bot name' }), { target: { value: 'Waste Not' } });
+  fireEvent.change(view.getByRole('textbox', { name: 'Archetype' }), { target: { value: 'Waste Not' } });
+  const version = { deck: { main: [{ name: 'Swamp', count: 60 }], sideboard: [] }, ruleset: { id: 'waste-not', version: 1, rules: [] } };
+  fireEvent.change(view.getByRole('textbox', { name: 'Deck and ruleset JSON' }), { target: { value: JSON.stringify(version) } });
+  fireEvent.click(view.getByRole('button', { name: /^Publish$/ }));
+  await view.findByRole('option', { name: /Waste Not.*Version 1/ });
+  expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url, init]) => [
+    url, JSON.parse(String(init?.body)),
+  ])).toEqual([
+    ['/api/playtesting/ruleset-bots', { name: 'Waste Not', archetype: 'Waste Not' }],
+    ['/api/playtesting/ruleset-bots/black/versions', version],
+  ]);
+});

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { ToolError } from './game-seat.mjs';
+import { botTournamentRequest, botTournamentResponse, isBotTournamentOperation } from './bot-tournaments.mjs';
 
 const analysisOperations = new Set(['list_analyses', 'get_analysis', 'create_analysis', 'delete_analysis', 'set_featured_analysis',
   'read_analysis_evidence', 'save_analysis_entries', 'mark_trivial_entries', 'save_analysis_game', 'save_analysis_overview',
@@ -262,8 +263,11 @@ export function createProductClient(baseUrl, publicUrl) {
         path = `${root}/analysis-forks/join`;
         config = { method: 'POST', body: { joinToken: args.joinToken, ...(args.model ? { model: args.model } : {}) } };
         break;
-      default:
-        throw new ToolError('invalid_operation', 'No such Thoughtseize operation.');
+      default: {
+        const botRequest = botTournamentRequest(name, args);
+        if (!botRequest) throw new ToolError('invalid_operation', 'No such Thoughtseize operation.');
+        ({ path, config } = botRequest);
+      }
     }
     const response = await request(token, path, { ...config, playerId, perspective,
       ...(['list_joinable_games','inspect_game_invite','get_game_invite'].includes(name) && {inviteToken:args.inviteToken}) });
@@ -300,6 +304,15 @@ export function createProductClient(baseUrl, publicUrl) {
         }
         throw new ToolError('review_conflict', 'Read the current archive and annotation revisions before retrying.');
       }
+      if (isBotTournamentOperation(name) && [400, 403, 404, 409, 422, 429, 503].includes(response.status)) {
+        const result = await response.json().catch(() => null);
+        if (typeof result?.code === 'string' && /^[a-z_]{3,48}$/.test(result.code) && typeof result.error === 'string') {
+          throw new ToolError(result.code, result.error);
+        }
+        if ([400, 422].includes(response.status) && typeof result?.error === 'string') {
+          throw new ToolError('invalid_input', result.error);
+        }
+      }
       if (analysisOperations.has(name)) {
         const result = await response.json().catch(() => null);
         if (typeof result?.code === 'string' && /^[a-z_]{3,48}$/.test(result.code)) {
@@ -322,6 +335,7 @@ export function createProductClient(baseUrl, publicUrl) {
       throw new ToolError(...known);
     }
     const data = response.status === 204 ? { accepted: true } : await response.json();
+    if (isBotTournamentOperation(name)) return botTournamentResponse(name, data, args, publicUrl);
     if (name === 'create_tournament') {
       const path = '/tournaments/' + encode(data.id);
       const publicLink = publicUrl ? new URL(path, publicUrl).href : path;

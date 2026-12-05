@@ -41,6 +41,10 @@ const guides = [
     description: 'Research matchups, reconstruct decisions and grade supported plays and omissions.',
   },
   {
+    name: 'bot-tournaments', title: 'Pioneer Ruleset Bot tournaments',
+    description: 'Publish a bot version, enter a tournament, and download compressed replays for local analysis.',
+  },
+  {
     name: 'admin-analysis', title: 'Staff series analysis and forks',
     description: 'Staff only: analyse a whole series, grade every decision, write the overview and test hypotheses with forks.',
   },

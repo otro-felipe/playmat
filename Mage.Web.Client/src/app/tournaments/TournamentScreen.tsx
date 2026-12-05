@@ -32,6 +32,10 @@ import styles from './TournamentScreen.module.css';
 import board from './TournamentBoard.module.css';
 import index from './TournamentIndex.module.css';
 import { MetaBreakdown, TopCards, TournamentEvents } from './TournamentIndex';
+import botTournamentMessages from '../i18n/en/botTournaments';
+import { botTournamentPath } from '../botTournaments/botTournamentApi';
+
+registerMessages(botTournamentMessages);
 
 registerMessages(messages);
 
@@ -45,7 +49,10 @@ function Frame({ children, index = false }: { children: ReactNode; index?: boole
             <ArrowLeft size={16} aria-hidden="true" />
             {t(index ? 'cup.home' : 'cup.all')}
           </Link>
-          {index && <Link to="/statistics">{t('shell.nav.statistics')}</Link>}
+          {index && <>
+            <Link to={botTournamentPath}>{t('botCup.title')}</Link>
+            <Link to="/statistics">{t('shell.nav.statistics')}</Link>
+          </>}
         </nav>
         {children}
       </div>

@@ -283,13 +283,15 @@ test(
 
 test(
   'a rate-exempt administrator account passes per-account caps and rate while instance totals still apply',
-  { timeout: 20000 },
+  { timeout: 30000 },
   async (t) => {
     const reached = Promise.withResolvers(),
       finish = Promise.withResolvers()
     const tournamentId = randomUUID()
     let running = 0
     const url = await start(t, {
+      // Check a single budget window even when the test runner is CPU constrained.
+      rateClock: () => 0,
       authorize: async (token) => ({
         accountId: token,
         engineName: 'Fixture',

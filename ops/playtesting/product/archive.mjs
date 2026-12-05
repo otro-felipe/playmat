@@ -12,7 +12,8 @@ import { Readable } from 'node:stream'
 import { createReadStream } from 'node:fs'
 import { buffer as collectBytes } from 'node:stream/consumers'
 import { constants, createGunzip, gunzip, gzip } from 'node:zlib'
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { strToU8, zipSync } from 'fflate'
 import { isUuid, normalize, normalizeFormat, ProductError, transaction } from './decks.mjs'
 import { registerSelectedDeck } from './match-deck-registration.mjs'
@@ -38,17 +39,25 @@ export function s3Store({ bucket, endpoint, region, forcePathStyle = false }) {
   if (!bucket || !region) throw new Error('Replay archive bucket and region are required')
   const s3 = new S3Client({ region, endpoint, forcePathStyle })
   return {
-    async put(key, bytes, sha256, size = bytes.length) {
+    async probe() {
+      await s3.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: 'bot-tournaments/', MaxKeys: 1 }), { abortSignal: AbortSignal.timeout(10_000) })
+    },
+    async put(key, bytes, sha256, size = bytes.length, {
+      contentType = 'application/x-ndjson', contentEncoding = 'gzip',
+    } = {}) {
       try {
         await s3.send(new PutObjectCommand({
-          Bucket: bucket, Key: key, Body: bytes, ContentType: 'application/x-ndjson',
-          ContentEncoding: 'gzip', ContentLength: size,
+          Bucket: bucket, Key: key, Body: bytes, ContentType: contentType,
+          ...(contentEncoding && { ContentEncoding: contentEncoding }), ContentLength: size,
           ...(!Buffer.isBuffer(bytes) && { ChecksumSHA256: Buffer.from(sha256, 'hex').toString('base64') }),
           Metadata: { sha256 }, IfNoneMatch: '*',
         }), { abortSignal: AbortSignal.timeout(size > compressedLimit ? 300_000 : 20_000) })
       } catch (error) {
         if (error.$metadata?.httpStatusCode !== 412) throw error
       }
+    },
+    async signGet(key, { expiresIn = 300 } = {}) {
+      return getSignedUrl(s3, new GetObjectCommand({ Bucket: bucket, Key: key }), { expiresIn })
     },
     async get(key) {
       const result = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }), { abortSignal: AbortSignal.timeout(20_000) })

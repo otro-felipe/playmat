@@ -1,0 +1,16 @@
+[package]
+name = "playmat-solving-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "solving-engine"
+path = "src/main.rs"
+
+[dependencies]
+playmat-ai = { path = "../playmat-ai" }
+playmat-engine = { path = "../playmat-engine" }
+serde.workspace = true
+serde_json.workspace = true

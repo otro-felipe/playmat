@@ -1,5 +1,7 @@
 # the Rust build output (gigabytes); the image builds the gateway itself
 rust/target
+# Offline Java comparison traces are not compiled into the runtime.
+rust/crates/playmat-engine/shadow
 .git
 .local
 **/__pycache__

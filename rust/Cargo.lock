@@ -1279,6 +1279,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "playmat-solving-engine"
+version = "0.1.0"
+dependencies = [
+ "playmat-ai",
+ "playmat-engine",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "playmat-statediff"
 version = "0.1.0"
 dependencies = [
