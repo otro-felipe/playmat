@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { analyzeBotRules } from '../scripts/analyze-bot-rules.ts';
 
 const tournamentId = '33333333-3333-4333-8333-333333333333';
@@ -25,15 +27,16 @@ function decision(id, { seat = 0, rule = 'generic', kind = 'priority', alternati
 }
 
 async function archivedGame(directory, { gameId, ordinal, pages, tournament = tournamentId, round = 1, winner = 0,
-  seat = 0, opponent = opponentId, incomplete = false }) {
+  seat = 0, opponent = opponentId, status = 'finished', incomplete = false }) {
   const gameDirectory = join(directory, gameId);
   await mkdir(gameDirectory);
   const pageList = pages.map((_, number) => ({ pageNumber: number, artifact: {
     url: '/api/playtesting/bot-tournaments/' + tournament + '/games/' + gameId + '/pages/' + number,
   } }));
   await writeFile(join(gameDirectory, 'manifest.json'), JSON.stringify({
-    id: gameId, roundNumber: round, ordinal, status: 'finished', result: { winner },
-    bots: seat === 0 ? [{ id: botId, versionId }, { id: opponent }] : [{ id: opponent }, { id: botId, versionId }],
+    id: gameId, roundNumber: round, ordinal, status, result: { winner },
+    bots: seat === 0 ? [{ id: botId, versionId }, { id: opponent, name: 'Felipe Red', archetype: 'Mono Red' }]
+      : [{ id: opponent, name: 'Felipe Red', archetype: 'Mono Red' }, { id: botId, versionId }],
     artifact: { pageCount: pages.length, decisionCount: pages.flatMap(page => page.decisions ?? page).length },
     pages: pageList,
   }));
@@ -109,6 +112,96 @@ test('[BTM-AC-005] finds one rule and pages exact evidence for a selected oppone
   assert.equal(competing.rows[0].activations, 4);
   assert.deepEqual(competing.rows[0].examples.map(({ gameId, decisionId }) => [gameId, decisionId]), [[gameB, 2]]);
   assert.equal(competing.rows[0].nextExampleOffset, null);
+});
+
+test('[BTM-AC-005] compares discretionary choices by actual opponent and distinct completed games', async t => {
+  const options = await archive(t);
+  const push = { type: 'card', card: 'Fatal Push', zone: 'hand', controller: 'self' };
+  const pass = { type: 'pass', value: false };
+  function choose(id, { chosen = push, step = 'MAIN1', alternatives = [push, pass], ...settings } = {}) {
+    return { ...decision(id, settings), step, chosen: { ...chosen, id: 'option-' + id },
+      options: alternatives.map((option, index) => ({ ...option, id: 'option-' + (index + 1) })) };
+  }
+  await archivedGame(options.input, { gameId: gameA, ordinal: 1, winner: 1, pages: [
+    { events: [{ cursor: 24, decision: { id: 1 } }], decisions: [
+      choose(1), choose(2), choose(3, { chosen: pass }), choose(4, { step: 'COMBAT' }),
+      choose(5, { rule: 'forced', alternatives: [push, push] }), choose(6, { seat: 1 }),
+    ] },
+  ] });
+  await archivedGame(options.input, { gameId: gameB, ordinal: 1, seat: 1, winner: 1, pages: [[choose(1, { seat: 1, chosen: pass })]] });
+  await archivedGame(options.input, { gameId: gameC, ordinal: 2, opponent: otherOpponentId, winner: null, pages: [[choose(1)]] });
+  await archivedGame(options.input, { gameId: matchC + '-g1', ordinal: 3, pages: [[choose(1, { alternatives: [push] })]] });
+  await archivedGame(options.input, { gameId: matchC + '-g2', ordinal: 3, status: 'running', pages: [[choose(1)]] });
+
+  assert.equal(Object.hasOwn(await analyzeBotRules(options), 'decisionMatchups'), false);
+  const report = (await analyzeBotRules({ ...options, decisionMatchups: true })).decisionMatchups;
+  assert.equal(report.association, 'descriptive');
+  assert.equal(report.totalRows, 4);
+  assert.deepEqual(report.rows.map(row => row.winRate), [0, 0, 0, 0.5]);
+  const [selected] = report.rows.filter(row => row.opponentId === opponentId && row.step === 'MAIN1' && row.chosen.card);
+  assert.equal(selected.opponentName, 'Felipe Red');
+  assert.equal(selected.opponentArchetype, 'Mono Red');
+  assert.equal(selected.ruleId, 'generic');
+  assert.deepEqual(selected.chosen, push);
+  assert.equal(selected.activations, 2);
+  assert.equal(selected.games, 1);
+  assert.deepEqual(selected.gameOutcomes, { won: 0, lost: 1, drawn: 0 });
+  assert.equal(selected.matchupGames, 3);
+  assert.equal(selected.matchupWinRate, 2 / 3);
+  assert.equal(selected.deltaWinRate, -2 / 3);
+  assert.deepEqual(selected.examples, [{ gameId: gameA, decisionId: 1, pageNumber: 0, turn: 2, step: 'MAIN1',
+    outcome: 'lost', replayPath: '/tournaments/bots/' + tournamentId + '/replay/' + gameA + '?frame=24' }]);
+  assert.deepEqual(report.rows.find(row => row.opponentId === otherOpponentId).gameOutcomes, { won: 0, lost: 0, drawn: 1 });
+
+  const script = fileURLToPath(new URL('../scripts/analyze-bot-rules.ts', import.meta.url));
+  const command = [script, '--input', options.input, '--bot', botId, '--tournament', tournamentId, '--round', '1',
+    '--decision-matchups', '--rule', 'generic', '--opponent', opponentId, '--limit', '1', '--min-games', '2',
+    '--examples', '1', '--example-offset', '1'];
+  const filtered = JSON.parse(execFileSync(process.execPath, command, { encoding: 'utf8' })).decisionMatchups;
+  assert.equal(filtered.minGames, 2);
+  assert.equal(filtered.totalRows, 1);
+  assert.deepEqual(filtered.rows[0].chosen, pass);
+  assert.equal(filtered.rows[0].games, 2);
+  assert.equal(filtered.rows[0].examples[0].gameId, gameB);
+  assert.equal(filtered.rows[0].examples[0].outcome, 'won');
+  assert.equal(filtered.rows[0].nextExampleOffset, null);
+  assert.equal(filtered.nextMatchupOffset, null);
+  const pages = await Promise.all([0, 2].map(matchupOffset => analyzeBotRules({ ...options, decisionMatchups: true,
+    matchupOffset, limit: 2, exampleLimit: 0 })));
+  assert.equal(pages[0].decisionMatchups.nextMatchupOffset, 2);
+  assert.equal(pages[1].decisionMatchups.nextMatchupOffset, null);
+  assert.deepEqual(pages.flatMap(page => page.decisionMatchups.rows.map(({ examples, ...row }) => row)),
+    report.rows.map(({ examples, ...row }) => ({ ...row, nextExampleOffset: null })));
+  const withoutPriority = JSON.parse(execFileSync(process.execPath, [...command, '--decision', 'mulligan'],
+    { encoding: 'utf8' })).decisionMatchups;
+  assert.equal(withoutPriority.totalRows, 0);
+  await assert.rejects(() => analyzeBotRules({ ...options, decisionMatchups: true, minGames: 0 }), /minimum game count/i);
+  await assert.rejects(() => analyzeBotRules({ ...options, decisionMatchups: true, matchupOffset: -1 }), /nonnegative offsets/i);
+});
+
+test('[BTM-AC-005] separates identical mode indices by spell, displayed effect and decision source', async t => {
+  const options = await archive(t);
+  const fira = { type: 'mode', index: 1, mode: { text: 'Fira', additional_mana_cost: '{2}' } };
+  function select(id, spell, { source = 'rule', choice = fira, offered = choice } = {}) {
+    return { ...decision(id), decision: 'mode', observation: { source_card: spell },
+      rule_id: source === 'rule' ? 'mode-choice' : null, fallback: source === 'fallback',
+      options: [offered, { type: 'mode', index: 0 }], chosen: { ...choice, mode: { ...choice.mode, mana_affordable: true } } };
+  }
+  await archivedGame(options.input, { gameId: gameA, ordinal: 1, pages: [[
+    select(1, 'Fire Magic'), select(2, 'Fire Magic'), select(3, 'Other Spell'),
+    select(4, 'Fire Magic', { choice: { ...fira, mode: { ...fira.mode, additional_mana_cost: '{4}' } } }),
+    select(5, 'Fire Magic', { source: 'fallback' }), select(6, 'Fire Magic', { offered: { type: 'stop' } }),
+  ]] });
+  const report = (await analyzeBotRules({ ...options, decisionMatchups: true, decision: 'mode' })).decisionMatchups;
+  assert.equal(report.totalRows, 4);
+  const shared = report.rows.find(row => row.activations === 2);
+  assert.equal(shared.sourceCard, 'Fire Magic');
+  assert.equal(shared.ruleId, 'mode-choice');
+  assert.deepEqual(shared.chosen, fira);
+  const fallback = (await analyzeBotRules({ ...options, decisionMatchups: true, kind: 'fallback' })).decisionMatchups;
+  assert.equal(fallback.totalRows, 1);
+  assert.equal(fallback.rows[0].source, 'fallback');
+  assert.equal(fallback.rows[0].ruleId, null);
 });
 
 test('[BTM-AC-007] counts engine-confirmed canceled spell mana attempts independently from rule activations', async t => {

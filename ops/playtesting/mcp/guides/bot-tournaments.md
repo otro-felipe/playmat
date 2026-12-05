@@ -114,6 +114,22 @@ The report counts prompts, distinct games and distinct series involving the requ
 
 Compare the offered options and chosen action in the cited page before changing the rule. Confirm the effect after the action resolves in the replay, especially for mana payments, combat and graveyard interactions.
 
+### Compare decisions by matchup
+
+Use the same downloaded official replays to find concrete choices associated with weaker results against each actual opponent. The report groups choices by decision, phase, source card, action and applied rule or policy. A choice qualifies when the engine offered at least two distinct options.
+
+```sh
+node ops/playtesting/mcp/scripts/analyze-bot-rules.ts \
+  --input ./pilot-round-1 --tournament 33333333-3333-4333-8333-333333333333 \
+  --round 1 --bot 44444444-4444-4444-8444-444444444444 \
+  --decision-matchups --decision priority --min-games 5 --limit 10 --examples 1 \
+  | jq '.decisionMatchups'
+```
+
+Rows show activations, distinct finished games, wins, losses, draws and replay examples. The rate divides wins by all games in the row, including draws. Its comparison rate uses every downloaded finished game against the same opponent. Rows start with the lowest rates. The association describes the downloaded sample. Test a change in paired trials against a frozen opponent to measure its effect.
+
+Filter with `--rule`, `--opponent`, `--decision`, or `--kind chosen|fallback`. Pass `nextMatchupOffset` to `--matchup-offset` for more rows with the same archive and filters. Pass a row's `nextExampleOffset` to `--example-offset` to review more distinct games. Use `--examples 0` for counts alone.
+
 Add `--profiles` to review when each seat first inferred its opponent's archetype in game one. The report cites the turn, page and decision where the engine recorded its inference and the public cards that supported it. A declared archetype is excluded from this count. `no_public_inference` means the trace contains profile fields with no qualifying inference. `profile_trace_missing` means the seat has no usable profile fields. `--limit` also caps the number of game-one records returned. Pass `nextProfileOffset` to `--profile-offset` for the next batch under the same filters.
 
 For a `mode` decision, inspect each offered option's `mode.text`, `mode.additional_mana_cost` and `mode.mana_affordable` in the raw decision record. The last field is optional and checks the full effective mana cost. An omitted value means the engine could not establish it from direct sources. To choose Fira when the mana is available, use the following rule.

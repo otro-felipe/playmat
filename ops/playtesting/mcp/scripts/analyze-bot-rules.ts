@@ -9,6 +9,7 @@ const gameIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}-g(?:[1-9]|1[
 const kinds = ['chosen', 'excluded', 'fallback'] as const;
 type Kind = (typeof kinds)[number];
 type Outcome = 'won' | 'lost' | 'drawn';
+type Outcomes = Record<Outcome, number>;
 
 type AnalysisOptions = {
   input: string;
@@ -24,14 +25,19 @@ type AnalysisOptions = {
   exampleOffset?: number;
   profiles?: boolean;
   profileOffset?: number;
+  decisionMatchups?: boolean;
+  decision?: string;
+  matchupOffset?: number;
+  minGames?: number;
 };
 
+type Bot = { id: string; versionId: string; name?: string; archetype?: string };
 type Manifest = {
   id: string;
   roundNumber: number;
   ordinal: number;
   status: string;
-  bots: [{ id: string; versionId: string }, { id: string; versionId: string }];
+  bots: [Bot, Bot];
   result: { winner: number | null };
   artifact: { pageCount: number; decisionCount: number };
   pages: { pageNumber: number; artifact: { url: string } }[];
@@ -46,9 +52,12 @@ type Decision = {
   rule_id: string | null;
   fallback: boolean;
   guarded: boolean;
+  overridden?: boolean;
   excluded_by: string[];
   options: unknown[];
-  observation?: { opponent_archetype?: string | null; archetype_basis?: string; archetype_evidence?: string[] };
+  chosen?: unknown;
+  observation?: { opponent_archetype?: string | null; archetype_basis?: string; archetype_evidence?: string[];
+    source_card?: string | null };
 };
 type SpellManaPayment = {
   id: number;
@@ -95,13 +104,64 @@ type Row = {
   games: Set<string>;
   gamesWithAlternatives: Set<string>;
   series: Set<string>;
-  gameOutcomes: Record<Outcome, number>;
+  gameOutcomes: Outcomes;
   examples: Example[];
+};
+type SemanticOption = {
+  type: string;
+  card?: string;
+  player?: string;
+  zone?: string;
+  controller?: string;
+  index?: number;
+  value?: string | number | boolean;
+  mode?: { text?: string; additional_mana_cost?: string };
+};
+type MatchupRow = {
+  opponentId: string;
+  opponentName?: string;
+  opponentArchetype?: string;
+  decision: string;
+  step: string;
+  sourceCard: string | null;
+  source: ReturnType<typeof decisionSource>;
+  ruleId: string | null;
+  chosen: SemanticOption;
+  activations: number;
+  games: number;
+  gameOutcomes: Outcomes;
+  examples: (Example & { outcome: Outcome })[];
 };
 
 function integer(value: number, minimum: number, maximum = Number.MAX_SAFE_INTEGER) {
   return Number.isSafeInteger(value) && value >= minimum && value <= maximum;
 }
+
+function semanticOption(raw: unknown): SemanticOption | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const { type, card, player, zone, controller, index, value, mode } = raw as Partial<SemanticOption>;
+  if (!type || typeof type !== 'string' || type === 'stop' || type === 'unknown') return undefined;
+  const modeText = typeof mode?.text === 'string' ? mode.text : undefined;
+  const modeCost = typeof mode?.additional_mana_cost === 'string' ? mode.additional_mana_cost : undefined;
+  return {
+    type,
+    ...(typeof card === 'string' && { card }), ...(typeof player === 'string' && { player }),
+    ...(typeof zone === 'string' && { zone }), ...(typeof controller === 'string' && { controller }),
+    ...(typeof index === 'number' && { index }),
+    ...((typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') && { value }),
+    ...((modeText !== undefined || modeCost !== undefined) && { mode: { text: modeText, additional_mana_cost: modeCost } }),
+  };
+}
+
+function decisionSource(decision: Decision) {
+  if (decision.guarded) return 'guard';
+  if (decision.overridden) return 'override';
+  if (decision.rule_id) return 'rule';
+  return decision.fallback ? 'fallback' : 'engine';
+}
+
+const emptyOutcomes = (): Outcomes => ({ won: 0, lost: 0, drawn: 0 });
+const gameCount = ({ won, lost, drawn }: Outcomes) => won + lost + drawn;
 
 async function readJSON(file: string): Promise<unknown | undefined> {
   try {
@@ -165,20 +225,24 @@ function recordPublicInference(seat: ProfileSeat, decision: Decision, pageNumber
 
 export async function analyzeBotRules(options: AnalysisOptions) {
   const { input, tournamentId, botId, round, ruleId, kind, opponentId, alternativeExamples = false,
-    limit = 25, exampleLimit = 5, exampleOffset = 0, profiles = false, profileOffset = 0 } = options;
+    limit = 25, exampleLimit = 5, exampleOffset = 0, profiles = false, profileOffset = 0,
+    decisionMatchups = false, decision: decisionFilter, matchupOffset = 0, minGames = 1 } = options;
   if (!uuid.test(tournamentId) || !uuid.test(botId) || (opponentId && !uuid.test(opponentId)) || !integer(round, 1, 3)) {
     throw new Error('Provide a tournament ID, bot ID and round from 1 to 3');
   }
   if ((kind !== undefined && !kinds.includes(kind)) || !integer(limit, 1, 100) ||
-    !integer(exampleLimit, 0, 25) || !integer(exampleOffset, 0) || !integer(profileOffset, 0)) {
+    !integer(exampleLimit, 0, 25) || !integer(exampleOffset, 0) || !integer(profileOffset, 0) || !integer(matchupOffset, 0)) {
     throw new Error('Use a valid kind, 1 to 100 rows, 0 to 25 examples per row and nonnegative offsets');
   }
+  if (!integer(minGames, 1)) throw new Error('Use a positive integer for minimum game count');
   const games = await selectedGames(options);
   const versionIds = new Set(games.map(game => game.manifest.bots[game.seat].versionId));
   if (versionIds.size > 1) throw new Error('Multiple frozen versions for the same bot and round');
   const [versionId = null] = versionIds;
   const coverage = { games: games.length, series: new Set(games.map(game => game.matchId)).size, prompts: 0, promptsWithAlternatives: 0 };
   const groups = new Map<string, Row>();
+  const matchupGroups = new Map<string, MatchupRow>();
+  const matchupBaselines = new Map<string, Outcomes>();
   const coverageByDecision = new Map<string, { decision: string; prompts: number; promptsWithAlternatives: number }>();
   const gameOnes = profiles ? games.filter(game => game.id.endsWith('-g1')) : [];
   const requestedProfiles = new Set(gameOnes.slice(profileOffset, profileOffset + limit).map(game => game.id));
@@ -191,6 +255,44 @@ export async function analyzeBotRules(options: AnalysisOptions) {
   const paymentExamples: PaymentExample[] = [];
   const replayLink = (id: string, frame?: number) =>
     '/tournaments/bots/' + tournamentId + '/replay/' + id + (frame === undefined ? '' : '?frame=' + frame);
+  function recordMatchup(game: Game, decision: Decision, pageNumber: number, frame: number | undefined, counted: Set<string>) {
+    if (decisionFilter !== undefined && decision.decision !== decisionFilter) return;
+    const source = decisionSource(decision);
+    const selectedRule = source === 'rule' ? decision.rule_id : null;
+    if ((ruleId !== undefined && selectedRule !== ruleId) || kind === 'excluded' || (kind === 'chosen' && !selectedRule) ||
+      (kind === 'fallback' && source !== 'fallback' && source !== 'guard')) return;
+    const chosen = semanticOption(decision.chosen);
+    if (!chosen) return;
+    const offered = new Set<string>();
+    for (const raw of decision.options) {
+      const option = semanticOption(raw);
+      if (option) offered.add(JSON.stringify(option));
+    }
+    if (offered.size < 2 || !offered.has(JSON.stringify(chosen))) return;
+
+    const opponent = game.manifest.bots[1 - game.seat];
+    const sourceCard = decision.observation?.source_card ?? null;
+    const key = JSON.stringify([opponent.id, decision.decision, decision.step, sourceCard, source, selectedRule, chosen]);
+    let row = matchupGroups.get(key);
+    if (!row) {
+      row = {
+        opponentId: opponent.id, opponentName: opponent.name, opponentArchetype: opponent.archetype,
+        decision: decision.decision, step: decision.step, sourceCard, source, ruleId: selectedRule, chosen,
+        activations: 0, games: 0, gameOutcomes: emptyOutcomes(), examples: [],
+      };
+      matchupGroups.set(key, row);
+    }
+    row.activations++;
+    if (counted.has(key)) return;
+    counted.add(key);
+    const exampleIndex = row.games++;
+    row.gameOutcomes[game.outcome]++;
+    if (exampleIndex >= exampleOffset && exampleIndex - exampleOffset < exampleLimit) {
+      row.examples.push({ gameId: game.id, decisionId: decision.id, pageNumber, turn: decision.turn, step: decision.step,
+        outcome: game.outcome, replayPath: replayLink(game.id, frame) });
+    }
+  }
+
   function record(game: Game, decision: Decision, occurrence: Kind, id: string | null, pageNumber: number, frame: number | undefined) {
     if ((ruleId !== undefined && id !== ruleId) || (kind !== undefined && occurrence !== kind)) return;
     const key = JSON.stringify([occurrence, id, decision.decision]);
@@ -199,7 +301,7 @@ export async function analyzeBotRules(options: AnalysisOptions) {
       row = {
         kind: occurrence, ruleId: id, decision: decision.decision, activations: 0, withAlternatives: 0, guarded: 0,
         games: new Set(), gamesWithAlternatives: new Set(), series: new Set(),
-        gameOutcomes: { won: 0, lost: 0, drawn: 0 }, examples: [],
+        gameOutcomes: emptyOutcomes(), examples: [],
       };
       groups.set(key, row);
     }
@@ -224,6 +326,13 @@ export async function analyzeBotRules(options: AnalysisOptions) {
 
   for (const game of games) {
     const seen = new Set<number>();
+    const countedMatchups = decisionMatchups ? new Set<string>() : null;
+    if (countedMatchups) {
+      const opponent = game.manifest.bots[1 - game.seat];
+      const baseline = matchupBaselines.get(opponent.id) ?? emptyOutcomes();
+      baseline[game.outcome]++;
+      matchupBaselines.set(opponent.id, baseline);
+    }
     const paymentPrompts = new Map<number, Pick<Decision, 'seat' | 'decision' | 'rule_id' | 'fallback'>>();
     const frameCursors = new Map<number, number>();
     let attemptsSeen = 0;
@@ -258,6 +367,7 @@ export async function analyzeBotRules(options: AnalysisOptions) {
           coverage.promptsWithAlternatives++;
         }
         const frame = frames.get(decision.id);
+        if (countedMatchups) recordMatchup(game, decision, pageNumber, frame, countedMatchups);
         if (decision.rule_id) record(game, decision, 'chosen', decision.rule_id, pageNumber, frame);
         for (const excluded of new Set(decision.excluded_by)) record(game, decision, 'excluded', excluded, pageNumber, frame);
         if (decision.fallback) record(game, decision, 'fallback', null, pageNumber, frame);
@@ -309,6 +419,8 @@ export async function analyzeBotRules(options: AnalysisOptions) {
     b.gamesWithAlternatives.size - a.gamesWithAlternatives.size || b.withAlternatives - a.withAlternatives ||
     b.activations - a.activations || (a.ruleId ?? '').localeCompare(b.ruleId ?? '') ||
     a.decision.localeCompare(b.decision) || a.kind.localeCompare(b.kind));
+  const matchups = [...matchupGroups].filter(([, row]) => row.games >= minGames).sort(([keyA, a], [keyB, b]) =>
+    a.gameOutcomes.won / a.games - b.gameOutcomes.won / b.games || b.games - a.games || keyA.localeCompare(keyB));
   return {
     tournamentId, round, botId, versionId, ...(opponentId && { opponentId }), coverage, totalRows: rows.length,
     coverageByDecision: [...coverageByDecision.values()].sort((a, b) => a.decision.localeCompare(b.decision)),
@@ -319,6 +431,18 @@ export async function analyzeBotRules(options: AnalysisOptions) {
         ? exampleOffset + exampleLimit : null,
     },
     ...(profiles && { gameOneProfiles, nextProfileOffset: profileOffset + limit < gameOnes.length ? profileOffset + limit : null }),
+    ...(decisionMatchups && { decisionMatchups: {
+      association: 'descriptive', unit: 'game', minGames, totalRows: matchups.length,
+      nextMatchupOffset: matchupOffset + limit < matchups.length ? matchupOffset + limit : null,
+      rows: matchups.slice(matchupOffset, matchupOffset + limit).map(([, row]) => {
+        const baseline = matchupBaselines.get(row.opponentId)!;
+        const matchupGames = gameCount(baseline);
+        const matchupWinRate = baseline.won / matchupGames;
+        const winRate = row.gameOutcomes.won / row.games;
+        return { ...row, winRate, matchupGames, matchupWinRate, deltaWinRate: winRate - matchupWinRate,
+          nextExampleOffset: row.examples.length && exampleOffset + exampleLimit < row.games ? exampleOffset + exampleLimit : null };
+      }),
+    } }),
     rows: rows.slice(0, limit).map(({ games, gamesWithAlternatives, series, ...row }) => ({
       ...row, games: games.size, gamesWithAlternatives: gamesWithAlternatives.size, series: series.size,
       nextExampleOffset: row.examples.length && exampleOffset + exampleLimit < (alternativeExamples ? row.withAlternatives : row.activations)
@@ -335,6 +459,8 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
       limit: { type: 'string', default: '25' }, examples: { type: 'string', default: '5' }, 'example-offset': { type: 'string', default: '0' },
       'alternative-examples': { type: 'boolean' },
       profiles: { type: 'boolean' }, 'profile-offset': { type: 'string', default: '0' },
+      'decision-matchups': { type: 'boolean' }, decision: { type: 'string' },
+      'matchup-offset': { type: 'string', default: '0' }, 'min-games': { type: 'string', default: '1' },
     } });
     if (!values.tournament || !values.bot || !values.round) throw new Error('Provide --tournament, --bot and --round');
     const result = await analyzeBotRules({
@@ -342,6 +468,8 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
       opponentId: values.opponent, ruleId: values.rule, kind: values.kind as Kind | undefined,
       alternativeExamples: values['alternative-examples'],
       profiles: values.profiles, profileOffset: Number(values['profile-offset']),
+      decisionMatchups: values['decision-matchups'], decision: values.decision,
+      matchupOffset: Number(values['matchup-offset']), minGames: Number(values['min-games']),
       limit: Number(values.limit), exampleLimit: Number(values.examples), exampleOffset: Number(values['example-offset']),
     });
     console.log(JSON.stringify(result, null, 2));
