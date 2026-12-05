@@ -9,6 +9,7 @@ WORKDIR /opt/playtesting
 COPY ops/playtesting/product/package*.json ./product/
 RUN npm ci --omit=dev --prefix product
 COPY ops/playtesting/product/ ./product/
+COPY Mage.Web.Client/src/core/decks/archetypes/ ./product/archetypes/
 COPY ops/playtesting/bot-worker/ ./bot-worker/
 COPY --from=rust-engine /source/rust/target/release/solving-engine /usr/local/bin/solving-engine
 ARG PLAYMAT_COMMIT

@@ -4,7 +4,7 @@ The worker claims official ruleset tournament series from Postgres, plays them w
 
 ## Release
 
-Deploy the root Playmat service and this worker from the same Git revision. Use the repository root as the build context and `ops/playtesting/bot-worker/Dockerfile` as the worker Dockerfile. Set the same `PLAYMAT_COMMIT` build argument for both builds. The product applies the queue tables in the shared `playmat_product` schema before the worker becomes ready.
+Deploy the root Playmat service and this worker from the same Git revision. Use the repository root as the build context and `ops/playtesting/bot-worker/Dockerfile` as the worker Dockerfile. Set the same `PLAYMAT_COMMIT` build argument for both builds. For a worker packaging-only release with the Rust and product sources unchanged, keep the worker’s `PLAYMAT_COMMIT` at its release SHA and use `PLAYMAT_BUILD_REVISION` to pin the deployed product’s engine revision. The product applies the queue tables in the shared `playmat_product` schema before the worker becomes ready.
 
 Reference these variables from the existing production Playmat environment.
 
