@@ -300,6 +300,7 @@ lines.on('line',line=>{
        myHand:{},watchedHands:{P1:['test hidden']},opponentHands:{P1:['test hidden']}},
      context:{source_card:'Mountain',opponent_hand:['test hidden']},
      options:[{id:'pass',type:'pass',privateOption:'test hidden'}]}))
+   if (input.first===1) setTimeout(()=>process.exit(0),250)
  } else {
    if (input.id!==5 || input.option!=='pass') process.exit(3)
    console.log(JSON.stringify({type:'finished',status:'complete',winner:1,turns:10}))
@@ -344,6 +345,17 @@ lines.on('line',line=>{
   assert.equal((await f.request(session+'/action',owner,{id:5,option:'pass'})).status,409)
   assert.equal((await f.request(session+'/close',owner,{})).status,200)
   assert.equal((await f.request(session,owner)).status,404)
+
+  const interrupted=await f.request(challenge,owner,{deck,first:1})
+  assert.equal(interrupted.status,201)
+  const stale=challenge+'/'+(await interrupted.json()).sessionId
+  let removed=false
+  for (let attempt=0;attempt<12;attempt++) {
+    if ((await f.request(stale,owner)).status===404) { removed=true; break }
+    await new Promise(resolve=>setTimeout(resolve,50))
+  }
+  assert.equal(removed,true,'an exited engine releases its session while waiting on the visitor')
+  assert.equal((await f.request(challenge,owner,{deck,first:0})).status,201)
 })
 
 test('[BOT-CHALLENGE-AC-002] a saved Pioneer deck can answer prompts from the real Rust challenge process',

@@ -65,7 +65,10 @@ export function startChallengeProcess(binary,{responseTimeout=12_000}={}) {
   child.on('error',()=>close())
   child.stdin.on('error',()=>close())
   child.stdout.on('error',()=>close())
-  child.once('close',()=>close())
+  const exited = new Promise(resolve=>child.once('close',()=>{
+    close()
+    resolve()
+  }))
   child.stdout.on('data',chunk=>{
     if (closed) return
     try {
@@ -92,5 +95,6 @@ export function startChallengeProcess(binary,{responseTimeout=12_000}={}) {
       })
     },
     close,
+    exited,
   }
 }

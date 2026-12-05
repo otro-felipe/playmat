@@ -119,6 +119,7 @@ export function createBotChallengeRoutes({pool,resolveActor,validateDeck,body,se
       const now = Date.now()
       session = {id:randomUUID(),botId:row.bot_id,token:digest(token),createdAt:now,expiresAt:now+idleTime,
         engine:startChallengeProcess(binary,{responseTimeout}),release}
+      void session.engine.exited.then(()=>{ if (session.engine) closeSession(session) })
       sessions.set(session.id,session)
       const result = await advance(session,{seed:randomInt(2**47),first:input.first??randomInt(2),
         decks:[engineDeck(human.deck),engineDeck(version.deck)],rulesets:[humanRuleset,version.ruleset],
