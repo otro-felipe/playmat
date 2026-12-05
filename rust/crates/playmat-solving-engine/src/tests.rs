@@ -1751,6 +1751,55 @@ fn resources_distinguish_ward_targeting_payment_and_discard_from_hexproof() {
 }
 
 #[test]
+fn the_repeat_guard_still_handles_equal_retries_within_one_target_selection() {
+    let mut game = Game::new(2, 0);
+    let mut repeats = Repeats::default();
+    let target = Query::Target { players: vec![1], objs: vec![], required: false };
+    let choose = Answer::Player(1);
+    let cancel = Answer::Bool(false);
+    let options = [choose.clone(), cancel.clone()];
+    game.target_choice_scope = Some(3);
+    assert_eq!(guard_response(&mut repeats, &game, 0, &target, &choose, &options), choose);
+    assert_eq!(guard_response(&mut repeats, &game, 0, &target, &choose, &options), cancel);
+    game.target_choice_scope = Some(4);
+    assert_eq!(guard_response(&mut repeats, &game, 0, &target, &choose, &options), choose);
+}
+
+#[test]
+fn collective_brutality_can_target_the_same_opponent_from_two_selected_modes() {
+    let brutality = "Collective Brutality";
+    let creature = "Serrated Scorpion";
+    let mut caster = resource_fixture_rules(&["Swamp"]);
+    caster.push(resource_cast(brutality, 200, json!({"battlefield_count":{
+        "filter":{"card":creature,"controller":"opponent"},"at_least":1
+    }})));
+    let mut defender = resource_fixture_rules(&["Swamp"]);
+    defender.push(resource_cast(creature, 200, json!({})));
+    let mut request = game_request(caster);
+    request["seed"] = json!(0);
+    request["first"] = json!(1);
+    request["turn_cap"] = json!(5);
+    request["decks"][0]["main"] = json!({"Swamp":13,(brutality):6});
+    request["decks"][1]["main"] = json!({"Swamp":13,(creature):6});
+    request["rulesets"][1]["rules"] = json!(defender);
+    let game = simulate(request);
+    let trace = game["decisions"].as_array().unwrap();
+    let cast = trace.iter().position(|d| d["rule_id"] == brutality).expect("one legal Escalate cast");
+    let announced: Vec<_> = trace.iter().skip(cast + 1).take_while(|d| d["decision"] != "priority").collect();
+    let modes: Vec<_> = announced.iter().filter(|d| d["decision"] == "mode")
+        .map(|d| d["chosen"]["index"].as_u64().unwrap()).collect();
+    assert_eq!(modes, [0, 1, 2]);
+    let targets: Vec<_> = announced.iter().filter(|d| d["decision"] == "target"
+        && d["options"].as_array().unwrap().iter().any(|o| o["player"] == "opponent")).collect();
+    assert_eq!(targets.len(), 2);
+    for d in targets {
+        assert_eq!(d["chosen"]["player"], "opponent");
+        assert_eq!(d["guarded"], false);
+    }
+    assert!(game["spell_mana_payments"].as_array().unwrap().iter().any(|p| p["card"] == brutality && p["status"] == "paid"));
+}
+
+#[test]
 fn resources_are_visible_before_casting_and_typed_during_own_payment() {
     let mut strategy = resource_fixture_rules(&["Blood Crypt"]);
     strategy.extend([

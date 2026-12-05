@@ -1377,6 +1377,9 @@ pub struct Game {
     pub mana_ability_payment: Option<ManaCost>,
     /// The spell and its mana cost before adding its modes, while its mode choice is open.
     pub spell_mode_payment: Option<(ObjId, ManaCost)>,
+    /// Independent target selections may ask identical questions for different effects or modes.
+    pub target_choice_scope: Option<u64>,
+    pub(crate) next_target_choice_scope: u64,
     /// The mana bounds visible to the spell's controller while announcing X.
     pub spell_x_payment: Option<SpellXPayment>,
     /// The seat whose pending spell cost plus mana kicker is provably unaffordable.
@@ -1893,6 +1896,8 @@ impl Game {
             paying_mana: false,
             mana_ability_payment: None,
             spell_mode_payment: None,
+            target_choice_scope: None,
+            next_target_choice_scope: 0,
             spell_x_payment: None,
             mana_kicker_unpayable: None,
             searching: None,

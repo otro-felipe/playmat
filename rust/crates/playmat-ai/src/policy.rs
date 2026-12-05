@@ -574,26 +574,38 @@ fn card_name(game: &Game, seat: Seat, message: &str) -> Option<String> {
 /// or two questions taking turns): each repeat gets an answer not given to it yet, then one that ends it.
 #[derive(Default)]
 pub struct Repeats {
-    asked: Vec<(Seat, Query, Vec<Answer>)>,
+    asked: Vec<(Seat, Query, Option<u64>, Vec<Answer>)>,
 }
 
 impl Repeats {
     /// Whether `q` was asked since the last priority question
     pub fn is_repeat(&self, seat: Seat, q: &Query) -> bool {
-        self.asked.iter().any(|(s, l, _)| *s == seat && l == q)
+        self.asked.iter().any(|(s, l, _, _)| *s == seat && l == q)
     }
 
     pub fn guard(&mut self, seat: Seat, q: &Query, proposed: Answer, options: &[Answer]) -> Answer {
+        self.guard_in_scope(seat, q, None, proposed, options)
+    }
+
+    /// Do not treat identical questions in distinct rules-engine selections as the same attempt.
+    pub fn guard_in_scope(
+        &mut self,
+        seat: Seat,
+        q: &Query,
+        scope: Option<u64>,
+        proposed: Answer,
+        options: &[Answer],
+    ) -> Answer {
         // a priority question coming back is normal (each play comes back to it): the policy's own check handles it
         if matches!(q, Query::Priority { .. }) {
             self.asked.clear();
             return proposed;
         }
-        let Some(i) = self.asked.iter().position(|(s, l, _)| *s == seat && l == q) else {
-            self.asked.push((seat, q.clone(), vec![proposed.clone()]));
+        let Some(i) = self.asked.iter().position(|(s, l, context, _)| *s == seat && l == q && *context == scope) else {
+            self.asked.push((seat, q.clone(), scope, vec![proposed.clone()]));
             return proposed;
         };
-        let given = &mut self.asked[i].2;
+        let given = &mut self.asked[i].3;
         let a = std::iter::once(proposed)
             .chain(options.iter().cloned())
             .find(|a| !given.contains(a))

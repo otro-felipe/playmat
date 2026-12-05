@@ -9214,7 +9214,10 @@ fn choose_target_by(
     // a card's own target class (`Handler::target`): its `canTarget` reads this target's choices so far
     // (`this.getTargets()`), after the ability's earlier targets, in `chosen_before`
     let before = game.chosen_before.len();
+    let previous_scope = game.target_choice_scope.replace(game.next_target_choice_scope);
+    game.next_target_choice_scope += 1;
     let out = choose_target_in(game, d, seat, asker, def, source, rule, cancellable, of_ability);
+    game.target_choice_scope = previous_scope;
     game.chosen_before.truncate(before);
     out
 }

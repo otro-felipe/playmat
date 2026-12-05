@@ -763,7 +763,11 @@ fn guard_response(
     if matches!(query, Query::Target { .. }) && untap_selection(game, seat).is_some() {
         return chosen.clone();
     }
-    repeats.guard(seat, query, chosen.clone(), options)
+    let scope = match query {
+        Query::Target { .. } => game.target_choice_scope,
+        _ => None,
+    };
+    repeats.guard_in_scope(seat, query, scope, chosen.clone(), options)
 }
 
 fn decision_options(
