@@ -226,7 +226,8 @@ test('[BOT-LOCAL-AC-003] six local rounds preserve frozen decks, final winners a
       {winner:wins,turns:8,startSeat:0},{winner:wins,turns:9,startSeat:1-wins},
     ]}],versions:old.bots.map(({id,archetype})=>({botId:id,
       deck:{main:[{name:id==='red'?'Mountain':'Swamp',count:60}],
-        sideboard:id==='red'&&number===6?[{name:'Abrade',count:2}]:[]},
+        sideboard:id==='red'&&number===6?[{name:'Abrade',count:2},{name:'Yorion, Sky Nomad',count:1}]:[],
+        ...(id==='red'&&number===6&&{companion:'Yorion, Sky Nomad'})},
       ruleset:{id,archetype,version:id==='red'&&number===6?'final':'v1',rules:[]},
     })),...(number===1&&{cardWinrates:[{...report,name:'Mountain'},{...report,name:'Shock'}]})}
   })}
@@ -253,7 +254,8 @@ test('[BOT-LOCAL-AC-003] six local rounds preserve frozen decks, final winners a
   const final=await (await f.request(base+'/rounds/6')).json()
   assert.equal(final.versions[0].versionId,red.versionId)
   assert.equal(final.versions[0].ruleset.version,'final')
-  assert.deepEqual(final.versions[0].deck.sideboard,[{name:'Abrade',count:2}])
+  assert.deepEqual(final.versions[0].deck.sideboard,[{name:'Abrade',count:2},{name:'Yorion, Sky Nomad',count:1}])
+  assert.equal(final.versions[0].deck.companion,'Yorion, Sky Nomad')
   const firstVersion=await (await f.request(base+'/rounds/1?view=summary&botId='+red.botId)).json()
   assert.equal(firstVersion.versions.length,1)
   assert.notEqual(firstVersion.versions[0].versionId,red.versionId)

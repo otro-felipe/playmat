@@ -14,9 +14,11 @@ CREATE TABLE IF NOT EXISTS ruleset_bot_versions (
   sha256 text NOT NULL,
   engine_revision text NOT NULL,
   ruleset jsonb NOT NULL,
+  companion text,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   UNIQUE(bot_id,number), UNIQUE(bot_id,sha256), UNIQUE(bot_id,id)
 );
+ALTER TABLE ruleset_bot_versions ADD COLUMN IF NOT EXISTS companion text;
 CREATE TABLE IF NOT EXISTS ruleset_bot_version_cards (
   version_id uuid NOT NULL REFERENCES ruleset_bot_versions(id),
   zone text NOT NULL CHECK (zone IN ('main','sideboard')),

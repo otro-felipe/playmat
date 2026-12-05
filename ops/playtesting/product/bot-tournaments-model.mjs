@@ -68,10 +68,22 @@ function cardPool(cards, label, maximum) {
   return normalized
 }
 
+export function normalizeBotDeck(input) {
+  if (!object(input)) throw invalid('Provide the main and sideboard')
+  const deck = {main:cardPool(input.main,'main deck',250),sideboard:cardPool(input.sideboard,'sideboard',15)}
+  if (deck.main.reduce((sum,{count}) => sum + count, 0) < 60) throw invalid('Pioneer requires at least 60 main-deck cards')
+  if (input.companion!==undefined) {
+    const name = textValue(input.companion,'companion',200)
+    const actual = deck.sideboard.find(card=>card.name.toLowerCase()===name.toLowerCase())
+    if (!actual) throw invalid('The companion must be in the sideboard')
+    deck.companion = actual.name
+  }
+  return deck
+}
+
 export function normalizeVersion(data, archetype, engineRevision) {
   if (!object(data?.deck) || !object(data.ruleset)) throw invalid('Provide the main, sideboard and ruleset')
-  const deck = { main: cardPool(data.deck.main, 'main deck', 250), sideboard: cardPool(data.deck.sideboard, 'sideboard', 15) }
-  if (deck.main.reduce((sum,{count}) => sum + count, 0) < 60) throw invalid('Pioneer requires at least 60 main-deck cards')
+  const deck = normalizeBotDeck(data.deck)
   const ruleset = data.ruleset
   if (ruleset.archetype !== archetype) throw invalid('Ruleset archetype must match the bot archetype')
   const json = canonicalJson({ deck, ruleset, engineRevision })
@@ -92,7 +104,7 @@ export const versionHeader = row => ({
 
 export async function versionDetails(db, versions) {
   if (!versions.length) return []
-  const decks = new Map(versions.map(version=>[version.id,{ main:[],sideboard:[] }]))
+  const decks = new Map(versions.map(version=>[version.id,{main:[],sideboard:[],...(version.companion&&{companion:version.companion})}]))
   const cards = await db.query(`SELECT version_id,zone,card_name,amount FROM ruleset_bot_version_cards
     WHERE version_id=ANY($1::uuid[]) ORDER BY lower(card_name),card_name`, [[...decks.keys()]])
   for (const row of cards.rows) decks.get(row.version_id)[row.zone].push({ name:row.card_name,count:row.amount })
@@ -104,11 +116,11 @@ export async function saveRulesetBotVersion(db,bot,payload,engineRevision) {
   let {rows:[version]} = await db.query('SELECT * FROM ruleset_bot_versions WHERE bot_id=$1 AND sha256=$2',
     [bot.id,payload.sha256])
   if (!version) {
-    const {rows:[inserted]} = await db.query(`INSERT INTO ruleset_bot_versions(id,bot_id,number,sha256,engine_revision,ruleset)
-      VALUES ($1,$2,(SELECT coalesce(max(number),0)+1 FROM ruleset_bot_versions WHERE bot_id=$2),$3,$4,$5) RETURNING *`,
-      [randomUUID(),bot.id,payload.sha256,engineRevision,payload.ruleset])
+    const {rows:[inserted]} = await db.query(`INSERT INTO ruleset_bot_versions(id,bot_id,number,sha256,engine_revision,ruleset,companion)
+      VALUES ($1,$2,(SELECT coalesce(max(number),0)+1 FROM ruleset_bot_versions WHERE bot_id=$2),$3,$4,$5,$6) RETURNING *`,
+      [randomUUID(),bot.id,payload.sha256,engineRevision,payload.ruleset,payload.deck.companion??null])
     version = inserted
-    const cards = Object.entries(payload.deck).flatMap(([zone,items])=>items.map(card=>({...card,zone})))
+    const cards = ['main','sideboard'].flatMap(zone=>payload.deck[zone].map(card=>({...card,zone})))
     await db.query(`INSERT INTO ruleset_bot_version_cards(version_id,zone,card_name,amount)
       SELECT $1,zone,card,count FROM unnest($2::text[],$3::text[],$4::int[]) cards(zone,card,count)`,
       [version.id,cards.map(card=>card.zone),cards.map(card=>card.name),cards.map(card=>card.count)])
