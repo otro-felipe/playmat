@@ -1304,10 +1304,10 @@ fn burst_kicker_default_declines_a_proven_unpayable_targeted_cast_but_keeps_paya
     }
 }
 
-fn march_fixture(x: i32, count_selector: serde_json::Value) -> serde_json::Value {
+fn march_fixture(x: i32, count_selector: serde_json::Value, mana_land: &str) -> serde_json::Value {
     let march = "March of Otherworldly Light";
     let scorpion = "Serrated Scorpion";
-    let mut white = resource_fixture_rules(&["Plains"]);
+    let mut white = resource_fixture_rules(&[mana_land]);
     white.push(resource_cast(march, 200, json!({"battlefield_count":{
         "filter":{"card":scorpion,"controller":"opponent"},"at_least":1
     }})));
@@ -1326,7 +1326,7 @@ fn march_fixture(x: i32, count_selector: serde_json::Value) -> serde_json::Value
     let mut request = game_request(white);
     request["seed"] = json!(0);
     request["turn_cap"] = json!(8);
-    request["decks"][0]["main"] = json!({"Plains":4, "The Wandering Emperor":3, (march):2});
+    request["decks"][0]["main"] = json!({(mana_land):4, "The Wandering Emperor":3, (march):2});
     request["decks"][1]["main"] = json!({"Swamp":5, (scorpion):4});
     request["rulesets"][1]["rules"] = json!(black);
     simulate(request)
@@ -1337,7 +1337,7 @@ fn march_reports_the_announced_x_cost_and_redundant_exiles_before_spending_a_car
     for (x, expected_exiles) in [(2, 1), (3, 2)] {
         let result = march_fixture(x, json!({"kind":"exile","reduction":{
             "generic_saved_at_least":1,"redundant_cards_at_most":0
-        }}));
+        }}), "Plains");
         let trace = result["decisions"].as_array().unwrap();
         let exile = trace.iter().position(|choice| choice["rule_id"] == "exile-useful-count").unwrap_or_else(|| {
             let march: Vec<_> = trace.iter().filter(|choice| choice["observation"]["source_card"] == "March of Otherworldly Light")
@@ -1365,7 +1365,7 @@ fn march_reports_the_announced_x_cost_and_redundant_exiles_before_spending_a_car
 
 #[test]
 fn march_reduces_two_generic_mana_and_keeps_the_colored_symbol() {
-    let result = march_fixture(3, json!({"kind":"exile","amount":1}));
+    let result = march_fixture(3, json!({"kind":"exile","amount":1}), "Plains");
     let trace = result["decisions"].as_array().unwrap();
     let amount = trace.iter().position(|choice| choice["rule_id"] == "exile-useful-count")
         .expect("March at X=3 offers one-card exile");
@@ -1380,7 +1380,7 @@ fn march_reduces_two_generic_mana_and_keeps_the_colored_symbol() {
 
 #[test]
 fn x_amount_distinguishes_payable_numbers_and_optional_hand_exiles() {
-    let march = march_fixture(2, json!({"kind":"exile","amount":1}));
+    let march = march_fixture(2, json!({"kind":"exile","amount":1}), "Plains");
     let trace = march["decisions"].as_array().unwrap();
     let announce = trace.iter().find(|d| d["rule_id"] == "choose-x").unwrap();
     let numbers = announce["options"].as_array().unwrap();
@@ -1410,6 +1410,17 @@ fn x_amount_distinguishes_payable_numbers_and_optional_hand_exiles() {
     assert_eq!(announce["chosen"]["value"], 0);
     assert_eq!(announce["options"][0]["mana_affordable"], true);
     assert_eq!(announce["options"][1]["mana_affordable"], false);
+}
+
+#[test]
+fn x_payment_upper_bound_counts_painlands_without_assuming_damage_is_safe() {
+    let result = march_fixture(2, json!({"kind":"exile","amount":1}), "Brushland");
+    let announce = result["decisions"].as_array().unwrap().iter()
+        .find(|d| d["rule_id"] == "choose-x").unwrap();
+    assert!(announce["observation"]["battlefield"].as_array().unwrap().iter()
+        .any(|permanent| permanent["card"] == "Brushland" && permanent["tapped"] == false));
+    assert!(announce["options"][1].get("mana_affordable_without_reduction").is_none());
+    assert_eq!(announce["options"][63]["mana_affordable"], false);
 }
 
 #[test]

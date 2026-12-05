@@ -3868,7 +3868,7 @@ fn simple_mana_upper_bound(game: &Game, seat: Seat) -> Option<Vec<Vec<Mana>>> {
                     | AbilityDef::ActivateIfConditionManaAbility { .. }
                     | AbilityDef::ActivateIfConditionAnyColorManaAbility { .. }
                     | AbilityDef::ConditionalManaAbility { mana: None, .. }
-            ) || !ability.mana_effects().is_empty()
+            ) || !ability.mana_effects().iter().all(|effect| matches!(effect, EffectDef::DamageControllerEffect { .. }))
                 || !ability.mana_costs().iter().all(|cost| matches!(cost, CostDef::PayLifeCost { .. }))
             {
                 return None;
