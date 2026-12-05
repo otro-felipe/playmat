@@ -11,7 +11,8 @@ use crate::log;
 use crate::state::{
     Boost, CreaturePowerPayment, CreaturePowerPaymentKind, Delayed, EnterUntappedPayment, EventKind, ExileReduction,
     Game, GameEvent, Grant, LookedCardChoice, ObjId, Requirement, RequirementKind, ResourceChoice, ResourceCost,
-    ResourceReason, ResourceStage, RevealedHandChoice, Seat, StackItem, Step, Target, TriggerCause, Zone,
+    ResourceReason, ResourceStage, RevealedHandChoice, Seat, SpellXPayment, StackItem, Step, Target, TriggerCause,
+    XManaBound, Zone,
 };
 use std::sync::Arc;
 
@@ -3812,7 +3813,16 @@ fn direct_single_mana(ability: &AbilityDef, mana: &Mana) -> bool {
         )
 }
 
-/// An optimistic bound on mana a seat can make during a simple kicker payment.
+fn pool_as_mana_options(pool: Mana) -> Vec<Vec<Mana>> {
+    let mut options = Vec::new();
+    for color in Color::ALL {
+        options.extend((0..pool.colored[color.index()]).map(|_| vec![Mana::of(color, 1)]));
+    }
+    options.extend((0..pool.colorless).map(|_| vec![Mana { colorless: 1, ..Mana::default() }]));
+    options
+}
+
+/// An optimistic bound on mana a seat can make during a simple spell payment.
 /// Each source can use any represented color, regardless of its activation condition or restrictions on spending.
 fn simple_mana_upper_bound(game: &Game, seat: Seat) -> Option<Vec<Vec<Mana>>> {
     if cards::any_replacement(game, cards::EventType::TappedForMana) {
@@ -3826,12 +3836,12 @@ fn simple_mana_upper_bound(game: &Game, seat: Seat) -> Option<Vec<Vec<Mana>>> {
             *available += extra;
         }
     }
-    let mut options = Vec::new();
-    for color in Color::ALL {
-        options.extend((0..pool.colored[color.index()]).map(|_| vec![Mana::of(color, 1)]));
-    }
-    options.extend((0..pool.colorless).map(|_| vec![Mana { colorless: 1, ..Mana::default() }]));
-    for source in game.battlefield.iter().map(|id| game.obj(*id)).filter(|source| source.controller == seat) {
+    let mut options = pool_as_mana_options(pool);
+    for id in game.battlefield.iter().copied().filter(|id| game.obj(*id).controller == seat) {
+        if game.granted_abilities(id).iter().any(|ability| ability.mana().is_some()) {
+            return None;
+        }
+        let source = game.obj(id);
         let mut choices = Vec::new();
         let mut units = 0;
         for ability in &source.def.abilities {
@@ -3875,11 +3885,64 @@ fn unresolved_spell_cost_modifiers(game: &Game) -> bool {
     let mut native = false;
     cards::each_static(game, &mut |hook, _, _| {
         if let cards::Hook::Cost(cost) = hook {
-            native |= matches!(cost.kind, cards::CostKind::Reduce | cards::CostKind::BySign
+            native |= matches!(cost.kind, cards::CostKind::Reduce | cards::CostKind::Increase | cards::CostKind::BySign
                 | cards::CostKind::Set | cards::CostKind::MayPayLife(_));
         }
     });
-    native || game.any_static(|_, _, effect| matches!(effect, EffectDef::SpellsCostReductionControllerEffect { .. }))
+    native || game.any_static(|_, _, effect| matches!(effect,
+        EffectDef::SpellsCostReductionControllerEffect { .. } | EffectDef::SpellsCostIncreasingAllEffect { .. }))
+}
+
+fn spell_x_payment(game: &Game, seat: Seat, id: ObjId, def: &CardDef, base: &ManaCost) -> SpellXPayment {
+    let unknown = SpellXPayment { chooser: seat, ..SpellXPayment::default() };
+    if !def.spell.modes.is_empty() || !def.spell.costs.is_empty() || !game.spell_grants(id).is_empty()
+        || def.abilities.iter().any(|ability| !matches!(ability, AbilityDef::SpellAbility
+            | AbilityDef::TriggeredAbility { .. } | AbilityDef::ExileCardsFromHandAdjusterAbility { .. }))
+        || unresolved_spell_cost_modifiers(game) || cards::any_replacement(game, cards::EventType::TappedForMana)
+    {
+        return unknown;
+    }
+    let mut fixed = base.clone();
+    fixed.x = 0;
+    let fixed = modified_cost(game, seat, id, fixed);
+    let mut colored = fixed.clone();
+    colored.generic = 0;
+    let printed_pips = colored.colored.iter().sum::<u32>() + colored.colorless;
+    if colored.mana_value() != printed_pips || colored.phyrexian.iter().any(|pips| *pips > 0) {
+        return unknown;
+    }
+    let discount = def.abilities.iter().filter_map(|ability| match ability {
+        AbilityDef::ExileCardsFromHandAdjusterAbility { filter, .. } => Some(game.player(seat).hand.iter()
+            .filter(|card| **card != id && game.filter_matches(filter, seat, Some(id), **card)).count()),
+        _ => None,
+    }).sum::<usize>() as i64 * i64::from(EXILE_FROM_HAND_REDUCTION_PER_CARD);
+
+    // Each direct source supplies a single mana. More intricate sources may widen the optimistic bound.
+    let previous = game.paying_for.replace(Some(id));
+    let sources = mana_sources(game, seat);
+    game.paying_for.set(previous);
+    let mut direct = pool_as_mana_options(game.player(seat).mana_pool);
+    for (id, abilities) in sources {
+        let choices: Vec<_> = abilities.into_iter().filter_map(|(index, mana)| {
+            direct_single_mana(&game.obj(id).def.abilities[index], &mana).then_some(mana)
+        }).collect();
+        if !choices.is_empty() {
+            direct.push(choices);
+        }
+    }
+    let upper = simple_mana_upper_bound(game, seat);
+    let maximum = |options: &[Vec<Mana>], reduction: i64| {
+        if !options_pay(options, &colored) {
+            return -1;
+        }
+        let capacity = options.len() as i64 - i64::from(printed_pips);
+        (capacity + reduction - i64::from(fixed.generic)).div_euclid(i64::from(base.x))
+    };
+    let bounds = |reduction| XManaBound {
+        guaranteed: Some(maximum(&direct, reduction)),
+        possible: upper.as_ref().map(|options| maximum(options, reduction)),
+    };
+    SpellXPayment { chooser: seat, without_reduction: bounds(0), with_reduction: bounds(discount) }
 }
 
 fn mana_kicker_unpayable(game: &mut Game, seat: Seat, id: ObjId, def: &CardDef, combined: ManaCost) -> bool {
@@ -5766,13 +5829,17 @@ fn cast_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, free
     // X: `announceX` (AMOUNT) asks until an answer is in range; X's mana is then generic
     if cost.x > 0 {
         let q = Query::Amount { min: 0, max: i32::MAX };
+        let payment = spell_x_payment(game, seat, id, &def, &cost);
+        let previous = game.spell_x_payment.replace(payment);
         let x = loop {
             match ask(game, d, seat, &q) {
-                Answer::Int(n) if n >= 0 => break n,
-                Answer::Stop => return false,
+                Answer::Int(n) if n >= 0 => break Some(n),
+                Answer::Stop => break None,
                 _ => {}
             }
         };
+        game.spell_x_payment = previous;
+        let Some(x) = x else { return false };
         cost.generic += x as u32 * cost.x;
         cost.x = 0;
         if let Some(top) = Arc::make_mut(&mut game.stack).last_mut() {

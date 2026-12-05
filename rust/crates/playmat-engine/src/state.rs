@@ -796,6 +796,33 @@ pub struct ResourceChoice {
     pub offered_cards: Vec<ObjId>,
 }
 
+/// Bounds on how large a spell's X can be paid for by this seat. A negative bound means no X can be paid.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct XManaBound {
+    pub guaranteed: Option<i64>,
+    pub possible: Option<i64>,
+}
+
+impl XManaBound {
+    pub fn supports(self, amount: i32) -> Option<bool> {
+        let amount = i64::from(amount);
+        if self.guaranteed.is_some_and(|max| amount <= max) {
+            Some(true)
+        } else if self.possible.is_some_and(|max| amount > max) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SpellXPayment {
+    pub chooser: Seat,
+    pub without_reduction: XManaBound,
+    pub with_reduction: XManaBound,
+}
+
 /// The life payment offered as a permanent enters tapped unless its controller pays.
 #[derive(Clone, Copy, Debug)]
 pub struct EnterUntappedPayment {
@@ -1278,6 +1305,8 @@ pub struct Game {
     pub mana_ability_payment: Option<ManaCost>,
     /// The spell and its mana cost before adding its modes, while its mode choice is open.
     pub spell_mode_payment: Option<(ObjId, ManaCost)>,
+    /// The mana bounds visible to the spell's controller while announcing X.
+    pub spell_x_payment: Option<SpellXPayment>,
     /// The seat whose pending spell cost plus mana kicker is provably unaffordable.
     pub mana_kicker_unpayable: Option<Seat>,
     /// while a library is searched (`TargetCardInLibrary.choose`): the whole library as the client is shown it,
@@ -1789,6 +1818,7 @@ impl Game {
             paying_mana: false,
             mana_ability_payment: None,
             spell_mode_payment: None,
+            spell_x_payment: None,
             mana_kicker_unpayable: None,
             searching: None,
             revealed_hand_choice: None,

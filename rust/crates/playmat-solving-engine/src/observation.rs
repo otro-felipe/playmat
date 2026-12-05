@@ -407,6 +407,8 @@ pub struct Observation {
     pub own_mana_pool: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_mana_cost: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub announcing_x: Option<bool>,
     pub opponent_hand_count: usize,
     pub stack: Vec<PublicCard>,
     pub battlefield: Vec<PublicCard>,
@@ -491,6 +493,8 @@ impl Observation {
                 Some(Query::PlayMana { cost, .. }) => Some(cost.clone()),
                 _ => None,
             },
+            announcing_x: (matches!(query, Some(Query::Amount { .. }))
+                && game.spell_x_payment.is_some_and(|payment| payment.chooser == seat)).then_some(true),
             opponent_hand_count: other.hand.len(),
             stack: game
                 .stack
@@ -607,6 +611,8 @@ pub struct OptionView {
     pub mode: Option<ModeView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mana_affordable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mana_affordable_without_reduction: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub additional_costs: Vec<ResourceCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -640,6 +646,7 @@ impl OptionView {
             battlefield: None,
             mode: None,
             mana_affordable: None,
+            mana_affordable_without_reduction: None,
             additional_costs: Vec::new(),
             choice_cost: None,
             ability_text: None,
@@ -724,6 +731,10 @@ impl OptionView {
             Answer::Int(value) => {
                 choice.kind = "number";
                 choice.value = Some(serde_json::json!(value));
+                if let Some(payment) = game.spell_x_payment.filter(|payment| decision == "amount" && payment.chooser == seat) {
+                    choice.mana_affordable = payment.with_reduction.supports(*value);
+                    choice.mana_affordable_without_reduction = payment.without_reduction.supports(*value);
+                }
                 if let Some(context) = game.resource_choice.as_ref().filter(|context| {
                     context.chooser == seat && context.stage == ResourceStage::SelectAmount
                 }) {

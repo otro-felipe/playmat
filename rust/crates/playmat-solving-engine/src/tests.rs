@@ -1379,6 +1379,40 @@ fn march_reduces_two_generic_mana_and_keeps_the_colored_symbol() {
 }
 
 #[test]
+fn x_amount_distinguishes_payable_numbers_and_optional_hand_exiles() {
+    let march = march_fixture(2, json!({"kind":"exile","amount":1}));
+    let trace = march["decisions"].as_array().unwrap();
+    let announce = trace.iter().find(|d| d["rule_id"] == "choose-x").unwrap();
+    let numbers = announce["options"].as_array().unwrap();
+    assert_eq!(announce["observation"]["announcing_x"], true);
+    assert_eq!(numbers[1]["mana_affordable_without_reduction"], true);
+    assert_eq!(numbers[2]["mana_affordable_without_reduction"], false);
+    assert_eq!(numbers[2]["mana_affordable"], true);
+    assert_eq!(numbers[63]["value"], 63);
+    assert_eq!(numbers[63]["mana_affordable"], false);
+    let exile = trace.iter().find(|d| d["rule_id"] == "exile-useful-count").unwrap();
+    assert!(exile["observation"].get("announcing_x").is_none());
+
+    let mut black = resource_fixture_rules(&["Swamp"]);
+    black.push(resource_cast("The Meathook Massacre", 200, json!({"battlefield_count":{
+        "filter":{"type":"land","controller":"self","tapped":false},"at_least":2
+    }})));
+    black.push(rule("affordable-meathook-x", "amount", 200, json!({
+        "source_card":"The Meathook Massacre","announcing_x":true
+    }), json!({"type":"choose","mana_affordable":true,"pick":"last"})));
+    let mut request = game_request(black);
+    request["seed"] = json!(0);
+    request["turn_cap"] = json!(5);
+    request["decks"][0]["main"] = json!({"Swamp":6,"The Meathook Massacre":3});
+    let meathook = simulate(request);
+    let announce = meathook["decisions"].as_array().unwrap().iter()
+        .find(|d| d["rule_id"] == "affordable-meathook-x").expect("the DSL selects the only affordable X");
+    assert_eq!(announce["chosen"]["value"], 0);
+    assert_eq!(announce["options"][0]["mana_affordable"], true);
+    assert_eq!(announce["options"][1]["mana_affordable"], false);
+}
+
+#[test]
 fn resources_distinguish_ward_targeting_payment_and_discard_from_hexproof() {
     let trespasser = "Graveyard Trespasser";
     let glutton = "Graveyard Glutton";

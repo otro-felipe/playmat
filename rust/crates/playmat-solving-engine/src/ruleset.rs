@@ -168,6 +168,7 @@ pub struct Condition {
     your_turn: Option<bool>,
     on_play: Option<bool>,
     revolt: Option<bool>,
+    announcing_x: Option<bool>,
     mana_cost_generic_only: Option<bool>,
     mulligans_at_least: Option<usize>,
     mulligans_at_most: Option<usize>,
@@ -238,6 +239,7 @@ impl Condition {
             && self.your_turn.is_none_or(|answer| answer == view.your_turn)
             && self.on_play.is_none_or(|answer| answer == view.on_play)
             && self.revolt.is_none_or(|answer| answer == view.revolt)
+            && self.announcing_x.is_none_or(|answer| answer == view.announcing_x.unwrap_or(false))
             && self.mana_cost_generic_only.is_none_or(|generic| {
                 view.remaining_mana_cost.as_deref().is_some_and(|cost| {
                     let generic_only = cost.strip_prefix('{').and_then(|c| c.strip_suffix('}'))
@@ -616,6 +618,7 @@ pub struct Selector {
     pub battlefield: Option<CardFilter>,
     mode: Option<ModeFilter>,
     mana_affordable: Option<bool>,
+    mana_affordable_without_reduction: Option<bool>,
     additional_cost: Option<ResourceFilter>,
     choice_cost: Option<ResourceFilter>,
     card_type: Option<String>,
@@ -633,6 +636,7 @@ impl Selector {
             })
             && self.mode.as_ref().is_none_or(|filter| option.mode.as_ref().is_some_and(|mode| filter.matches(mode)))
             && self.mana_affordable.is_none_or(|value| option.mana_affordable == Some(value))
+            && self.mana_affordable_without_reduction.is_none_or(|value| option.mana_affordable_without_reduction == Some(value))
             && self.additional_cost.as_ref().is_none_or(|filter| option.additional_costs.iter().any(|cost| filter.matches(cost)))
             && self.choice_cost.as_ref().is_none_or(|filter| option.choice_cost.as_ref().is_some_and(|cost| filter.matches(cost)))
             && self.card_type.as_ref().is_none_or(|card_type| {
@@ -691,6 +695,7 @@ pub struct Response {
     battlefield: Option<CardFilter>,
     mode: Option<ModeFilter>,
     mana_affordable: Option<bool>,
+    mana_affordable_without_reduction: Option<bool>,
     additional_cost: Option<ResourceFilter>,
     choice_cost: Option<ResourceFilter>,
     card_type: Option<String>,
@@ -728,6 +733,7 @@ impl Response {
             && self.battlefield.is_none()
             && self.mode.is_none()
             && self.mana_affordable.is_none()
+            && self.mana_affordable_without_reduction.is_none()
             && self.additional_cost.is_none()
             && self.choice_cost.is_none()
             && self.card_type.is_none()
@@ -767,6 +773,7 @@ impl Response {
             battlefield: self.battlefield.clone(),
             mode: self.mode.clone(),
             mana_affordable: self.mana_affordable,
+            mana_affordable_without_reduction: self.mana_affordable_without_reduction,
             additional_cost: self.additional_cost.clone(),
             choice_cost: self.choice_cost.clone(),
             card_type: self.card_type.clone(),
