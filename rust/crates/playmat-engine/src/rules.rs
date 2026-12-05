@@ -3702,6 +3702,91 @@ fn direct_single_mana(ability: &AbilityDef, mana: &Mana) -> bool {
         )
 }
 
+/// An optimistic bound on mana a seat can make during a simple kicker payment.
+/// Each source can use any represented color, regardless of its activation condition or restrictions on spending.
+fn simple_mana_upper_bound(game: &Game, seat: Seat) -> Option<Vec<Vec<Mana>>> {
+    if cards::any_replacement(game, cards::EventType::TappedForMana) {
+        return None;
+    }
+    let player = game.player(seat);
+    let mut pool = player.mana_pool;
+    for (mana, _, _) in &player.conditional_pool {
+        pool.colorless += mana.colorless;
+        for (available, extra) in pool.colored.iter_mut().zip(mana.colored) {
+            *available += extra;
+        }
+    }
+    let mut options = Vec::new();
+    for color in Color::ALL {
+        options.extend((0..pool.colored[color.index()]).map(|_| vec![Mana::of(color, 1)]));
+    }
+    options.extend((0..pool.colorless).map(|_| vec![Mana { colorless: 1, ..Mana::default() }]));
+    for source in game.battlefield.iter().map(|id| game.obj(*id)).filter(|source| source.controller == seat) {
+        let mut choices = Vec::new();
+        let mut units = 0;
+        for ability in &source.def.abilities {
+            if matches!(ability, AbilityDef::TapForManaAllTriggeredManaAbility { .. }) {
+                return None;
+            }
+            let Some(mana) = ability.mana() else { continue };
+            if !ability.taps_source() {
+                return None;
+            }
+            if source.tapped {
+                continue;
+            }
+            if !matches!(
+                ability,
+                AbilityDef::WhiteManaAbility { .. }
+                    | AbilityDef::BlueManaAbility { .. }
+                    | AbilityDef::BlackManaAbility { .. }
+                    | AbilityDef::RedManaAbility { .. }
+                    | AbilityDef::GreenManaAbility { .. }
+                    | AbilityDef::ColorlessManaAbility { two_if_exiled: false, any_color_with: None, .. }
+                    | AbilityDef::ColoredManaAbility { .. }
+                    | AbilityDef::AnyColorManaAbility { .. }
+                    | AbilityDef::ActivateIfConditionManaAbility { .. }
+                    | AbilityDef::ActivateIfConditionAnyColorManaAbility { .. }
+                    | AbilityDef::ConditionalManaAbility { mana: None, .. }
+            ) || !ability.mana_effects().is_empty()
+                || !ability.mana_costs().iter().all(|cost| matches!(cost, CostDef::PayLifeCost { .. }))
+            {
+                return None;
+            }
+            units = units.max(mana.colored.into_iter().max().unwrap_or(0)).max(mana.colorless);
+            choices.push(mana);
+        }
+        options.extend((0..units).map(|_| choices.clone()));
+    }
+    Some(options)
+}
+
+fn mana_kicker_unpayable(game: &mut Game, seat: Seat, id: ObjId, def: &CardDef, combined: ManaCost) -> bool {
+    // With no later mode, target or cost choices, the adjusted total is known when kicker is offered.
+    if def.is_permanent_card()
+        || !def.spell.modes.is_empty()
+        || !def.spell.targets.is_empty()
+        || def.spell.kicked_targets.is_some()
+        || !def.spell.costs.is_empty()
+        || !matches!(
+            def.abilities.as_slice(),
+            [AbilityDef::SpellAbility, AbilityDef::KickerAbility { .. }]
+        )
+        || !alternate_mana(game, seat, id, def).is_empty()
+    {
+        return false;
+    }
+    let Some(options) = simple_mana_upper_bound(game, seat) else { return false };
+    let Some(top) = Arc::make_mut(&mut game.stack).last_mut() else { return false };
+    let was_kicked = std::mem::replace(&mut top.kicked, true);
+    let adjusted = modified_cost(game, seat, id, combined);
+    Arc::make_mut(&mut game.stack).last_mut().expect("the cost probe preserves the stack").kicked = was_kicked;
+    adjusted.x == 0
+        && adjusted.phyrexian == [0; 5]
+        && adjusted.mana_value() == adjusted.generic + adjusted.colorless + adjusted.colored.iter().sum::<u32>()
+        && !options_pay(&options, &adjusted)
+}
+
 /// An offered alternative to `preferred` that leaves a complete assignment on distinct lands.
 /// Returning None keeps the existing decision, including payments outside this fixed-mana model.
 pub fn mana_ability_reserving_colors(
@@ -5309,15 +5394,20 @@ fn cast_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, free
         }
         if let AbilityDef::KickerAbility { cost: kicker, .. } = a {
             let q = Query::YesNo { message: format!("Pay Kicker {} ?", kicker) };
+            let kicker = ManaCost::parse(kicker);
+            let unpayable = kicker.as_ref().is_ok_and(|k| mana_kicker_unpayable(game, seat, id, &def, cost.plus(k)));
             let pay = loop {
-                match ask(game, d, seat, &q) {
+                let previous = std::mem::replace(&mut game.mana_kicker_unpayable, unpayable.then_some(seat));
+                let answer = ask(game, d, seat, &q);
+                game.mana_kicker_unpayable = previous;
+                match answer {
                     Answer::Bool(b) => break b,
                     Answer::Stop => return false,
                     _ => {}
                 }
             };
             if pay {
-                let Ok(k) = ManaCost::parse(kicker) else { return false };
+                let Ok(k) = kicker else { return false };
                 cost = cost.plus(&k);
                 if let Some(top) = Arc::make_mut(&mut game.stack).last_mut() {
                     top.kicked = true;

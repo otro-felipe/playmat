@@ -51,6 +51,12 @@ When choosing among a land's offered mana abilities, the quick policy can check 
 
 The R1 position in `3c5db28d-1587-4ab3-bb32-44f326e52e74-g3`, decisions 130–145, supplies the regression cases in `rust/crates/playmat-ai/tests/policies.rs`. The same four lands pay Inevitable Defeat from either seat when Sacred Foundry makes white. When another land can pay white, the policy retains its choice of red. Choosing red explicitly can still make payment fail when white would be unavailable. Without any white source, the spell stays unavailable.
 
+## Decline a mana kicker whose total cannot be paid
+
+For a simple untargeted nonpermanent spell with one mana kicker, the quick policy may decline the kicker when even an optimistic assignment of currently available mana cannot cover the adjusted total. The check includes the base cost, mana symbols and cost reductions. It leaves uncertain payment cases to the existing policy. The prompt still allows an explicit player or ruleset choice.
+
+The engine fixture in `rust/crates/playmat-ai/tests/kicker.rs` exercises Consult the Star Charts. In R1 game `0e52a369-fcd3-4ab9-ad76-1ca2215d36e8-g1`, decisions 277 and 373 accepted kicker for a total of `{2}{U}{U}` with only two or three untapped sources and a tapped Tablet of Discovery. Decision 464 also failed. That board had an untapped Tablet and a possible assignment of the required colors, so it calls for a review of the sources and abilities actually selected.
+
 ## BOT-AC-011 — The quick policy considers revolt when targeting Fatal Push
 
 The quick policy prefers an offered opposing creature within Fatal Push's current mana-value limit. It uses the spell effect's limits and the engine's revolt condition for its controller. When none of the targets meets the limit, the existing target preference applies. Legal targets remain available to human players and explicit ruleset choices. The engine evaluates revolt again when the spell resolves.

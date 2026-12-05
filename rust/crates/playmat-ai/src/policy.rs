@@ -113,7 +113,7 @@ impl Policy {
                 .unwrap_or_else(|| choose_ability(game, seat, *source, abilities)),
             Query::ChooseAbility { source, abilities } => choose_ability(game, seat, *source, abilities),
             Query::PickTrigger { .. } => Answer::Trigger(0),
-            Query::YesNo { message } => Answer::Bool(!declines(message)),
+            Query::YesNo { message } => Answer::Bool(game.mana_kicker_unpayable != Some(seat) && !declines(message)),
             Query::ChooseMode { modes } => modes.first().map(|m| Answer::Mode(*m)).unwrap_or(Answer::ModeDone),
             Query::Amount { min, max } => Answer::Int(x_amount(game, seat).clamp(*min, (*max).max(*min))),
             Query::Choice { message, choices } => choice(game, seat, message, choices),
