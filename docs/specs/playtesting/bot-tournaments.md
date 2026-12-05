@@ -24,6 +24,14 @@ The round endpoint and `get_bot_tournament_round` accept optional `view` (`full`
 
 The worker publishes the first replay page before consuming the next capture record. For subsequent pages it may assemble one page while one earlier page is compressing or publishing. Each object upload and page registration finishes before publication of the following page begins. Cursors, page boundaries and hashes retain their deterministic ordering. The game checkpoint waits for publication of all pages. On an invalid capture, a failed write or a lost lease, the worker drains its active page publication and returns without committing a game.
 
+## BOT-LOCAL-AC-001 — Import a completed local tournament
+
+An authorized administrator can publish each game's outcome for all three rounds of a local Pioneer BO3 tournament. The server validates the round-robin schedule and series outcomes, recomputes standings, and records or reuses bots owned by the authenticated account. A repeated upload with the same local tournament ID and content returns the original publication. A different result for that ID is rejected. The imported tournament is marked as local and does not create simulation jobs or publish the registered deck and full ruleset.
+
+## BOT-LOCAL-AC-002 — Attach and review a local replay
+
+After a results import, the uploading account can attach the locally captured spectator timeline for each game. The server validates bounded gzip pages, cursor order and checksums before publishing the entire game replay. A repeated attachment with the same content returns success. The same web viewer can inspect both hands and the rules recorded in each game. Pending attachments leave the game outcome available while the replay link is unavailable. Public replay pages use the same retrieval paths as server-run tournaments. Exact simulation input stays in the local tournament archive.
+
 | Scenario | Integration coverage |
 | --- | --- |
 | BOT-AC-001, BOT-AC-002 | `ops/playtesting/product/bot-tournaments.test.mjs` — prepares sealed entries and starts the complete roster once |
@@ -35,3 +43,4 @@ The worker publishes the first replay page before consuming the next capture rec
 | BOT-AC-005 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — bounds public round details while preserving frozen versions and sealed rounds |
 | BOT-AC-005 | `ops/playtesting/mcp/test/bot-tournaments.test.mjs` — forwards optional frozen round summary and bot scopes to Product |
 | BOT-AC-006 | `ops/playtesting/bot-worker/replay.test.mjs` — preserves first-page availability, bounds read-ahead, waits for the final write and drains failures |
+| BOT-LOCAL-AC-001, BOT-LOCAL-AC-002 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — publishes local results under the uploader, retries safely and retrieves verified replay pages |
