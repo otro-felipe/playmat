@@ -77,7 +77,7 @@ export function startTournamentWorkers({ service, store, engineRevision, concurr
     while (!signal.aborted) {
       try {
         await service.tickBotTournaments()
-        const job = await service.claimBotTournamentJob(slot.id, leaseSeconds)
+        const job = await service.claimBotTournamentJob(slot.id, leaseSeconds, engineRevision)
         slot.lastPoll = Date.now()
         slot.state = job ? 'running' : 'idle'
         if (job) {

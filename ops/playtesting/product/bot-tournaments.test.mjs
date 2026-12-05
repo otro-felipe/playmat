@@ -54,12 +54,16 @@ testWithDb('[BOT-AC-001, BOT-AC-002] prepares sealed entries and starts the comp
   assert.equal((await service.getTournament(tournament.id, admin)).status, 'draft')
   assert.deepEqual((await service.getTournament(tournament.id, admin)).entries.map(x => x.botId), [a.id])
   await assert.rejects(service.getTournament(tournament.id, null), { status: 404 })
-  assert.equal(await service.claimBotTournamentJob('w1',60), null)
+  assert.equal(await service.claimBotTournamentJob('w1',60, 'abc123'), null)
   const replies = await Promise.allSettled([service.openTournament(admin, tournament.id), service.openTournament(second, tournament.id)])
   assert.equal(replies.filter(x => x.status === 'fulfilled').length, 1)
   assert.equal((await service.getTournament(tournament.id, null)).status, 'running')
   assert.equal((await service.getRound(tournament.id, 1, null)).versions.length, 2)
   assert.equal((await pool.query('SELECT count(*)::int AS total FROM bot_sim_jobs')).rows[0].total, 2)
+  assert.equal(await service.claimBotTournamentJob('candidate-worker',60,'candidate-revision'), null)
+  const job = await service.claimBotTournamentJob('pinned-worker',60,tournament.engineRevision)
+  assert.equal(job.engineRevision,tournament.engineRevision)
+  assert.equal(job.attempt,1)
 })
 
 testWithDb('[BOT-AC-003, BOT-AC-004] resumes a lease, opens the preparation windows and scores the final', async ({ service, pool, admin, second }) => {
@@ -68,7 +72,7 @@ testWithDb('[BOT-AC-003, BOT-AC-004] resumes a lease, opens the preparation wind
   assert.equal((await service.getTournament(tournament.id, null)).status, 'open')
   await Promise.all([service.enterTournament(admin, tournament.id, {botId:a.id}), service.enterTournament(second, tournament.id, {botId:b.id})])
   const expectedWinner = (await service.getRound(tournament.id, 1, null)).pairings[0].b
-  const job = await service.claimBotTournamentJob('w1', 60)
+  const job = await service.claimBotTournamentJob('w1', 60, 'abc123')
   const id = job.jobId + '-g1'
   const sha256 = 'a'.repeat(64)
   const archive = (job, gameNumber) => ({ gameId:job.jobId + '-g' + gameNumber, encoding:'zstd',pageCount:1,frameCount:1,decisionCount:1,basePolicy:'test' })
@@ -84,14 +88,14 @@ testWithDb('[BOT-AC-003, BOT-AC-004] resumes a lease, opens the preparation wind
   assert.equal((await service.getRoundGames(tournament.id,1,null,{})).games[0].id,id)
   await game(job, 1, 0)
   await pool.query('UPDATE bot_sim_jobs SET lease_until=NOW()-interval \'1 second\' WHERE id=$1', [job.jobId])
-  const retried = await service.claimBotTournamentJob('w2',60)
+  const retried = await service.claimBotTournamentJob('w2',60, 'abc123')
   assert.equal(retried.jobId, job.jobId)
   assert.equal(retried.games.length, 1)
   await assert.rejects(service.checkpointBotTournamentGame(job.jobId,job.leaseToken,{gameNumber:2,result:{winner:0,turns:5},artifact:archive(job,2)}), { code:'BOT_SIM_LEASE_LOST' })
   await game(retried, 2, 0)
   async function finishJobs(winner) {
     let job
-    while ((job = await service.claimBotTournamentJob('w3',60))) {
+    while ((job = await service.claimBotTournamentJob('w3',60, 'abc123'))) {
       await game(job,1,winner)
       await game(job,2,winner)
     }
@@ -125,8 +129,8 @@ testWithDb('[BOT-AC-004] identifies a live replay index that needs a rescan when
   await service.enterTournament(second, tournamentId, {botId:b.id})
   await service.openTournament(admin, tournamentId)
 
-  const first = await service.claimBotTournamentJob('first-worker',60)
-  const secondJob = await service.claimBotTournamentJob('second-worker',60)
+  const first = await service.claimBotTournamentJob('first-worker',60, 'abc123')
+  const secondJob = await service.claimBotTournamentJob('second-worker',60, 'abc123')
   const gameId = (job, number) => job.jobId + '-g' + number
   const firstTwo = [gameId(first, 1),gameId(first, 2)]
   const secondTwo = [gameId(secondJob, 1),gameId(secondJob, 2)]
@@ -182,11 +186,11 @@ testWithDb('[BOT-AC-001, BOT-AC-003] permits a replacement pilot after a termina
   await service.enterTournament(admin,tournament.id,{botId:a.id})
   await service.enterTournament(second,tournament.id,{botId:b.id})
   await service.openTournament(admin,tournament.id)
-  const job=await service.claimBotTournamentJob('failed_worker',60)
+  const job=await service.claimBotTournamentJob('failed_worker',60, 'abc123')
   assert.equal(await service.failBotTournamentJob(job.jobId,job.leaseToken,'game_limit'),true)
   assert.equal((await service.getTournament(tournament.id,null)).status,'failed')
   assert.deepEqual(await service.getRoundGames(tournament.id,1,null,{}),{ games:[],nextCursor:null,cursorMode:'live' })
-  assert.equal(await service.claimBotTournamentJob('new_worker',60),null)
+  assert.equal(await service.claimBotTournamentJob('new_worker',60, 'abc123'),null)
   await pool.query("CREATE UNIQUE INDEX bot_sim_single_pilot ON bot_sim_tournaments((1)) WHERE status <> 'finished'")
   const migration=await readFile(new URL('bot-tournaments-schema.sql',import.meta.url),'utf8')
   await pool.query(migration)

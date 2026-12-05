@@ -92,7 +92,7 @@ test('[BOT-AC-006] exports exact reproduction inputs for a finished round only',
   assert.equal((await f.request(`${tournaments}/${id}/open`,f.browser,{})).status,200)
   await f.db.query('UPDATE bot_sim_jobs SET seed=37,start_seat=0 WHERE tournament_id=$1',[id])
   const queue=createBotTournamentService(f.db)
-  const job=await queue.claimBotTournamentJob('reproduction-worker',60)
+  const job=await queue.claimBotTournamentJob('reproduction-worker',60, 'fixture-sha')
   const seeds=['-7240753270413534601','-1137515067953999347','7895600280232753863']
   const played=[['Opt'],['Mountain']]
   const urlFor=number=>`${tournaments}/${id}/games/${job.jobId}-g${number}/reproduction`
@@ -213,7 +213,7 @@ test('[BOT-AC-001, BOT-AC-002, BOT-AC-004] HTTP admin consent, sealed entries an
   const live=await (await f.request(`${tournaments}/${id}/rounds/1`)).json()
   assert.equal(live.settings.openArchetypesGameOne,false)
   const queue=createBotTournamentService(f.db)
-  const job=await queue.claimBotTournamentJob('http_worker',60)
+  const job=await queue.claimBotTournamentJob('http_worker',60, 'fixture-sha')
   const gameId=job.jobId+'-g1'
   const archive=Buffer.from('zstd fixture bytes')
   const sha256=createHash('sha256').update(archive).digest('hex')

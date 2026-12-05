@@ -119,10 +119,10 @@ test('[BOT-AC-003, BOT-AC-004] Playmat Postgres freezes, resumes and publishes a
     const version = await service.publishVersion(admin, registered.id, input)
     await service.enterTournament(admin, tournament.id, { botId: registered.id, versionId: version.versionId })
   }
-  assert.equal(await service.claimBotTournamentJob('integration-worker', 90), null)
+  assert.equal(await service.claimBotTournamentJob('integration-worker', 90, engineRevision), null)
   await service.openTournament(admin, tournament.id)
   await pool.query('UPDATE bot_sim_jobs SET seed=16481237 WHERE tournament_id=$1', [tournament.id])
-  const job = await service.claimBotTournamentJob('integration-worker', 90)
+  const job = await service.claimBotTournamentJob('integration-worker', 90, engineRevision)
   const objects = new Map()
   const store = {
     async put(key, bytes) { objects.set(key, bytes) },
@@ -146,7 +146,7 @@ test('[BOT-AC-003, BOT-AC-004] Playmat Postgres freezes, resumes and publishes a
     assert.equal(createHash('sha256').update(objects.get(file.objectKey)).digest('hex'), artifact.sha256)
   }
   await pool.query("UPDATE bot_sim_jobs SET lease_until=now()-interval '1 second' WHERE id=$1", [job.jobId])
-  const retry = await service.claimBotTournamentJob('integration-worker-retry', 90)
+  const retry = await service.claimBotTournamentJob('integration-worker-retry', 90, engineRevision)
   assert.equal(retry.jobId, job.jobId)
   assert.equal(retry.games.length, 1)
   const result = await playTournamentJob(retry, { service, store, engineRevision, signal: new AbortController().signal })

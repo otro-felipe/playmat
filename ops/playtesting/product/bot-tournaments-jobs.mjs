@@ -71,13 +71,15 @@ async function stopRound(db,job,errorCode) {
 }
 
 export function createBotTournamentJobs(pool,{tournament,finals}) {
-  async function claimBotTournamentJob(workerId,leaseSeconds) {
-    if (typeof workerId!=='string' || workerId.length<1 || workerId.length>120 || !integer(leaseSeconds,5,900)) throw invalid('Invalid simulation worker lease')
+  async function claimBotTournamentJob(workerId,leaseSeconds,engineRevision) {
+    if (typeof workerId!=='string' || workerId.length<1 || workerId.length>120 || !integer(leaseSeconds,5,900)
+      || typeof engineRevision!=='string' || !engineRevision || engineRevision.length>120) throw invalid('Invalid simulation worker lease')
     return transaction(pool,async db=>{
       const {rows:[job]} = await db.query(`SELECT j.*,t.best_of,t.engine_revision FROM bot_sim_jobs j
         JOIN bot_sim_tournaments t ON j.tournament_id=t.id WHERE t.status='running' AND t.round_number=j.round_number
+        AND t.engine_revision=$2
         AND ((j.status='pending' AND j.available_at<=clock_timestamp()) OR (j.status='leased' AND j.lease_until<=clock_timestamp()))
-        ORDER BY (j.status='leased' AND j.attempt>=$1) DESC,j.ordinal LIMIT 1 FOR UPDATE OF j SKIP LOCKED`,[maxJobAttempts])
+        ORDER BY (j.status='leased' AND j.attempt>=$1) DESC,j.ordinal LIMIT 1 FOR UPDATE OF j SKIP LOCKED`,[maxJobAttempts,engineRevision])
       if (!job) return null
       if (job.attempt>=maxJobAttempts) {
         await stopRound(db,job,'lease_expired')
