@@ -1,6 +1,6 @@
-use crate::observation::{ChoiceContext, CombatDefender, CombatPermanent, Observation, OptionView, PublicCard};
+use crate::observation::{ChoiceContext, CombatDefender, CombatPermanent, Observation, OptionView, PublicCard, SelectionView};
 use playmat_engine::{decide::Answer, rules::PriorityActionKind};
-use playmat_engine::state::{ExileReduction, ResourceCost, ResourceReason, ResourceStage};
+use playmat_engine::state::{ExileReduction, ResourceCost, ResourceReason, ResourceStage, SelectionKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -183,6 +183,7 @@ pub struct Condition {
     stack_top: Option<CardFilter>,
     source_card: Option<String>,
     choice_context: Option<ChoiceFilter>,
+    selection: Option<SelectionFilter>,
     enter_untapped_life: Option<i32>,
     opponent_has_played: Option<CardFilter>,
     opponent_has_revealed: Option<CardFilter>,
@@ -201,6 +202,13 @@ impl Condition {
         }
         if self.enter_untapped_life.is_some_and(|life| life <= 0) {
             return Err("enter_untapped_life must be positive".into());
+        }
+        if let Some(selection) = &self.selection {
+            if let (Some(min), Some(max)) = (selection.selected_count_at_least, selection.selected_count_at_most) {
+                if min > max {
+                    return Err("selection.selected_count_at_least cannot exceed selected_count_at_most".into());
+                }
+            }
         }
         for nested in self
             .all
@@ -287,6 +295,9 @@ impl Condition {
             && self.choice_context.as_ref().is_none_or(|filter| {
                 view.choice_context.as_ref().is_some_and(|context| filter.matches(context))
             })
+            && self.selection.as_ref().is_none_or(|filter| {
+                view.selection.as_ref().is_some_and(|selection| filter.matches(selection))
+            })
             && self
                 .enter_untapped_life
                 .is_none_or(|life| view.enter_untapped_life == Some(life))
@@ -336,6 +347,22 @@ impl Condition {
                 condition.record_evidence(view, found);
             }
         }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectionFilter {
+    kind: Option<SelectionKind>,
+    selected_count_at_least: Option<usize>,
+    selected_count_at_most: Option<usize>,
+}
+
+impl SelectionFilter {
+    fn matches(&self, selection: &SelectionView) -> bool {
+        self.kind.is_none_or(|kind| kind == selection.kind)
+            && self.selected_count_at_least.is_none_or(|min| selection.selected_count >= min)
+            && self.selected_count_at_most.is_none_or(|max| selection.selected_count <= max)
     }
 }
 

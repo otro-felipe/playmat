@@ -661,6 +661,24 @@ pub enum Target {
     Obj(ObjId),
 }
 
+/// What a single prompt is collecting in order, separate from the source's other choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionKind {
+    Targets,
+    Cards,
+    UntapPermanents,
+}
+
+#[derive(Clone, Debug)]
+pub struct OrderedSelection {
+    pub kind: SelectionKind,
+    pub chooser: Seat,
+    pub minimum: usize,
+    pub maximum: usize,
+    pub selected: Vec<Target>,
+}
+
 /// Cards revealed while an object resolves (`GameState.revealed`, cleared at priority): its source, the source's zone
 /// change count, whether the title has it in parentheses (`DiscardCardYouChooseTargetEffect`) and the cards with the
 /// zones they were revealed from
@@ -1369,6 +1387,8 @@ pub struct Game {
     pub searching: Option<(Vec<ObjId>, Vec<ObjId>)>,
     pub revealed_hand_choice: Option<RevealedHandChoice>,
     pub looked_card_choice: Option<LookedCardChoice>,
+    /// Progress visible to the seat answering an in-flight multi-choice prompt.
+    pub ordered_selection: Option<OrderedSelection>,
     pub creature_power_payment: Option<CreaturePowerPayment>,
     pub resource_choice: Option<ResourceChoice>,
     pub loop_stack: usize,
@@ -1878,6 +1898,7 @@ impl Game {
             searching: None,
             revealed_hand_choice: None,
             looked_card_choice: None,
+            ordered_selection: None,
             creature_power_payment: None,
             resource_choice: None,
             loop_stack: 0,

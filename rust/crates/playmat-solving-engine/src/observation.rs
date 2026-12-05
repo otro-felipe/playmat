@@ -1,7 +1,9 @@
 use playmat_engine::card::{AbilityDef, CardDef, CardType};
 use playmat_engine::decide::{Answer, Query};
 use playmat_engine::rules::{PriorityActionKind, ward_mana_unpayable};
-use playmat_engine::state::{Game, ObjId, ResourceCost, ResourceReason, ResourceStage, Seat, StackItem, Step, Target, Zone};
+use playmat_engine::state::{
+    Game, ObjId, ResourceCost, ResourceReason, ResourceStage, Seat, SelectionKind, StackItem, Step, Target, Zone,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
@@ -395,6 +397,27 @@ pub struct ChoiceContext {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SelectedChoice {
+    Player { player: &'static str },
+    Card {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        card: Option<String>,
+        controller: &'static str,
+        zone: &'static str,
+    },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SelectionView {
+    pub kind: SelectionKind,
+    pub minimum: usize,
+    pub maximum: Option<usize>,
+    pub selected_count: usize,
+    pub selected: Vec<SelectedChoice>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct Observation {
     pub step: &'static str,
     pub your_turn: bool,
@@ -417,6 +440,8 @@ pub struct Observation {
     pub source_card: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choice_context: Option<ChoiceContext>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<SelectionView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enter_untapped_life: Option<i32>,
     pub seen_opponent: Vec<String>,
@@ -526,6 +551,22 @@ impl Observation {
                     costs: choice.costs.clone(),
                     offered_cards: eligible.iter().filter_map(|id| visible_name(game, seat, *id).map(str::to_string)).collect(),
                 }
+            }),
+            selection: game.ordered_selection.as_ref().filter(|selection| {
+                selection.chooser == seat && matches!(query, Some(Query::Target { .. } | Query::Cards { .. }))
+            }).map(|selection| SelectionView {
+                kind: selection.kind,
+                minimum: selection.minimum,
+                maximum: (selection.maximum != usize::MAX).then_some(selection.maximum),
+                selected_count: selection.selected.len(),
+                selected: selection.selected.iter().map(|target| match *target {
+                    Target::Player(player) => SelectedChoice::Player { player: relative(seat, player) },
+                    Target::Obj(id) => SelectedChoice::Card {
+                        card: visible_name(game, seat, id).map(str::to_string),
+                        controller: relative(seat, game.obj(id).controller),
+                        zone: zone_name(game.obj(id).zone),
+                    },
+                }).collect(),
             }),
             enter_untapped_life: entry_payment.map(|(_, life)| life),
             seen_opponent: played.keys().cloned().collect(),

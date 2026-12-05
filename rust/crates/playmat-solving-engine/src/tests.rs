@@ -2208,3 +2208,53 @@ fn mana_source_label_describes_unambiguous_basic_payment() {
     let other = OptionView::new(&game, 0, "priority", 0, Answer::Obj(source), None);
     assert!(serde_json::to_value(other).unwrap().get("ability_text").is_none());
 }
+
+#[test]
+fn teferi_can_choose_two_distinct_copies_without_a_repeat_guard_or_stop_after_one() {
+    let teferi = "Teferi, Hero of Dominaria";
+    let loyalty = playmat_engine::cards().get(teferi).unwrap().abilities.iter().position(|ability| {
+        ability.activated().is_some_and(|(rule, _, _, _, _)| rule.contains("Draw a card"))
+    }).unwrap();
+    let mut request = game_request(vec![
+        rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),
+        rule("play-land", "priority", 100, json!({}), json!({"type":"choose","action_kind":"play_land","pick":"first"})),
+        rule("cast-teferi", "priority", 90, json!({}), json!({"type":"choose","card":teferi,"zone":"hand"})),
+        rule("activate-teferi", "priority", 80, json!({}), json!({"type":"choose","card":teferi,"zone":"battlefield"})),
+        rule("draw-and-untap", "ability", 100, json!({"source_card":teferi}), json!({"type":"choose","index":loyalty})),
+        rule("untap-own-dual", "target", 100, json!({"source_card":teferi}),
+            json!({"type":"choose","card":"Hallowed Fountain","battlefield":{"controller":"self","tapped":true},"pick":"first"})),
+        rule("pass", "priority", 0, json!({}), json!({"type":"pass"})),
+    ]);
+    request["seed"] = json!(17);
+    request["turn_cap"] = json!(13);
+    request["decks"][0]["main"] = json!({"Hallowed Fountain":45,"Teferi, Hero of Dominaria":15});
+    request["rulesets"][1]["rules"] = json!([rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"}))]);
+
+    let result = simulate(request.clone());
+    let all = result["decisions"].as_array().unwrap();
+    let consecutive = all.windows(2).find(|pair| {
+        pair.iter().all(|row| row["decision"] == "target" && row["observation"]["source_card"] == teferi) &&
+        pair[0]["chosen"]["card"] == "Hallowed Fountain" &&
+        pair[0]["options"].as_array().unwrap().iter().filter(|option| option["card"] == "Hallowed Fountain").count() >= 2
+    }).expect("T5 Teferi should offer two separate copies of Hallowed Fountain");
+    assert_eq!(consecutive[1]["rule_id"], "untap-own-dual", "the second copy must follow the rule without guard substitution");
+    assert_eq!(consecutive[1]["guarded"], false);
+    assert_eq!(consecutive[1]["chosen"]["card"], "Hallowed Fountain");
+    let offered_duals = |row: &serde_json::Value| row["options"].as_array().unwrap()
+        .iter().filter(|option| option["card"] == "Hallowed Fountain").count();
+    assert_eq!(offered_duals(&consecutive[1]) + 1, offered_duals(&consecutive[0]));
+
+    let stop = rule("untap-one", "target", 200, json!({"source_card":teferi,"selection":{"kind":"untap_permanents","selected_count_at_least":1,"selected_count_at_most":1}}),
+        json!({"type":"decline"}));
+    request["rulesets"][0]["rules"].as_array_mut().unwrap().push(stop);
+    let result = simulate(request);
+    let finish = result["decisions"].as_array().unwrap().iter()
+        .find(|row| row["rule_id"] == "untap-one").expect("optional selection can finish at one land");
+    assert_eq!(finish["observation"]["selection"]["selected_count"], 1);
+    assert_eq!(finish["observation"]["selection"]["minimum"], 0);
+    assert_eq!(finish["observation"]["selection"]["maximum"], 2);
+    assert_eq!(finish["observation"]["selection"]["selected"], json!([
+        {"kind":"card","card":"Hallowed Fountain","controller":"self","zone":"battlefield"}
+    ]));
+    assert_eq!(finish["chosen"]["type"], "decline");
+}

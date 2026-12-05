@@ -22,7 +22,7 @@ use playmat_ai::{
 use playmat_engine::card::{CardDb, ManaCost};
 use playmat_engine::decide::{Answer, Decider, Query};
 use playmat_engine::rules;
-use playmat_engine::state::{EventKind, Game, ObjId, Seat, Step, Target, Zone};
+use playmat_engine::state::{EventKind, Game, ObjId, OrderedSelection, Seat, SelectionKind, Step, Target, Zone};
 use ruleset::{Profile, Response, Ruleset};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -598,9 +598,21 @@ impl Decider for GamePlayer<'_> {
     fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
         self.observe_reveals(game);
         let filtered;
-        let query = match query {
-            Query::Priority { playable } if seat != 0 || self.human.is_none() => {
+        let automated = seat != 0 || self.human.is_none();
+        let selection = untap_selection(game, seat).filter(|_| automated);
+        let query = match (query, selection) {
+            (Query::Priority { playable }, _) if automated => {
                 filtered = Query::Priority { playable: self.policies[seat].playable(game, seat, playable) };
+                &filtered
+            }
+            (Query::Target { players, objs, required }, Some(selection)) => {
+                // Humans can click an existing selection to remove it. Bots can add a distinct
+                // permanent or confirm the current selection.
+                let full = selection.selected.len() >= selection.maximum;
+                let objs = objs.iter().copied().filter(|id| {
+                    !full && !selection.selected.contains(&Target::Obj(*id))
+                }).collect();
+                filtered = Query::Target { players: players.clone(), objs, required: *required };
                 &filtered
             }
             _ => query,
@@ -720,6 +732,12 @@ fn decision_name(query: &Query) -> &'static str {
     }
 }
 
+fn untap_selection(game: &Game, seat: Seat) -> Option<&OrderedSelection> {
+    game.ordered_selection.as_ref().filter(|selection| {
+        selection.chooser == seat && selection.kind == SelectionKind::UntapPermanents
+    })
+}
+
 fn guard_response(
     repeats: &mut Repeats,
     game: &Game,
@@ -738,6 +756,11 @@ fn guard_response(
         && *chosen == Answer::Bool(false)
         && game.creature_power_payment.is_some_and(|payment| payment.remaining <= 0)
     {
+        return chosen.clone();
+    }
+    // An automated untap pick adds a distinct permanent or confirms the current selection.
+    // Neither answer can stall, even when a second effect on the stack asks the same question.
+    if matches!(query, Query::Target { .. }) && untap_selection(game, seat).is_some() {
         return chosen.clone();
     }
     repeats.guard(seat, query, chosen.clone(), options)

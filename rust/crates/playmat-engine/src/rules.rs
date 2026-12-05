@@ -10,8 +10,9 @@ use crate::decide::{Answer, Decider, Query};
 use crate::log;
 use crate::state::{
     AbilityLoss, Boost, CreaturePowerPayment, CreaturePowerPaymentKind, Delayed, EnterUntappedPayment, EventKind, ExileReduction,
-    Game, GameEvent, Grant, LookedCardChoice, ObjId, Requirement, RequirementKind, ResourceChoice, ResourceCost,
-    ResourceReason, ResourceStage, RevealedHandChoice, Seat, SpellXPayment, StackItem, Step, Target, TriggerCause,
+    Game, GameEvent, Grant, LookedCardChoice, ObjId, OrderedSelection, Requirement, RequirementKind, ResourceChoice,
+    ResourceCost, ResourceReason, ResourceStage, RevealedHandChoice, Seat, SelectionKind, SpellXPayment, StackItem,
+    Step, Target, TriggerCause,
     XManaBound, Zone,
 };
 use std::sync::Arc;
@@ -1417,10 +1418,23 @@ pub fn opening_hand_actions(game: &mut Game, d: &mut dyn Decider, first: Seat) -
 
 /// Asks a seat a question. Like `HumanPlayer.prepareForResponse`, asking makes that seat the priority player.
 fn ask(game: &mut Game, d: &mut dyn Decider, seat: Seat, q: &Query) -> Answer {
+    ask_with_selection(game, d, seat, q, None)
+}
+
+fn ask_with_selection(
+    game: &mut Game,
+    d: &mut dyn Decider,
+    seat: Seat,
+    q: &Query,
+    selection: Option<OrderedSelection>,
+) -> Answer {
     settle_owed(game, d);
     refresh_becomes(game);
     game.priority = Some(seat);
-    d.answer(game, seat, q)
+    let previous = std::mem::replace(&mut game.ordered_selection, selection);
+    let answer = d.answer(game, seat, q);
+    game.ordered_selection = previous;
+    answer
 }
 
 /// Asks the questions `move_to` owes (`Game::owed_choices`); the answers change nothing.
@@ -9376,7 +9390,14 @@ fn choose_target_in(
         let nothing = players.is_empty() && objs.is_empty();
         let required = !cancellable && !nothing && chosen.len() < min;
         let q = Query::Target { players: players.clone(), objs: objs.clone(), required };
-        match ask(game, d, asker, &q) {
+        let selection = (max > 1).then(|| OrderedSelection {
+            kind: SelectionKind::Targets,
+            chooser: asker,
+            minimum: min,
+            maximum: max,
+            selected: chosen.clone(),
+        });
+        match ask_with_selection(game, d, asker, &q, selection) {
             Answer::Player(s) if players.contains(&s) => {
                 chosen.push(Target::Player(s));
                 selected = true;
@@ -18987,7 +19008,14 @@ fn apply_each_effect(
                     if !(selected && complete(&chosen)) {
                         loop {
                             let q = Query::Target { players: Vec::new(), objs: tapped.clone(), required: false };
-                            match ask(game, d, controller, &q) {
+                            let selection = OrderedSelection {
+                                kind: SelectionKind::UntapPermanents,
+                                chooser: controller,
+                                minimum: 0,
+                                maximum: *amount,
+                                selected: chosen.iter().copied().map(Target::Obj).collect(),
+                            };
+                            match ask_with_selection(game, d, controller, &q, Some(selection)) {
                                 Answer::Obj(o) if chosen.contains(&o) => chosen.retain(|c| *c != o),
                                 Answer::Obj(o) if tapped.contains(&o) => {
                                     if chosen.len() < *amount {
@@ -20772,7 +20800,14 @@ fn choose_cards_with(
             chosen: chosen.clone(),
         });
         let previous = std::mem::replace(&mut game.revealed_hand_choice, presentation);
-        let answer = ask(game, d, seat, &Query::Cards { objs: left.clone(), required });
+        let selection = (max > 1).then(|| OrderedSelection {
+            kind: SelectionKind::Cards,
+            chooser: seat,
+            minimum: min,
+            maximum: max,
+            selected: chosen.iter().copied().map(Target::Obj).collect(),
+        });
+        let answer = ask_with_selection(game, d, seat, &Query::Cards { objs: left.clone(), required }, selection);
         game.revealed_hand_choice = previous;
         match answer {
             Answer::Obj(o) if chosen.contains(&o) => chosen.retain(|c| *c != o),
@@ -27037,6 +27072,63 @@ pub fn state_based_actions(game: &mut Game) -> bool {
 mod tests {
     use super::*;
     use crate::decide::Passer;
+
+    #[test]
+    fn untap_land_prompt_keeps_raw_toggles_and_optional_confirmation() {
+        struct Toggle {
+            choices: Vec<ObjId>,
+            answers: std::vec::IntoIter<(Vec<Target>, Answer)>,
+        }
+        impl Decider for Toggle {
+            fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+                assert_eq!(seat, 0);
+                let Query::Target { players, objs, required } = query else {
+                    panic!("unexpected untap prompt: {query:?}");
+                };
+                assert!(players.is_empty());
+                assert!(!required);
+                assert_eq!(objs, &self.choices, "raw prompts let the human remove a previous pick");
+                let (expected, answer) = self.answers.next().expect("too many prompts");
+                let selection = game.ordered_selection.as_ref().unwrap();
+                assert_eq!(selection.kind, SelectionKind::UntapPermanents);
+                assert_eq!(selection.selected, expected);
+                answer
+            }
+        }
+
+        let db = crate::cards();
+        for java in [false, true] {
+            let mut game = Game::new(2, 42);
+            game.java_prompt_protocol = java;
+            let source = on_battlefield(&mut game, &db, "Teferi, Hero of Dominaria", 0);
+            let first = on_battlefield(&mut game, &db, "Hallowed Fountain", 0);
+            let second = on_battlefield(&mut game, &db, "Hallowed Fountain", 0);
+            let third = on_battlefield(&mut game, &db, "Island", 0);
+            let rival = on_battlefield(&mut game, &db, "Swamp", 1);
+            for id in [first, second, third, rival] {
+                game.obj_mut(id).tapped = true;
+            }
+            let mut decider = Toggle {
+                choices: vec![first, second, third, rival],
+                answers: vec![
+                    (vec![], Answer::Obj(first)),
+                    (vec![Target::Obj(first)], Answer::Obj(first)),
+                    (vec![], Answer::Obj(second)),
+                    (vec![Target::Obj(second)], Answer::Bool(false)),
+                ].into_iter(),
+            };
+            let source_zcc = game.obj(source).zcc;
+            apply_effects(&mut game, &mut decider, &StackItem::spell(source, 0),
+                &[EffectDef::UntapLandsEffect { amount: 2, only_controlled: false }], &[],
+                (source, source_zcc));
+            assert!(decider.answers.next().is_none());
+            assert!(game.ordered_selection.is_none(), "temporary state ends with this prompt");
+            assert!(game.obj(first).tapped);
+            assert!(!game.obj(second).tapped);
+            assert!(game.obj(third).tapped);
+            assert!(game.obj(rival).tapped);
+        }
+    }
 
     fn game_with(db: &crate::card::CardDb, deck: &[(&str, usize)]) -> Game {
         let mut game = Game::new(2, 42);
