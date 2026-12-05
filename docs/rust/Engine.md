@@ -10,6 +10,11 @@ priority (libraries top first, hands, the game's random state), every answer the
 trace (a state fingerprint at each priority and each resolution, [StateFingerprint.md](StateFingerprint.md)). The Rust
 engine starts from the same state, gives the same answers to the same questions, and must give the same trace.
 
+`ShadowGame::start_game` selects the Java prompt protocol for recorded transcripts and the live Java-hosted AI
+bridge. This protocol includes tentative block selections and mana payment attempts that can later be canceled.
+New Rust games use the native prompt protocol, which limits the offered cast and block options to viable choices.
+Both paths continue to validate the actual payment and declaration, and transcript mismatches still fail the replay.
+
 - `ShadowGamesTest` (Mage.Tests) records them: two human seats answered by the seeded `RandomDriver`, which picks what a
   client could send (lands, spells, targets, mana sources, attacks, blocks). The answers are the decision log's
   ([StateFingerprint.md](StateFingerprint.md), "Decision logs"): objects named by zone and position.

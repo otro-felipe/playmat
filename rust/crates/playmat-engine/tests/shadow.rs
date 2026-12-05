@@ -69,3 +69,23 @@ fn collect(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
         }
     }
 }
+
+#[test]
+fn java_transcripts_preserve_payment_and_partial_blocker_prompts() {
+    let db = playmat_engine::cards();
+    for raw in [
+        include_str!("../shadow/gate10k/game-100541.json"),
+        include_str!("../shadow/factory/game-lightning-play-while-controlled.json"),
+    ] {
+        let mut shadow = ShadowGame::parse(raw).unwrap();
+        let report = replay(&shadow, &db);
+        assert!(report.complete(), "{:?}", report.failure);
+
+        // An unrelated corrupt answer must still raise a replay error.
+        shadow.decisions[12].seat ^= 1;
+        let corrupted = replay(&shadow, &db);
+        assert!(!corrupted.complete());
+        assert!(corrupted.failure.as_deref().is_some_and(|reason| reason.contains("answer 12 is seat")),
+            "{:?}", corrupted.failure);
+    }
+}

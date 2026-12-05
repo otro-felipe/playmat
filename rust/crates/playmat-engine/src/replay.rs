@@ -148,8 +148,10 @@ impl ShadowGame {
     }
 
     /// The game at its first priority: the recorded libraries and hands, the turn and step of the first trace entry.
+    /// Both recorded replays and the live Java bridge follow the host's prompt protocol.
     pub fn start_game(&self, db: &CardDb) -> Result<Game, String> {
         let mut game = Game::new(self.start.seats.len(), self.start.random);
+        game.java_prompt_protocol = true;
         game.exile_by_creation = self.start.exile_order.as_deref() == Some("start");
         for (seat, s) in self.start.seats.iter().enumerate() {
             game.player_mut(seat).sideboard = s.sideboard;

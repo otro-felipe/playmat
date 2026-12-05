@@ -2432,9 +2432,10 @@ fn castable(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> bool {
         && (game.player(seat).no_noncreature_turn != Some(game.turn) || def.is(CardType::Creature))
         && game.player(seat).no_spells_turn != Some(game.turn)
         && {
-            // Probe the spell and face that would be cast so restricted mana sees the same source as payment.
+            // Java estimates all conditional mana at priority and enforces the restrictions during payment.
+            let java = game.java_prompt_protocol;
             let preview;
-            let game = if std::ptr::eq(def, game.obj(id).def.as_ref()) && game.obj(id).controller == seat {
+            let game = if java || std::ptr::eq(def, game.obj(id).def.as_ref()) && game.obj(id).controller == seat {
                 game
             } else {
                 let mut copy = game.clone();
@@ -2446,8 +2447,8 @@ fn castable(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> bool {
                 preview = copy;
                 &preview
             };
-            let paying = (game.paying_for.replace(Some(id)), game.paying_ability.replace(false),
-                game.paying_index.replace(None));
+            let paying = game.paying_for.replace(Some(if java { ANY_SPELL } else { id }));
+            let native = (!java).then(|| (game.paying_ability.replace(false), game.paying_index.replace(None)));
             let pays = |game: &Game, cost: ManaCost| {
                 can_pay_extra(
                     game,
@@ -2491,7 +2492,7 @@ fn castable(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> bool {
                 // doesn't count the mana available, so it's playable whatever there is to pay with
                 || game.obj(id).pay_tax > 0
                 || free_cast_playable(game, seat, id, def, game.obj(id).zone)
-                || def.abilities.iter().any(|ability| {
+                || !java && def.abilities.iter().any(|ability| {
                     let AbilityDef::KickerAbility { cost, costs, .. } = ability else { return false };
                     // Mana restricted to kicked spells may fund a cast even when its non-kicked cost cannot be paid.
                     let total = if costs.is_empty() {
@@ -2511,9 +2512,11 @@ fn castable(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> bool {
                     Arc::make_mut(&mut kicked.stack).push(StackItem { kicked: true, ..StackItem::spell(id, seat) });
                     pays(&kicked, total)
                 });
-            game.paying_for.set(paying.0);
-            game.paying_ability.set(paying.1);
-            game.paying_index.set(paying.2);
+            game.paying_for.set(paying);
+            if let Some((ability, index)) = native {
+                game.paying_ability.set(ability);
+                game.paying_index.set(index);
+            }
             ok
         }
         // (mana among the other costs, a `CompositeCost`'s, isn't mana to Java's playable check)
@@ -3505,7 +3508,7 @@ fn can_pay_extra(game: &Game, seat: Seat, cost: &ManaCost, extra: Vec<Vec<Mana>>
     let costly: Vec<(ObjId, Mana, ManaCost)> = mana_sources(game, seat)
         .into_iter()
         .flat_map(|(id, a)| a.into_iter().map(move |(i, m)| (id, i, m)))
-        .filter(|(_, _, mana)| mana.total() > 0)
+        .filter(|(_, _, mana)| game.java_prompt_protocol || mana.total() > 0)
         .filter_map(|(id, i, m)| {
             let c = game.obj(id).def.abilities[i].mana_ability_mana_cost()?;
             Some((id, m, ManaCost::parse(c).ok()?))
@@ -3536,6 +3539,9 @@ fn can_pay_extra(game: &Game, seat: Seat, cost: &ManaCost, extra: Vec<Vec<Mana>>
         };
         if pays(&options, 2) {
             return true;
+        }
+        if game.java_prompt_protocol {
+            return false;
         }
         let (floating, restricted) = restricted_nykthos_mana(game, seat, id, ability);
         let generic = 2 - floating;
@@ -3693,7 +3699,11 @@ fn mana_options(
     // `ManaOptions.addManaWithCost` pays Nykthos's {2} from the options before it, its own mana among them: with
     // nothing else to make mana, its devotion ability can't be paid
     let pool = game.player(seat).mana_pool;
-    let more = sources.iter().filter(|(_, abilities)| abilities.iter().any(|(_, mana)| mana.total() > 0)).take(2).count() > 1
+    let java = game.java_prompt_protocol;
+    let more = sources.iter()
+        .filter(|(_, abilities)| java || abilities.iter().any(|(_, mana)| mana.total() > 0))
+        .take(2)
+        .count() > 1
         || !extra.is_empty()
         || pool.colorless > 0
         || pool.colored.iter().any(|n| *n > 0)
@@ -3703,9 +3713,10 @@ fn mana_options(
             continue;
         }
         // The mana its tapping triggers is usable even if the ability itself produces zero.
-        let made: Vec<Mana> = a.iter().filter(|(i, _)| game.obj(id).def.abilities[*i].taps_source())
+        let made: Vec<Mana> = a.iter().filter(|(i, _)| java || game.obj(id).def.abilities[*i].taps_source())
             .map(|(_, m)| *m).collect();
-        for k in if made.is_empty() { Vec::new() } else { tap_for_mana_extra(game, seat, id, &made) } {
+        let extra_from_tap = if java || !made.is_empty() { tap_for_mana_extra(game, seat, id, &made) } else { Vec::new() };
+        for k in extra_from_tap {
             options.push(vec![if k == 5 {
                 Mana { colorless: 1, ..Mana::default() }
             } else {
@@ -3732,7 +3743,7 @@ fn mana_options(
         let a: Vec<(usize, Mana)> = a
             .into_iter()
             .filter(|(i, mana)| {
-                if mana.total() == 0 {
+                if !java && mana.total() == 0 {
                     return false;
                 }
                 let a = &game.obj(id).def.abilities[*i];
@@ -3794,7 +3805,7 @@ fn mana_options(
     }
     options.extend(extra);
     for (mana, source, ability) in &game.player(seat).conditional_pool {
-        if game.paying_for.get() != Some(ANY_SPELL) && !conditional_usable(game, seat, *source, *ability) {
+        if game.paying_for.get() != Some(ANY_SPELL) && (java || !conditional_usable(game, seat, *source, *ability)) {
             continue;
         }
         for c in Color::ALL {
@@ -9755,6 +9766,13 @@ fn ask_phyrexian(game: &mut Game, d: &mut dyn Decider, seat: Seat, cost: &mut Ma
     Some(life)
 }
 
+fn payment_abilities(game: &Game, seat: Seat) -> Vec<(ObjId, ManaAbilities)> {
+    let paying = game.paying_for.replace(Some(ANY_SPELL));
+    let abilities = mana_sources_with_kinds(game, seat);
+    game.paying_for.set(paying);
+    abilities
+}
+
 fn pay_mana_from(game: &mut Game, d: &mut dyn Decider, seat: Seat, cost: &ManaCost) -> bool {
     let mut unpaid = cost.clone();
     let Some(life) = ask_phyrexian(game, d, seat, &mut unpaid) else { return false };
@@ -9779,19 +9797,28 @@ fn pay_mana_from(game: &mut Game, d: &mut dyn Decider, seat: Seat, cost: &ManaCo
         }
         // Offer activatable mana abilities, even if their restrictions prevent spending here.
         // A zero-output source remains a legal priority action, but it cannot fund this payment.
-        let offered = if special_used {
+        let java = game.java_prompt_protocol;
+        let offered = if special_used || java {
             Vec::new()
         } else {
-            let paying = game.paying_for.replace(Some(ANY_SPELL));
-            let mut offered = mana_sources_with_kinds(game, seat);
-            game.paying_for.set(paying);
+            let mut offered = payment_abilities(game, seat);
             offered.retain(|(id, abilities)| abilities.iter().any(|(index, mana, _)| {
                 mana.total() > 0 || game.obj(*id).def.abilities[*index].taps_source()
                     && !tap_for_mana_extra(game, seat, *id, &[*mana]).is_empty()
             }));
             offered
         };
-        let sources = offered.iter().map(|(id, _)| *id).collect();
+        let sources = if java && !special_used {
+            // Java submits clicks on these displayed objects before validating their mana abilities.
+            game.battlefield.iter().copied().filter(|id| {
+                let object = game.obj(*id);
+                object.controller == seat && object.def.abilities.iter().any(|ability| {
+                    ability.mana().is_some() && (!object.tapped || !ability.taps_source())
+                })
+            }).collect()
+        } else {
+            offered.iter().map(|(id, _)| *id).collect()
+        };
         let specials = special_mana_actions(game, seat, &unpaid);
         let q = Query::PlayMana { cost: unpaid_text(&unpaid), sources };
         game.special_mana = !specials.is_empty();
@@ -9809,7 +9836,8 @@ fn pay_mana_from(game: &mut Game, d: &mut dyn Decider, seat: Seat, cost: &ManaCo
             }
             Answer::Obj(_) if special_used => {}
             Answer::Obj(id) => {
-                let mut offered = offered.into_iter().find(|(source, _)| *source == id);
+                let available = if java { payment_abilities(game, seat) } else { offered };
+                let mut offered = available.into_iter().find(|(source, _)| *source == id);
                 // (`getUseableManaAbilities` lists a handler's mana ability with no mana now beside the others:
                 // Three Tree City's "{2}, {T}: Choose a color. Add …" with its {T}: Add {C})
                 if let Some((_, abilities)) = offered.as_mut() {
@@ -25465,7 +25493,8 @@ fn select_blockers(game: &mut Game, d: &mut dyn Decider, seat: Seat) {
         return;
     }
     loop {
-        let all: Vec<_> = attackers(game).into_iter().filter(|a| can_form_block(game, seat, *a)).collect();
+        let all: Vec<_> = attackers(game).into_iter()
+            .filter(|a| game.java_prompt_protocol || can_form_block(game, seat, *a)).collect();
         let creatures: Vec<ObjId> =
             free(game).into_iter().filter(|b| all.iter().any(|a| can_block(game, *b, *a))).collect();
         let answer = ask(game, d, seat, &Query::Blockers { creatures });

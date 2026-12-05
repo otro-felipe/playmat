@@ -1186,6 +1186,8 @@ impl GameEvent {
 /// A game: everything the rules look at. Cloning one is cheap (see the module docs).
 #[derive(Clone, Debug)]
 pub struct Game {
+    /// Follow the interaction protocol of a game hosted by Java, including intermediate and canceled choices.
+    pub(crate) java_prompt_protocol: bool,
     pub rng: JavaRandom,
     /// each starting card's printing (`SET:number`), by object id, for its view (docs/rust/Views.md)
     pub printings: Arc<Vec<String>>,
@@ -1765,6 +1767,7 @@ impl Game {
         let mut rng = JavaRandom::new(0);
         rng.set_state(seed_state);
         Game {
+            java_prompt_protocol: false,
             rng,
             starting_life: 20,
             pool_modes: Arc::new(std::sync::atomic::AtomicU32::new(0)),
