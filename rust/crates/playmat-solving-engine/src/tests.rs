@@ -1271,6 +1271,65 @@ fn resource_cast(card: &str, priority: i32, when: serde_json::Value) -> serde_js
     ]}), json!({"type":"choose","card":card,"zone":"hand","pick":"first"}))
 }
 
+fn march_fixture(x: i32, count_selector: serde_json::Value) -> serde_json::Value {
+    let march = "March of Otherworldly Light";
+    let scorpion = "Serrated Scorpion";
+    let mut white = resource_fixture_rules(&["Plains"]);
+    white.push(resource_cast(march, 200, json!({"battlefield_count":{
+        "filter":{"card":scorpion,"controller":"opponent"},"at_least":1
+    }})));
+    white.push(rule("choose-x", "amount", 100, json!({
+        "source_card":march,"not":{"choice_context":{"stage":"select_amount"}}
+    }), json!({"type":"choose","value":x})));
+    white.push(rule("exile-useful-count", "amount", 200, json!({"source_card":march,"choice_context":{
+        "reason":"spell_cost","stage":"select_amount","offered_card":"The Wandering Emperor",
+        "cost":{"kind":"exile","reduction":{"announced_x":x,"generic_before_at_least":x}}
+    }}), json!({"type":"choose","choice_cost":count_selector,"pick":"last"})));
+    white.push(rule("choose-pitch-card", "cards", 100, json!({"source_card":march,"choice_context":{
+        "reason":"spell_cost","stage":"select_cards","cost":{"kind":"exile"}
+    }}), json!({"type":"choose","card":"The Wandering Emperor","zone":"hand","pick":"first"})));
+    let mut black = resource_fixture_rules(&["Swamp"]);
+    black.push(resource_cast(scorpion, 200, json!({})));
+    let mut request = game_request(white);
+    request["seed"] = json!(0);
+    request["turn_cap"] = json!(8);
+    request["decks"][0]["main"] = json!({"Plains":4, "The Wandering Emperor":3, (march):2});
+    request["decks"][1]["main"] = json!({"Swamp":5, (scorpion):4});
+    request["rulesets"][1]["rules"] = json!(black);
+    simulate(request)
+}
+
+#[test]
+fn march_reports_the_announced_x_cost_and_redundant_exiles_before_spending_a_card() {
+    for (x, expected_exiles) in [(2, 1), (5, 2)] {
+        let result = march_fixture(x, json!({"kind":"exile","reduction":{
+            "generic_saved_at_least":1,"redundant_cards_at_most":0
+        }}));
+        let trace = result["decisions"].as_array().unwrap();
+        let exile = trace.iter().position(|choice| choice["rule_id"] == "exile-useful-count").unwrap_or_else(|| {
+            let march: Vec<_> = trace.iter().filter(|choice| choice["observation"]["source_card"] == "March of Otherworldly Light")
+                .take(8).map(|choice| json!({"turn":choice["turn"],"decision":choice["decision"],"chosen":choice["chosen"],
+                    "rule_id":choice["rule_id"],"context":choice["observation"]["choice_context"]})).collect();
+            panic!("March X={x} should ask for an exile count; status={}, trace={march:?}", result["status"]);
+        });
+        let amount = &trace[exile];
+        let cost = &amount["observation"]["choice_context"]["costs"][0];
+        assert_eq!(cost["reduction"]["announced_x"], x);
+        assert_eq!(cost["reduction"]["generic_before"], x);
+        assert_eq!(cost["reduction"]["max_useful_exiles"], expected_exiles);
+        let offered_cards = amount["observation"]["choice_context"]["offered_cards"].as_array().unwrap();
+        assert!(offered_cards.len() >= 2);
+        assert!(offered_cards.iter().all(|card| card == "The Wandering Emperor" || card == "March of Otherworldly Light"));
+        assert_eq!(amount["chosen"]["value"], expected_exiles);
+        assert_eq!(amount["options"][0]["choice_cost"]["reduction"]["generic_saved"], 0);
+        assert_eq!(amount["options"][2]["choice_cost"]["reduction"]["redundant_cards"], 2 - expected_exiles);
+        let pitch = trace[exile + 1..].iter().find(|choice| choice["rule_id"] == "choose-pitch-card")
+            .expect("the ruleset can distinguish choosing the promised exile cards");
+        assert_eq!(pitch["chosen"]["card"], "The Wandering Emperor");
+        assert_eq!(pitch["observation"]["choice_context"]["costs"][0]["amount"], expected_exiles);
+    }
+}
+
 #[test]
 fn resources_distinguish_ward_targeting_payment_and_discard_from_hexproof() {
     let trespasser = "Graveyard Trespasser";

@@ -703,6 +703,7 @@ pub enum ResourceReason {
 #[serde(rename_all = "snake_case")]
 pub enum ResourceStage {
     Offer,
+    SelectAmount,
     SelectCards,
     SelectAlternative,
 }
@@ -712,6 +713,7 @@ pub enum ResourceStage {
 pub enum ResourceCost {
     Discard { #[serde(skip_serializing_if = "Option::is_none")] amount: Option<usize> },
     Sacrifice { #[serde(skip_serializing_if = "Option::is_none")] amount: Option<usize> },
+    Exile { #[serde(skip_serializing_if = "Option::is_none")] amount: Option<usize>, reduction: ExileReduction },
     Mana { mana: String },
     PayLife { #[serde(skip_serializing_if = "Option::is_none")] amount: Option<i32> },
     CollectEvidence { amount: i32 },
@@ -741,10 +743,38 @@ impl From<&CostDef> for ResourceCost {
 impl ResourceCost {
     pub fn uses_cards(&self) -> bool {
         match self {
-            Self::Discard { .. } | Self::Sacrifice { .. } => true,
+            Self::Discard { .. } | Self::Sacrifice { .. } | Self::Exile { .. } => true,
             Self::Alternative { alternatives } => alternatives.iter().any(Self::uses_cards),
             _ => false,
         }
+    }
+}
+
+/// The generic mana still owed when eligible cards may be exiled as an additional cost.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct ExileReduction {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub announced_x: Option<i32>,
+    pub generic_before: u32,
+    pub per_card: u32,
+    pub max_useful_exiles: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generic_saved: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redundant_cards: Option<usize>,
+}
+
+impl ExileReduction {
+    pub fn new(announced_x: Option<i32>, generic_before: u32, per_card: u32, available: usize) -> Self {
+        Self { announced_x, generic_before, per_card,
+            max_useful_exiles: available.min(generic_before.div_ceil(per_card) as usize),
+            generic_saved: None, redundant_cards: None }
+    }
+
+    pub fn for_amount(self, amount: usize) -> Self {
+        let useful = amount.min(self.max_useful_exiles);
+        Self { generic_saved: Some(self.generic_before.min(self.per_card.saturating_mul(useful as u32))),
+            redundant_cards: Some(amount - useful), ..self }
     }
 }
 
@@ -758,6 +788,7 @@ pub struct ResourceChoice {
     pub reason: ResourceReason,
     pub stage: ResourceStage,
     pub costs: Vec<ResourceCost>,
+    pub offered_cards: Vec<ObjId>,
 }
 
 /// The life payment offered as a permanent enters tapped unless its controller pays.

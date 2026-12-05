@@ -9,9 +9,9 @@ use crate::card::{
 use crate::decide::{Answer, Decider, Query};
 use crate::log;
 use crate::state::{
-    Boost, CreaturePowerPayment, CreaturePowerPaymentKind, Delayed, EnterUntappedPayment, EventKind, Game, GameEvent,
-    Grant, LookedCardChoice, ObjId, Requirement, RequirementKind, ResourceChoice, ResourceCost, ResourceReason,
-    ResourceStage, RevealedHandChoice, Seat, StackItem, Step, Target, TriggerCause, Zone,
+    Boost, CreaturePowerPayment, CreaturePowerPaymentKind, Delayed, EnterUntappedPayment, EventKind, ExileReduction,
+    Game, GameEvent, Grant, LookedCardChoice, ObjId, Requirement, RequirementKind, ResourceChoice, ResourceCost,
+    ResourceReason, ResourceStage, RevealedHandChoice, Seat, StackItem, Step, Target, TriggerCause, Zone,
 };
 use std::sync::Arc;
 
@@ -2468,13 +2468,15 @@ fn alternative_cost(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> Option
     })
 }
 
-/// `ExileCardsFromHandAdjuster` while checking what's playable: {4} off for each card of the filter in hand
+const EXILE_FROM_HAND_REDUCTION_PER_CARD: u32 = 4;
+
+/// `ExileCardsFromHandAdjuster` while checking what's playable: generic mana off per eligible card in hand.
 fn exile_from_hand_reduced(game: &Game, seat: Seat, id: ObjId, def: &CardDef, mut cost: ManaCost) -> ManaCost {
     for a in &def.abilities {
         if let AbilityDef::ExileCardsFromHandAdjusterAbility { filter, .. } = a {
             // (the card itself counts, still in hand)
             let n = game.player(seat).hand.iter().filter(|c| game.filter_matches(filter, seat, Some(id), **c)).count();
-            cost.generic = cost.generic.saturating_sub(4 * n as u32);
+            cost.generic = cost.generic.saturating_sub(EXILE_FROM_HAND_REDUCTION_PER_CARD * n as u32);
         }
     }
     // Rottenmouth Viper, while checking what's playable: {1} less for each permanent it could sacrifice
@@ -5877,7 +5879,7 @@ fn cast_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, free
             cost.generic = cost.generic.saturating_sub(*n as u32);
         }
     }
-    // `ExileCardsFromHandAdjuster`: how many to exile (AMOUNT), each taking {4} off; exiled with the other costs
+    // `ExileCardsFromHandAdjuster` asks for the optional quantity before paying, then selects the cards with the other costs.
     let mut exile_from_hand = None;
     for a in &def.abilities {
         if let AbilityDef::ExileCardsFromHandAdjusterAbility { filter, .. } = a {
@@ -5892,16 +5894,23 @@ fn cast_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, free
                 continue;
             }
             let q = Query::Amount { min: 0, max: cards.len() as i32 };
-            let n = loop {
-                match ask(game, d, seat, &q) {
-                    Answer::Int(n) if (0..=cards.len() as i32).contains(&n) => break n as usize,
-                    Answer::Stop => return false,
-                    _ => {}
+            let announced_x = game.stack.last().filter(|item| item.card == id).map(|item| item.x);
+            let reduction = ExileReduction::new(announced_x, cost.generic, EXILE_FROM_HAND_REDUCTION_PER_CARD, cards.len());
+            let context = ResourceChoice { chooser: seat, source: id, source_controller: seat, affected: None,
+                reason: ResourceReason::SpellCost, stage: ResourceStage::SelectAmount,
+                costs: vec![ResourceCost::Exile { amount: None, reduction }], offered_cards: cards.clone() };
+            let Some(n) = with_resource_choice(game, context, |game| {
+                loop {
+                    match ask(game, d, seat, &q) {
+                        Answer::Int(n) if (0..=cards.len() as i32).contains(&n) => return Some(n as usize),
+                        Answer::Stop => return None,
+                        _ => {}
+                    }
                 }
-            };
-            cost.generic = cost.generic.saturating_sub(4 * n as u32);
+            }) else { return false };
+            cost.generic = cost.generic.saturating_sub(EXILE_FROM_HAND_REDUCTION_PER_CARD * n as u32);
             if n > 0 {
-                exile_from_hand = Some((cards, n));
+                exile_from_hand = Some((cards, n, reduction.for_amount(n)));
             }
         }
     }
@@ -5978,9 +5987,14 @@ fn cast_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, free
         );
         game.pending.extend(fired);
     }
-    if let Some((cards, n)) = exile_from_hand {
+    if let Some((cards, n, reduction)) = exile_from_hand {
         let cards: Vec<ObjId> = cards.into_iter().filter(|c| game.obj(*c).zone == Zone::Hand).collect();
-        let Some(chosen) = choose_cards(game, d, seat, &cards, &cards, n, n, "exile") else {
+        let context = ResourceChoice { chooser: seat, source: id, source_controller: seat, affected: None,
+            reason: ResourceReason::SpellCost, stage: ResourceStage::SelectCards,
+            costs: vec![ResourceCost::Exile { amount: Some(n), reduction }], offered_cards: cards.clone() };
+        let Some(chosen) = with_resource_choice(game, context, |game| {
+            choose_cards(game, d, seat, &cards, &cards, n, n, "exile")
+        }) else {
             return false;
         };
         if chosen.len() < n {
@@ -7631,7 +7645,7 @@ fn pay_spell_resource(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjI
         return pay_cost(game, d, seat, id, cost);
     }
     let context = ResourceChoice { chooser: seat, source: id, source_controller: seat, affected: None,
-        reason: ResourceReason::SpellCost, stage: ResourceStage::SelectCards, costs: vec![resource] };
+        reason: ResourceReason::SpellCost, stage: ResourceStage::SelectCards, costs: vec![resource], offered_cards: Vec::new() };
     with_resource_choice(game, context, |game| pay_cost(game, d, seat, id, cost))
 }
 
@@ -7650,7 +7664,8 @@ fn ask_to_counter_unless_paid<T>(
         return action(game);
     }
     let context = ResourceChoice { chooser: payer, source: item.card, source_controller: item.controller, affected: Some(affected),
-        reason: ResourceReason::Ward, stage: ResourceStage::Offer, costs: costs.iter().map(ResourceCost::from).collect() };
+        reason: ResourceReason::Ward, stage: ResourceStage::Offer, costs: costs.iter().map(ResourceCost::from).collect(),
+        offered_cards: Vec::new() };
     with_resource_choice(game, context, action)
 }
 
@@ -20710,6 +20725,7 @@ fn effect_resource_choice(chooser: Seat, source: ObjId, source_controller: Seat,
         reason: ResourceReason::Effect,
         stage: ResourceStage::SelectCards,
         costs: vec![cost],
+        offered_cards: Vec::new(),
     }
 }
 

@@ -322,6 +322,8 @@ pub struct ChoiceContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub affected_card: Option<String>,
     pub costs: Vec<ResourceCost>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offered_cards: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -384,6 +386,7 @@ impl Observation {
         let resource = game.resource_choice.as_ref().filter(|choice| {
             choice.chooser == seat && matches!((choice.stage, query),
                 (ResourceStage::Offer | ResourceStage::SelectAlternative, Some(Query::YesNo { .. })) |
+                (ResourceStage::SelectAmount, Some(Query::Amount { .. })) |
                 (ResourceStage::SelectCards, Some(Query::Cards { .. })))
         });
         let source = resource.and_then(|choice| visible_name(game, seat, choice.source)).map(str::to_string)
@@ -438,12 +441,19 @@ impl Observation {
                 .map(|object| PublicCard::object(game, seat, *object, None))
                 .collect(),
             source_card: source,
-            choice_context: resource.map(|choice| ChoiceContext {
-                reason: choice.reason,
-                stage: choice.stage,
-                source_controller: relative(seat, choice.source_controller),
-                affected_card: choice.affected.and_then(|id| visible_name(game, seat, id)).map(str::to_string),
-                costs: choice.costs.clone(),
+            choice_context: resource.map(|choice| {
+                let eligible = match query {
+                    Some(Query::Cards { objs, .. }) if !choice.offered_cards.is_empty() => objs,
+                    _ => &choice.offered_cards,
+                };
+                ChoiceContext {
+                    reason: choice.reason,
+                    stage: choice.stage,
+                    source_controller: relative(seat, choice.source_controller),
+                    affected_card: choice.affected.and_then(|id| visible_name(game, seat, id)).map(str::to_string),
+                    costs: choice.costs.clone(),
+                    offered_cards: eligible.iter().filter_map(|id| visible_name(game, seat, *id).map(str::to_string)).collect(),
+                }
             }),
             enter_untapped_life: entry_payment.map(|(_, life)| life),
             seen_opponent: played.keys().cloned().collect(),
@@ -626,6 +636,13 @@ impl OptionView {
             Answer::Int(value) => {
                 choice.kind = "number";
                 choice.value = Some(serde_json::json!(value));
+                if let Some(context) = game.resource_choice.as_ref().filter(|context| {
+                    context.chooser == seat && context.stage == ResourceStage::SelectAmount
+                }) {
+                    if let (Ok(amount), [ResourceCost::Exile { reduction, .. }]) = (usize::try_from(*value), context.costs.as_slice()) {
+                        choice.choice_cost = Some(ResourceCost::Exile { amount: Some(amount), reduction: reduction.for_amount(amount) });
+                    }
+                }
             }
             Answer::Text(value) | Answer::ManaType(value) => {
                 choice.kind = if value == "special" && decision == "attackers" {

@@ -1,5 +1,5 @@
 use crate::observation::{ChoiceContext, CombatDefender, CombatPermanent, Observation, OptionView, PublicCard};
-use playmat_engine::state::{ResourceCost, ResourceReason, ResourceStage};
+use playmat_engine::state::{ExileReduction, ResourceCost, ResourceReason, ResourceStage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -503,6 +503,7 @@ struct ChoiceFilter {
     stage: Option<ResourceStage>,
     source_controller: Option<String>,
     affected_card: Option<String>,
+    offered_card: Option<String>,
     cost: Option<ResourceFilter>,
 }
 
@@ -512,6 +513,7 @@ impl ChoiceFilter {
             && self.stage.is_none_or(|stage| stage == context.stage)
             && self.source_controller.as_deref().is_none_or(|controller| controller == context.source_controller)
             && self.affected_card.as_deref().is_none_or(|card| context.affected_card.as_deref() == Some(card))
+            && self.offered_card.as_ref().is_none_or(|card| context.offered_cards.contains(card))
             && self.cost.as_ref().is_none_or(|filter| context.costs.iter().any(|cost| filter.matches(cost)))
     }
 }
@@ -521,6 +523,7 @@ impl ChoiceFilter {
 enum ResourceKind {
     Discard,
     Sacrifice,
+    Exile,
     Mana,
     PayLife,
     CollectEvidence,
@@ -534,6 +537,7 @@ struct ResourceFilter {
     kind: Option<ResourceKind>,
     amount: Option<i64>,
     mana: Option<String>,
+    reduction: Option<ExileReductionFilter>,
 }
 
 impl ResourceFilter {
@@ -541,6 +545,7 @@ impl ResourceFilter {
         let (kind, amount, mana) = match resource {
             ResourceCost::Discard { amount } => (ResourceKind::Discard, amount.map(|value| value as i64), None),
             ResourceCost::Sacrifice { amount } => (ResourceKind::Sacrifice, amount.map(|value| value as i64), None),
+            ResourceCost::Exile { amount, .. } => (ResourceKind::Exile, amount.map(|value| value as i64), None),
             ResourceCost::Mana { mana } => (ResourceKind::Mana, None, Some(mana.as_str())),
             ResourceCost::PayLife { amount } => (ResourceKind::PayLife, amount.map(i64::from), None),
             ResourceCost::CollectEvidence { amount } => (ResourceKind::CollectEvidence, Some(i64::from(*amount)), None),
@@ -550,6 +555,33 @@ impl ResourceFilter {
         self.kind.is_none_or(|required| required == kind)
             && self.amount.is_none_or(|required| Some(required) == amount)
             && self.mana.as_deref().is_none_or(|required| Some(required) == mana)
+            && self.reduction.as_ref().is_none_or(|filter| {
+                matches!(resource, ResourceCost::Exile { reduction, .. } if filter.matches(reduction))
+            })
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ExileReductionFilter {
+    announced_x: Option<i32>,
+    generic_before_at_least: Option<u32>,
+    generic_before_at_most: Option<u32>,
+    max_useful_exiles_at_least: Option<usize>,
+    generic_saved_at_least: Option<u32>,
+    generic_saved_at_most: Option<u32>,
+    redundant_cards_at_most: Option<usize>,
+}
+
+impl ExileReductionFilter {
+    fn matches(&self, reduction: &ExileReduction) -> bool {
+        self.announced_x.is_none_or(|x| reduction.announced_x == Some(x))
+            && self.generic_before_at_least.is_none_or(|n| reduction.generic_before >= n)
+            && self.generic_before_at_most.is_none_or(|n| reduction.generic_before <= n)
+            && self.max_useful_exiles_at_least.is_none_or(|n| reduction.max_useful_exiles >= n)
+            && self.generic_saved_at_least.is_none_or(|n| reduction.generic_saved.is_some_and(|saved| saved >= n))
+            && self.generic_saved_at_most.is_none_or(|n| reduction.generic_saved.is_some_and(|saved| saved <= n))
+            && self.redundant_cards_at_most.is_none_or(|n| reduction.redundant_cards.is_some_and(|cards| cards <= n))
     }
 }
 
