@@ -2364,6 +2364,55 @@ fn mana_source_label_describes_unambiguous_basic_payment() {
 }
 
 #[test]
+fn colorless_production_is_visible_from_the_mana_ability_and_matchable_by_rules() {
+    use playmat_engine::card::{AbilityDef, CardDef};
+    use std::sync::Arc;
+
+    let db = playmat_engine::cards();
+    let mut game = Game::new(2, 0);
+    let battlefield = |game: &mut Game, card: Arc<CardDef>| {
+        let id = game.create_obj(card, 0, Zone::Library);
+        game.move_to(id, Zone::Battlefield);
+        id
+    };
+    let mutavault = battlefield(&mut game, db.get("Mutavault").unwrap());
+    let field = battlefield(&mut game, db.get("Field of Ruin").unwrap());
+    let mut decorative = (*db.get("Mutavault").unwrap()).clone();
+    decorative.name = "Land with no mana ability".into();
+    decorative.abilities = vec![AbilityDef::PlayLandAbility];
+    let decorative = battlefield(&mut game, Arc::new(decorative));
+    let options = [mutavault, field, decorative].into_iter().enumerate().map(|(index, id)| {
+        OptionView::new(&game, 0, "mana", index, Answer::Obj(id), None)
+    }).collect::<Vec<_>>();
+    let rendered = serde_json::to_value(&options).unwrap();
+    for option in &rendered.as_array().unwrap()[..2] {
+        assert_eq!(option["battlefield"]["produces"], json!(["C"]));
+        assert_eq!(option["ability_text"], "{T}: Add {C}.");
+    }
+    assert_eq!(rendered[2]["battlefield"]["produces"], json!([]));
+    let colorless: ruleset::Response = serde_json::from_value(json!({
+        "type":"choose", "battlefield":{"produces_all":["C"]}, "pick":"first"
+    })).unwrap();
+    assert_eq!(colorless.select(&options, "mana").unwrap().answer, Answer::Obj(mutavault));
+    assert_eq!(colorless.matching(&options).len(), 2);
+
+    let mut restricted = Game::new(2, 0);
+    restricted.turn = 3;
+    restricted.active = Some(0);
+    restricted.step = Some(Step::PrecombatMain);
+    let qarsi = battlefield(&mut restricted, db.get("Qarsi Deceiver").unwrap());
+    let shadowspear = restricted.create_obj(db.get("Shadowspear").unwrap(), 0, Zone::Library);
+    restricted.move_to(shadowspear, Zone::Hand);
+    let view = Observation::current(&restricted, 0, 0, 0, false, None,
+        &BTreeMap::new(), &BTreeMap::new(), None);
+    assert_eq!(view.battlefield[0].produces, ["C"]);
+    assert!(!rules::playable(&restricted, 0).contains(&shadowspear));
+    assert!(!restricted.obj(qarsi).tapped);
+    battlefield(&mut restricted, db.get("Mutavault").unwrap());
+    assert!(rules::playable(&restricted, 0).contains(&shadowspear));
+}
+
+#[test]
 fn teferi_can_choose_two_distinct_copies_without_a_repeat_guard_or_stop_after_one() {
     let teferi = "Teferi, Hero of Dominaria";
     let loyalty = playmat_engine::cards().get(teferi).unwrap().abilities.iter().position(|ability| {

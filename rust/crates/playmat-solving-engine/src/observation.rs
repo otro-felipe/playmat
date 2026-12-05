@@ -233,6 +233,7 @@ pub struct PublicCard {
     pub zone: &'static str,
     pub kind: Option<&'static str>,
     pub types: Vec<String>,
+    /// Nominal symbols from the card's mana abilities. Actual payment still checks conditions and restrictions.
     pub produces: Vec<String>,
     pub tapped: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -271,22 +272,15 @@ impl PublicCard {
         tapped: Option<bool>,
         kind: Option<&'static str>,
     ) -> Self {
-        let colors = ["W", "U", "B", "R", "G"];
-        let produces = def
-            .map(|def| {
-                colors
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| {
-                        def.abilities
-                            .iter()
-                            .filter_map(|ability| ability.mana())
-                            .any(|mana| mana.colored[*index] > 0)
-                    })
-                    .map(|(_, color)| (*color).to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut nominal = [false; 6];
+        for mana in def.into_iter().flat_map(|def| &def.abilities).filter_map(AbilityDef::mana) {
+            for (produced, amount) in nominal.iter_mut().zip(mana.colored.into_iter().chain([mana.colorless])) {
+                *produced |= amount > 0;
+            }
+        }
+        let produces = ["W", "U", "B", "R", "G", "C"].into_iter().zip(nominal)
+            .filter_map(|(symbol, produced)| produced.then(|| symbol.to_string()))
+            .collect();
         Self {
             card: name.map(str::to_string),
             controller,
