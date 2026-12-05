@@ -2440,6 +2440,8 @@ fn castable(game: &Game, seat: Seat, id: ObjId, def: &CardDef) -> bool {
                 let mut copy = game.clone();
                 let object = copy.obj_mut(id);
                 object.def = Arc::new(def.clone());
+                // The anonymous face is a face-down spell, including for spend restrictions.
+                object.face_down = def.name.is_empty();
                 object.controller = seat;
                 preview = copy;
                 &preview
@@ -27024,6 +27026,20 @@ mod tests {
         assert_eq!(game.obj(sheoldred).zone, Zone::Stack);
         assert!(game.obj(nykthos).tapped && game.obj(citadel).tapped);
         assert!(game.player(0).conditional_pool.is_empty());
+    }
+
+    #[test]
+    fn face_down_spell_preview_can_use_qarsi_deceivers_restricted_mana() {
+        let db = crate::cards();
+        let mut game = mana_fixture(77);
+        on_battlefield(&mut game, &db, "Island", 0);
+        on_battlefield(&mut game, &db, "Island", 0);
+        let card = mana_card_in_hand(&mut game, &db, "Ainok Survivalist");
+        assert!(morph(&game, 0, card).is_none(), "two lands cannot pay for a face-down spell");
+        on_battlefield(&mut game, &db, "Qarsi Deceiver", 0);
+        assert!(morph(&game, 0, card).is_some(), "Qarsi's restricted colorless is legal for this face");
+        assert!(!castable(&game, 0, card, &game.obj(card).def), "it cannot fund the face-up spell");
+        assert!(!game.obj(card).face_down, "probing a different face leaves the card in hand unchanged");
     }
 
     #[test]
