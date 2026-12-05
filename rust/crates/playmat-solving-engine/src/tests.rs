@@ -214,6 +214,143 @@ fn simulate(data: serde_json::Value) -> serde_json::Value {
 }
 
 #[test]
+fn priority_rules_can_play_or_channel_the_same_legendary_land() {
+    use playmat_engine::{decide::Passer, state::ObjId};
+
+    struct OnePriority {
+        card: ObjId,
+        name: &'static str,
+        action_kind: &'static str,
+        chosen: bool,
+        finished: bool,
+    }
+
+    impl Decider for OnePriority {
+        fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+            if let Query::Priority { .. } = query {
+                if self.chosen {
+                    self.finished = true;
+                    return Answer::Stop;
+                }
+                assert_eq!(seat, 0);
+                let answers = legal_answers(game, query);
+                let options = decision_options(game, seat, "priority", answers, None);
+                let legacy: ruleset::Response = serde_json::from_value(json!({
+                    "type":"choose", "card": self.name, "zone":"hand"
+                })).unwrap();
+                let old = legacy.select(&options, "priority").expect("legacy card still resolves");
+                assert_eq!(old.answer, Answer::Obj(self.card));
+                assert_eq!(old.id, "option-1");
+                assert_eq!(old.kind, "card");
+                assert_eq!(serde_json::to_value(old).unwrap().get("action_kind"), None);
+                assert_eq!(options[1].kind, "pass");
+                assert_eq!(options[1].id, "option-2");
+
+                for action in ["play_land", "channel"] {
+                    let selector = json!({"action_kind":action, "card":self.name});
+                    let typed_rule: ruleset::Rule = serde_json::from_value(rule(
+                        "act-with-legendary-land", "priority", 100,
+                        json!({"has_option":selector}),
+                        json!({"type":"choose", "action_kind":action, "card":self.name}),
+                    )).unwrap();
+                    let observed = Observation::current(game, seat, 0, 0, false, Some(query),
+                        &BTreeMap::new(), &BTreeMap::new(), None);
+                    assert!(typed_rule.when.matches(&observed, &options));
+                    let candidate = typed_rule.response.select(&options, "priority")
+                        .expect("each action is offered once");
+                    let serial = serde_json::to_value(candidate).unwrap();
+                    assert_eq!(serial["action_kind"], action);
+                    assert_eq!(serial["card"], self.name);
+                    assert_ne!(candidate.id, old.id);
+                }
+                let response: ruleset::Response = serde_json::from_value(json!({
+                    "type":"choose", "card":self.name, "action_kind":self.action_kind
+                })).unwrap();
+                self.chosen = true;
+                return response.select(&options, "priority").unwrap().answer.clone();
+            }
+            assert!(!matches!(query, Query::ChooseAbility { .. }), "the explicit rule chose the ability already");
+            if let Query::Target { objs, .. } = query {
+                return Answer::Obj(objs[0]);
+            }
+            Passer.answer(game, seat, query)
+        }
+
+        fn stopped(&self) -> bool { self.finished }
+    }
+
+    let db = playmat_engine::cards();
+    for (name, mana_color) in [("Boseiju, Who Endures", 4), ("Takenuma, Abandoned Mire", 2)] {
+        for action_kind in ["play_land", "channel"] {
+            let mut game = Game::new(2, 123);
+            game.turn = 3;
+            game.active = Some(0);
+            game.step = Some(Step::PrecombatMain);
+            game.player_mut(0).no_stock = true;
+            game.player_mut(0).mana_pool.colored[mana_color] = 4;
+            let card = game.create_obj(db.get(name).unwrap(), 0, Zone::Library);
+            game.move_to(card, Zone::Hand);
+            let target = game.create_obj(db.get("Mutavault").unwrap(), 1, Zone::Library);
+            game.move_to(target, Zone::Battlefield);
+            let mut bot = OnePriority { card, name, action_kind, chosen: false, finished: false };
+            playmat_engine::rules::play_from_priority(&mut game, &mut bot, 4);
+            assert!(bot.chosen && bot.finished);
+            if action_kind == "play_land" {
+                assert_eq!(game.obj(card).zone, Zone::Battlefield);
+                assert_eq!(game.player(0).lands_played, 1);
+                assert!(game.stack.is_empty());
+            } else {
+                assert_eq!(game.obj(card).zone, Zone::Graveyard);
+                assert_eq!(game.player(0).lands_played, 0);
+                let channel = game.stack.last().expect("Channel went on the stack");
+                assert_eq!(channel.card, card);
+                assert!(channel.ability.is_some());
+            }
+        }
+    }
+}
+
+#[test]
+fn priority_action_kinds_follow_costs_timing_and_seat_visibility() {
+    let db = playmat_engine::cards();
+    let mut game = Game::new(2, 0);
+    game.turn = 3;
+    game.active = Some(0);
+    game.step = Some(Step::PrecombatMain);
+    let add = |game: &mut Game, name, seat, zone| {
+        let id = game.create_obj(db.get(name).unwrap(), seat, Zone::Library);
+        game.move_to(id, zone);
+        id
+    };
+    let land = add(&mut game, "Boseiju, Who Endures", 0, Zone::Hand);
+    let hidden = add(&mut game, "Takenuma, Abandoned Mire", 1, Zone::Hand);
+    let spell = add(&mut game, "Llanowar Elves", 0, Zone::Hand);
+    let manland = add(&mut game, "Mutavault", 1, Zone::Battlefield);
+    let offered = |game: &Game, card| {
+        let mut answers: Vec<_> = rules::playable(game, 0).into_iter().map(Answer::Obj).collect();
+        answers.push(Answer::Obj(hidden));
+        decision_options(game, 0, "priority", answers, None).into_iter()
+            .filter(|option| matches!(option.answer, Answer::Obj(id) | Answer::PriorityAbility(id, _) if id == card))
+            .collect::<Vec<_>>()
+    };
+    let kind = |option: &OptionView| serde_json::to_value(option).unwrap()["action_kind"].clone();
+
+    let [play_land] = offered(&game, land).try_into().unwrap();
+    assert_eq!(kind(&play_land), "play_land");
+    assert!(offered(&game, spell).is_empty());
+    game.player_mut(0).mana_pool.colored[4] = 2;
+    let [cast] = offered(&game, spell).try_into().unwrap();
+    assert_eq!(kind(&cast), "cast_spell");
+    game.active = Some(1);
+    let [channel] = offered(&game, land).try_into().unwrap();
+    assert_eq!(kind(&channel), "channel");
+    let [unknown] = offered(&game, hidden).try_into().unwrap();
+    assert!(unknown.card.is_none() && unknown.action_kind.is_none());
+    game.obj_mut(manland).controller = 0;
+    assert!(offered(&game, manland).iter().any(|option| kind(option) == "activate_ability"));
+}
+
+#[test]
 fn a_ruleset_can_decline_paying_life_for_a_shockland() {
     let mut request = game_request(vec![rule(
         "save-life", "yes_no", 100,
@@ -342,7 +479,7 @@ fn bot_obs_ac_001_priority_selector_distinguishes_same_named_permanents() {
         .expect("the ruleset should pick the unanimated copy when both legal choices have the same name");
     let options = second["options"].as_array().unwrap();
     let copies: Vec<_> = options.iter().filter(|option| {
-        option["card"] == "Mutavault" && option["zone"] == "battlefield"
+        option["type"] == "card" && option["card"] == "Mutavault" && option["zone"] == "battlefield"
     }).collect();
     assert_eq!(copies.len(), 2);
     assert_ne!(copies[0]["id"], copies[1]["id"]);

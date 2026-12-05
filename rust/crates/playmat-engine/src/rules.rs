@@ -1518,6 +1518,14 @@ fn priority(game: &mut Game, d: &mut dyn Decider, seat: Seat) {
                 // played (priority again) or not playable (asked again): both come back to the priority loop
                 return;
             }
+            Answer::PriorityAbility(id, index) if playable.contains(&id) => {
+                if priority_actions(game, seat, id).iter().any(|(k, kind)| *k == index && kind.is_some()) {
+                    let p = game.player_mut(seat);
+                    p.mana_stock = if p.no_stock { Mana::default() } else { p.mana_pool };
+                    play_with_ability(game, d, seat, id, Some(index));
+                }
+                return;
+            }
             // a Room's half clicked in hand: the card (its half is asked again)
             Answer::Ability(id, _) if !game.obj(id).def.room.is_empty() && playable.contains(&id) => {
                 let p = game.player_mut(seat);
@@ -1730,18 +1738,76 @@ pub enum PlayKind {
     Companion,
 }
 
+/// The action paid for by an explicit priority answer, separate from opening an object's picker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PriorityActionKind {
+    PlayLand,
+    CastSpell,
+    Channel,
+    ActivateAbility,
+}
+
+/// Concrete priority actions for a playable object. Unknown entries keep a legacy object click ambiguous.
+pub fn priority_actions(game: &Game, seat: Seat, id: ObjId) -> Vec<(usize, Option<PriorityActionKind>)> {
+    let object = game.obj(id);
+    let def = &object.def;
+    match object.zone {
+        Zone::Hand if object.controller == seat && def.adventure.is_none() && def.back.is_none() && def.room.is_empty()
+            && !(def.is(CardType::Land) && def.morph_as().is_some()) =>
+        {
+            playable_card_abilities(game, seat, [id]).into_iter().map(|(_, index, kind, _)| {
+                let action = match (index, kind, def.abilities.get(index)) {
+                    (0, PlayKind::Land, _) => Some(PriorityActionKind::PlayLand),
+                    (0, PlayKind::Cast | PlayKind::Other, Some(AbilityDef::SpellAbility)) => {
+                        Some(PriorityActionKind::CastSpell)
+                    }
+                    (_, PlayKind::Other, Some(AbilityDef::ChannelAbility { .. })) if index > 0 => {
+                        Some(PriorityActionKind::Channel)
+                    }
+                    (_, PlayKind::Other, Some(ability)) if index > 0 && ability.from_hand() => {
+                        Some(PriorityActionKind::ActivateAbility)
+                    }
+                    _ => None,
+                };
+                (index, action)
+            }).collect()
+        }
+        Zone::Battlefield => {
+            let mut actions: Vec<_> = activatable(game, seat, id).into_iter()
+                .map(|index| (index, Some(PriorityActionKind::ActivateAbility))).collect();
+            // An object click may also open a mana ability. Keep that click generic in this case.
+            if def.abilities.iter().any(|ability| ability.mana().is_some())
+                || game.granted_abilities(id).iter().any(|ability| ability.mana().is_some())
+            {
+                actions.push((usize::MAX, None));
+            }
+            actions
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// What `getPlayableObjects` lists for the client: each object with an ability `seat` can play now, as the
 /// ability's index in its card's abilities and its group, in the order Java finds them (hand, graveyard, exile, then
 /// the battlefield)
 pub fn playable_abilities(game: &Game, seat: Seat) -> Vec<(ObjId, usize, PlayKind, Option<u8>)> {
-    let mut out = Vec::new();
     // `shouldSkipGettingPlayable`: nothing while attackers are declared, unless the player is paying mana (an attack
     // tax: Propaganda, Sphere of Safety, Dain), when their mana sources must be listed
     if game.step_start && game.step == Some(Step::DeclareAttackers) && !game.paying_mana {
-        return out;
+        return Vec::new();
     }
+    let mut out = playable_card_abilities(game, seat, playable(game, seat));
+    out.extend(playable_battlefield_abilities(game, seat));
+    out
+}
+
+fn playable_card_abilities(
+    game: &Game, seat: Seat, playable: impl IntoIterator<Item = ObjId>,
+) -> Vec<(ObjId, usize, PlayKind, Option<u8>)> {
+    let mut out = Vec::new();
     let index = |def: &CardDef, a: &AbilityDef| def.abilities.iter().position(|x| x == a);
-    for id in playable(game, seat) {
+    for id in playable {
         let o = game.obj(id);
         let def = &o.def;
         match o.zone {
@@ -1912,6 +1978,11 @@ pub fn playable_abilities(game: &Game, seat: Seat) -> Vec<(ObjId, usize, PlayKin
             _ => {}
         }
     }
+    out
+}
+
+fn playable_battlefield_abilities(game: &Game, seat: Seat) -> Vec<(ObjId, usize, PlayKind, Option<u8>)> {
+    let mut out = Vec::new();
     // the battlefield: mana abilities (conditional ones too), then the others, per permanent
     let paying = game.paying_for.get();
     game.paying_for.set(Some(ANY_SPELL));
@@ -4401,6 +4472,10 @@ fn any_color_owed(
 }
 
 fn play(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId) {
+    play_with_ability(game, d, seat, id, None);
+}
+
+fn play_with_ability(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, selected: Option<usize>) {
     if game.player(seat).companion == Some(id) {
         if available_companion(game, seat) == Some(id) {
             let before = game.clone();
@@ -4442,7 +4517,12 @@ fn play(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId) {
                     ability_mana_cost(costs).mana_value() > 0
                         || costs.iter().any(|c| matches!(c, CostDef::WaterbendCost { .. }))
                 });
-        let index = if direct {
+        let index = if let Some(index) = selected {
+            if !abilities.contains(&index) {
+                return;
+            }
+            index
+        } else if direct {
             abilities[0]
         } else {
             match ask(game, d, seat, &Query::ChooseAbility { source: id, abilities: abilities.clone() }) {
@@ -4737,7 +4817,12 @@ fn play(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId) {
             if options.is_empty() {
                 return;
             }
-            let index = if options.len() == 1 && !mdfc {
+            let index = if let Some(index) = selected {
+                if !options.contains(&index) {
+                    return;
+                }
+                index
+            } else if options.len() == 1 && !mdfc {
                 options[0]
             } else {
                 match ask(game, d, seat, &Query::ChooseAbility { source: id, abilities: options.clone() }) {

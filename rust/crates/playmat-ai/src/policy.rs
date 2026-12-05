@@ -136,7 +136,7 @@ impl Policy {
     pub fn played(&mut self, a: &Answer) {
         if let Some((_, played)) = self.last.as_mut() {
             *played = match a {
-                Answer::Obj(id) | Answer::Ability(id, _) => Some(*id),
+                Answer::Obj(id) | Answer::Ability(id, _) | Answer::PriorityAbility(id, _) => Some(*id),
                 _ => None,
             };
         }

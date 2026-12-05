@@ -682,7 +682,8 @@ pub fn encode(game: &Game, seat: Seat, _q: &Query, a: &Answer) -> Option<Value> 
         Answer::Mode(k) => json!({"target": format!("S0sm{k}")}),
         Answer::ModeDone => json!({"target": "MD"}),
         Answer::ModeCancel => json!({"target": "MC"}),
-        Answer::Unknown | Answer::Stop => return None,
+        // Java's DecisionLog encodes the object click and ability picker separately.
+        Answer::PriorityAbility(_, _) | Answer::Unknown | Answer::Stop => return None,
     };
     let mut v = v;
     v["type"] = json!("answer");

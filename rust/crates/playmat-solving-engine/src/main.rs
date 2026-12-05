@@ -322,12 +322,10 @@ impl GamePlayer<'_> {
         self.combat_references.observe(game);
         let (view, _) = self.view(game, seat, query.is_none(), query);
         let combat = self.combat_references.during(game);
-        let options: Vec<_> = answers
-            .into_iter()
-            .enumerate()
-            .map(|(i, answer)| OptionView::new(game, seat, decision, i, answer, combat))
-            .collect();
+        let mut options = decision_options(game, seat, decision, answers, combat);
         if let Some(human) = self.human.as_mut().filter(|_| seat == 0) {
+            // The human client already opens the ability picker for a card click.
+            options.retain(|option| !matches!(option.answer, Answer::PriorityAbility(_, _)));
             let prompt = match query {
                 Some(Query::YesNo { message } | Query::Choice { message, .. }) => Some(message.as_str()),
                 _ => None,
@@ -376,7 +374,14 @@ impl GamePlayer<'_> {
                         rule.response
                             .matching(&options)
                             .into_iter()
-                            .filter(|option| option.kind == "card")
+                            .filter(|option| matches!(option.answer, Answer::Obj(_) | Answer::PriorityAbility(_, _)))
+                            .flat_map(|matched| options.iter().filter(move |option| {
+                                match (&matched.answer, &option.answer) {
+                                    (Answer::Obj(id), Answer::Obj(other) | Answer::PriorityAbility(other, _)) => id == other,
+                                    (Answer::PriorityAbility(id, _), Answer::Obj(other)) => id == other,
+                                    _ => matched.id == option.id,
+                                }
+                            }))
                             .map(|option| option.id.as_str()),
                     );
                     if excluded.len() > before {
@@ -564,7 +569,7 @@ impl Decider for GamePlayer<'_> {
                 Query::Priority { .. } => {
                     self.mana_prompt = None;
                     self.priority_prompt = match chosen {
-                        Answer::Obj(card) | Answer::Ability(card, _) => Some(SpellPrompt {
+                        Answer::Obj(card) | Answer::Ability(card, _) | Answer::PriorityAbility(card, _) => Some(SpellPrompt {
                             decision_id,
                             seat,
                             card,
@@ -678,6 +683,41 @@ fn guard_response(
         return chosen.clone();
     }
     repeats.guard(seat, query, chosen.clone(), options)
+}
+
+fn decision_options(
+    game: &Game, seat: Seat, decision: &str, answers: Vec<Answer>, combat: Option<&CombatReferences>,
+) -> Vec<OptionView> {
+    let mut options: Vec<_> = answers.into_iter().enumerate()
+        .map(|(i, answer)| OptionView::new(game, seat, decision, i, answer, combat))
+        .collect();
+    if decision != "priority" {
+        return options;
+    }
+    let mut concrete = Vec::new();
+    for option in options.iter_mut().filter(|option| option.card.is_some()) {
+        let Answer::Obj(id) = option.answer else { continue };
+        let actions = rules::priority_actions(game, seat, id);
+        if let [(_, only)] = actions.as_slice() {
+            option.action_kind = *only;
+        } else {
+            concrete.extend(actions.into_iter().filter_map(|(index, kind)| kind.map(|kind| (id, index, kind))));
+        }
+    }
+    for (id, index, kind) in concrete {
+        let mut option = OptionView::new(game, seat, decision, options.len(), Answer::PriorityAbility(id, index), combat);
+        option.action_kind = Some(kind);
+        if matches!(kind, rules::PriorityActionKind::PlayLand | rules::PriorityActionKind::CastSpell) {
+            option.kind = "card";
+        }
+        if kind == rules::PriorityActionKind::CastSpell {
+            if let Some(legacy) = options.iter().find(|candidate| candidate.answer == Answer::Obj(id)) {
+                option.additional_costs.clone_from(&legacy.additional_costs);
+            }
+        }
+        options.push(option);
+    }
+    options
 }
 
 fn legal_answers(game: &Game, query: &Query) -> Vec<Answer> {

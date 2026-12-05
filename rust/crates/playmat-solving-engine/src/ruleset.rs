@@ -1,4 +1,5 @@
 use crate::observation::{ChoiceContext, CombatDefender, CombatPermanent, Observation, OptionView, PublicCard};
+use playmat_engine::{decide::Answer, rules::PriorityActionKind};
 use playmat_engine::state::{ExileReduction, ResourceCost, ResourceReason, ResourceStage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -613,6 +614,7 @@ pub struct Selector {
     pub controller: Option<String>,
     #[serde(rename = "type")]
     pub kind: Option<String>,
+    pub action_kind: Option<PriorityActionKind>,
     pub index: Option<usize>,
     pub value: Option<serde_json::Value>,
     pub battlefield: Option<CardFilter>,
@@ -630,7 +632,9 @@ pub struct Selector {
 
 impl Selector {
     pub fn matches(&self, option: &OptionView) -> bool {
-        self.id.as_ref().is_none_or(|id| id == &option.id)
+        (!matches!(option.answer, Answer::PriorityAbility(_, _)) || self.action_kind.is_some() || self.id.is_some())
+            && self.id.as_ref().is_none_or(|id| id == &option.id)
+            && self.action_kind.is_none_or(|kind| Some(kind) == option.action_kind)
             && self.battlefield.as_ref().is_none_or(|filter| {
                 option.battlefield.as_ref().is_some_and(|card| filter.matches(card))
             })
@@ -690,6 +694,7 @@ pub struct Response {
     player: Option<String>,
     zone: Option<String>,
     controller: Option<String>,
+    action_kind: Option<PriorityActionKind>,
     index: Option<usize>,
     value: Option<serde_json::Value>,
     battlefield: Option<CardFilter>,
@@ -728,6 +733,7 @@ impl Response {
             && self.player.is_none()
             && self.zone.is_none()
             && self.controller.is_none()
+            && self.action_kind.is_none()
             && self.index.is_none()
             && self.value.is_none()
             && self.battlefield.is_none()
@@ -768,6 +774,7 @@ impl Response {
             zone: self.zone.clone(),
             controller: self.controller.clone(),
             kind: None,
+            action_kind: self.action_kind,
             index: self.index,
             value: self.value.clone(),
             battlefield: self.battlefield.clone(),

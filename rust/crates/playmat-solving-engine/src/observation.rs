@@ -1,5 +1,6 @@
 use playmat_engine::card::{AbilityDef, CardDef, CardType};
 use playmat_engine::decide::{Answer, Query};
+use playmat_engine::rules::PriorityActionKind;
 use playmat_engine::state::{Game, ObjId, ResourceCost, ResourceReason, ResourceStage, Seat, StackItem, Step, Target, Zone};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -594,6 +595,8 @@ pub struct OptionView {
     #[serde(rename = "type")]
     pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_kind: Option<PriorityActionKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub card: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub player: Option<&'static str>,
@@ -637,6 +640,7 @@ impl OptionView {
         let mut choice = Self {
             id: format!("option-{}", ordinal + 1),
             kind: "unknown",
+            action_kind: None,
             card: None,
             player: None,
             zone: None,
@@ -654,7 +658,7 @@ impl OptionView {
             answer,
         };
         match &choice.answer {
-            Answer::Obj(id) | Answer::Ability(id, _) => {
+            Answer::Obj(id) | Answer::Ability(id, _) | Answer::PriorityAbility(id, _) => {
                 let object = game.obj(*id);
                 choice.card = visible_name(game, seat, *id).map(str::to_string);
                 choice.zone = Some(zone_name(object.zone));
@@ -677,7 +681,7 @@ impl OptionView {
                     choice.additional_costs = object.def.spell.costs.iter()
                         .map(ResourceCost::from).filter(ResourceCost::uses_cards).collect();
                 }
-                choice.kind = if let Answer::Ability(_, index) = choice.answer {
+                choice.kind = if let Answer::Ability(_, index) | Answer::PriorityAbility(_, index) = choice.answer {
                     choice.index = Some(index);
                     if choice.card.is_some() && object.def.abilities.get(index).is_some() {
                         choice.ability_text = playmat_engine::view::ability_text(game, *id, index);

@@ -57,6 +57,8 @@ pub enum Answer {
     Obj(ObjId),
     /// an object's ability, by its index in the card's abilities (`B3a2`)
     Ability(ObjId, usize),
+    /// Choose a specific offered action in priority without opening its ability picker again.
+    PriorityAbility(ObjId, usize),
     /// a waiting trigger of the asked player, by its place in their list (`T0.1`)
     Trigger(usize),
     /// CHOOSE_MODE's Done (`MD`)
@@ -76,6 +78,9 @@ impl Query {
     /// dialog then ignores (an unplayable card, a tapped land), and asks again; the engine does the same, so only
     /// answers no client could send at all are refused.
     pub fn accepts(&self, answer: &Answer) -> bool {
+        if matches!(answer, Answer::PriorityAbility(_, _)) {
+            return matches!(self, Query::Priority { .. });
+        }
         !matches!((self, answer), (Query::YesNo { .. }, Answer::Obj(_) | Answer::Player(_)))
     }
 }
