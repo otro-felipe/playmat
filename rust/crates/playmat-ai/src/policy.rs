@@ -378,7 +378,7 @@ fn pay(game: &Game, seat: Seat, cost: &str, sources: &[ObjId]) -> Answer {
 }
 
 /// Of a permanent's abilities: for mana, one making a color the spell being paid for needs.
-fn choose_ability(game: &Game, _seat: Seat, source: ObjId, abilities: &[usize]) -> Answer {
+fn choose_ability(game: &Game, seat: Seat, source: ObjId, abilities: &[usize]) -> Answer {
     let def = &game.obj(source).def;
     let need = game.stack.last().map(|t| game.item_def(t).cost.colored).unwrap_or_default();
     let best = abilities.iter().copied().find(|i| {
@@ -406,7 +406,8 @@ fn choose_ability(game: &Game, _seat: Seat, source: ObjId, abilities: &[usize]) 
             return Answer::Ability(source, index);
         }
     }
-    Answer::Ability(source, preferred)
+    let ability = rules::mana_ability_reserving_colors(game, seat, source, abilities, preferred).unwrap_or(preferred);
+    Answer::Ability(source, ability)
 }
 
 /// Cards from the seat's own hand go least valuable first (discards); other cards most valuable first.

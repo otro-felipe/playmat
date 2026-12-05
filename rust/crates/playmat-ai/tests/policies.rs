@@ -193,36 +193,34 @@ fn a_player_can_tap_more_creatures_after_meeting_the_crew_cost() {
 }
 
 struct CastDefeat {
+    caster: Seat,
     spell: ObjId,
-    hall: ObjId,
     trying: bool,
     policy: Policy,
-    hall_ability: Option<usize>,
-    choose_life_payment: bool,
+    chosen_abilities: Vec<(ObjId, usize)>,
+    forced_ability: Option<(ObjId, usize)>,
 }
 
 impl Decider for CastDefeat {
     fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
         match query {
-            Query::Priority { playable } if !self.trying => {
-                assert_eq!(seat, 0);
-                assert!(playable.contains(&self.spell));
+            Query::Priority { playable } if seat == self.caster && !self.trying && playable.contains(&self.spell) => {
                 self.trying = true;
                 Answer::Obj(self.spell)
             }
-            Query::ChooseAbility { source, abilities } if *source == self.hall => {
-                let answer = if self.choose_life_payment {
-                    assert!(abilities.contains(&2), "the restricted mana ability remains available to players");
-                    Answer::Ability(*source, 2)
+            Query::ChooseAbility { source, abilities } => {
+                let answer = if let Some((_, index)) = self.forced_ability.filter(|(forced, _)| forced == source) {
+                    assert!(abilities.contains(&index), "the explicit mana ability remains available to players");
+                    Answer::Ability(*source, index)
                 } else {
                     self.policy.answer(game, seat, query)
                 };
-                if let Answer::Ability(_, index) = answer {
-                    self.hall_ability = Some(index);
+                if let Answer::Ability(source, index) = answer {
+                    self.chosen_abilities.push((source, index));
                 }
                 answer
             }
-            Query::PlayMana { .. } | Query::ChooseAbility { .. } => self.policy.answer(game, seat, query),
+            Query::PlayMana { .. } => self.policy.answer(game, seat, query),
             _ => Passer.answer(game, seat, query),
         }
     }
@@ -232,34 +230,48 @@ impl Decider for CastDefeat {
     }
 }
 
-fn cast_defeat_with_great_hall(other_land: &str, human_pays_life: bool) -> (Game, ObjId, Option<usize>) {
+fn defeat_board(caster: Seat, lands: &[&str], rival_land: Option<&str>) -> (Game, ObjId, ObjId, Vec<ObjId>) {
     let db = playmat_engine::cards();
     let mut game = Game::new(2, 7);
     game.turn = 2;
-    game.active = Some(0);
-    game.priority = Some(0);
+    game.active = Some(caster);
+    game.priority = Some(caster);
     game.step = Some(Step::PrecombatMain);
     let mut put = |name, owner, zone| {
         let card = game.create_obj(db.get(name).unwrap(), owner, Zone::Outside);
         game.move_to(card, zone);
         card
     };
-    let spell = put("Inevitable Defeat", 0, Zone::Hand);
-    let target = put("Runeclaw Bear", 1, Zone::Battlefield);
-    for name in ["Plains", "Swamp", other_land] {
-        put(name, 0, Zone::Battlefield);
+    let spell = put("Inevitable Defeat", caster, Zone::Hand);
+    let target = put("Runeclaw Bear", 1 - caster, Zone::Battlefield);
+    let lands = lands.iter().map(|name| put(name, caster, Zone::Battlefield)).collect();
+    if let Some(name) = rival_land {
+        put(name, 1 - caster, Zone::Battlefield);
     }
-    let hall = put("Great Hall of the Biblioplex", 0, Zone::Battlefield);
+    (game, spell, target, lands)
+}
+
+fn try_defeat(game: &mut Game, caster: Seat, spell: ObjId, forced_ability: Option<(ObjId, usize)>) -> CastDefeat {
     let mut decider = CastDefeat {
+        caster,
         spell,
-        hall,
         trying: false,
         policy: Policy::version(2),
-        hall_ability: None,
-        choose_life_payment: human_pays_life,
+        chosen_abilities: Vec::new(),
+        forced_ability,
     };
-    rules::play_from_priority(&mut game, &mut decider, 0);
-    (game, target, decider.hall_ability)
+    rules::play_from_priority(game, &mut decider, 0);
+    decider
+}
+
+fn cast_defeat_with_great_hall(other_land: &str, human_pays_life: bool) -> (Game, ObjId, Option<usize>) {
+    let (mut game, spell, target, lands) =
+        defeat_board(0, &["Plains", "Swamp", other_land, "Great Hall of the Biblioplex"], None);
+    let hall = lands[3];
+    let decider = try_defeat(&mut game, 0, spell, human_pays_life.then_some((hall, 2)));
+    assert!(decider.trying);
+    let ability = decider.chosen_abilities.iter().find_map(|(source, index)| (*source == hall).then_some(*index));
+    (game, target, ability)
 }
 
 #[test]
@@ -282,4 +294,51 @@ fn quick_keeps_great_halls_life_payment_available_for_a_missing_color() {
 fn a_player_can_pick_great_halls_life_payment_for_generic_mana() {
     let (_, _, ability) = cast_defeat_with_great_hall("Mountain", true);
     assert_eq!(ability, Some(2));
+}
+
+const PIONEER_DEFEAT_LANDS: [&str; 4] = ["Blood Crypt", "Sacred Foundry", "Riverpyre Verge", "Blazemire Verge"];
+
+#[test]
+fn quick_keeps_sacred_foundry_for_white_in_a_payable_pioneer_cast() {
+    for caster in [0, 1] {
+        let (mut game, spell, target, lands) =
+            defeat_board(caster, &PIONEER_DEFEAT_LANDS, Some("Urborg, Tomb of Yawgmoth"));
+        let decider = try_defeat(&mut game, caster, spell, None);
+        assert!(decider.trying);
+        assert!(decider.chosen_abilities.contains(&(lands[1], 3)), "Sacred Foundry must produce white");
+        assert_eq!(game.obj(target).zone, Zone::Exile);
+        assert_eq!(game.player(caster).life, 23);
+        assert_eq!(game.player(1 - caster).life, 17);
+    }
+}
+
+#[test]
+fn quick_keeps_its_preferred_red_ability_when_another_land_can_pay_white() {
+    let (mut game, spell, target, lands) =
+        defeat_board(0, &["Sacred Foundry", "Clifftop Retreat", "Swamp", "Mountain"], None);
+    let decider = try_defeat(&mut game, 0, spell, None);
+    assert!(decider.trying && decider.chosen_abilities.contains(&(lands[0], 2)));
+    assert_eq!(game.obj(target).zone, Zone::Exile);
+}
+
+#[test]
+fn explicitly_spending_sacred_foundry_on_red_can_still_fail_payment() {
+    let (mut game, spell, target, lands) = defeat_board(0, &PIONEER_DEFEAT_LANDS, Some("Urborg, Tomb of Yawgmoth"));
+    let decider = try_defeat(&mut game, 0, spell, Some((lands[1], 2)));
+    assert!(decider.trying && decider.chosen_abilities.contains(&(lands[1], 2)));
+    assert_eq!(game.obj(target).zone, Zone::Battlefield);
+    assert_eq!(game.obj(spell).zone, Zone::Hand);
+    assert!(lands.iter().all(|id| !game.obj(*id).tapped));
+}
+
+#[test]
+fn quick_cannot_cast_inevitable_defeat_without_any_white_source() {
+    let mut names = PIONEER_DEFEAT_LANDS;
+    names[1] = "Mountain";
+    let (mut game, spell, target, lands) = defeat_board(0, &names, Some("Urborg, Tomb of Yawgmoth"));
+    let decider = try_defeat(&mut game, 0, spell, None);
+    assert!(!decider.trying);
+    assert_eq!(game.obj(target).zone, Zone::Battlefield);
+    assert_eq!(game.obj(spell).zone, Zone::Hand);
+    assert!(lands.iter().all(|id| !game.obj(*id).tapped));
 }

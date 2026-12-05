@@ -26,3 +26,9 @@ The integrated tests in `rust/crates/playmat-ai/tests/policies.rs` drive activat
 When the remaining cost is entirely generic, the quick policy picks an offered free, unconditional colorless ability over its previous choice of a restricted mana ability with a life payment. A pending colored symbol preserves the choice of the colored ability. A human can select the life-paying ability whenever the engine offers it.
 
 The integrated tests in `rust/crates/playmat-ai/tests/policies.rs` exercise all three paths with Great Hall of the Biblioplex while casting Inevitable Defeat.
+
+## BOT-AC-010 — The quick policy preserves a payable allocation of colors
+
+When choosing among a land's offered mana abilities, the quick policy can check whether using its preferred ability would still leave enough distinct lands to pay the outstanding symbols. It chooses a different offered fixed one-mana ability only when the engine finds a full assignment with that choice and cannot find one with its preference. This check uses the current untapped sources and effective abilities, including land type changes and activation conditions. Payments involving floating mana, special actions or altered mana production use the existing policy. Explicit player and ruleset choices retain the same options and consequences.
+
+The R1 position in `3c5db28d-1587-4ab3-bb32-44f326e52e74-g3`, decisions 130–145, supplies the regression cases in `rust/crates/playmat-ai/tests/policies.rs`. The same four lands pay Inevitable Defeat from either seat when Sacred Foundry makes white. When another land can pay white, the policy retains its choice of red. Choosing red explicitly can still make payment fail when white would be unavailable. Without any white source, the spell stays unavailable.

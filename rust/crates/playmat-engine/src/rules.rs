@@ -3684,6 +3684,87 @@ fn options_pay(options: &[Vec<Mana>], cost: &ManaCost) -> bool {
     used.iter().filter(|u| !**u).count() as u32 >= cost.generic
 }
 
+/// An offered alternative to `preferred` that leaves a complete assignment on distinct lands.
+/// Returning None keeps the existing decision, including payments outside this fixed-mana model.
+pub fn mana_ability_reserving_colors(
+    game: &Game,
+    seat: Seat,
+    source: ObjId,
+    offered: &[usize],
+    preferred: usize,
+) -> Option<usize> {
+    let unpaid = game.mana_ability_payment.as_ref()?;
+    let pips = unpaid.colored.iter().sum::<u32>() + unpaid.colorless;
+    if !(2..=5).contains(&pips)
+        || unpaid.mana_value() != pips + unpaid.generic
+        || unpaid.x != 0
+        || unpaid.phyrexian.iter().any(|n| *n > 0)
+        || game.player(seat).mana_pool.total() != 0
+        || !game.player(seat).conditional_pool.is_empty()
+        || cards::any_replacement(game, cards::EventType::TappedForMana)
+        || !special_mana_actions(game, seat, unpaid).is_empty()
+    {
+        return None;
+    }
+    let mut lands = mana_sources_with_kinds(game, seat);
+    lands.retain_mut(|(id, abilities)| {
+        let def = &game.obj(*id).def;
+        abilities.retain(|(i, mana, _)| {
+            let ability = &def.abilities[*i];
+            mana.total() == 1
+                && ability.taps_source()
+                && ability.mana_effects().is_empty()
+                && ability.mana_costs().is_empty()
+                && matches!(
+                    ability,
+                    AbilityDef::WhiteManaAbility { .. }
+                        | AbilityDef::BlueManaAbility { .. }
+                        | AbilityDef::BlackManaAbility { .. }
+                        | AbilityDef::RedManaAbility { .. }
+                        | AbilityDef::GreenManaAbility { .. }
+                        | AbilityDef::ColorlessManaAbility { two_if_exiled: false, any_color_with: None, .. }
+                        | AbilityDef::ColoredManaAbility { creature_spell_haste: false, .. }
+                        | AbilityDef::ActivateIfConditionManaAbility { .. }
+                )
+        });
+        game.has_type(*id, CardType::Land) && !game.has_type(*id, CardType::Creature) && !abilities.is_empty()
+    });
+    // Limit work on the quick path. The general payer remains responsible for complex cases.
+    if lands.len() > 12
+        || lands.len() < unpaid.mana_value() as usize
+        || lands.iter().any(|(id, abilities)| {
+            abilities.iter().any(|(_, mana, _)| !tap_for_mana_extra(game, seat, *id, &[*mana]).is_empty())
+        })
+    {
+        return None;
+    }
+    let (_, abilities) = lands.iter().find(|(id, _)| *id == source)?;
+    let preferred_mana = abilities.iter().find(|(i, _, _)| *i == preferred)?.1;
+    let remaining_sources: Vec<Vec<Mana>> = lands
+        .iter()
+        .filter(|(id, _)| *id != source)
+        .map(|(_, abilities)| abilities.iter().map(|(_, mana, _)| *mana).collect())
+        .collect();
+    let leaves_payment = |mana: Mana| {
+        let mut rest = unpaid.clone();
+        if let Some(color) = (0..5).find(|c| mana.colored[*c] > 0 && rest.colored[*c] > 0) {
+            rest.colored[color] -= 1;
+        } else if mana.colorless > 0 && rest.colorless > 0 {
+            rest.colorless -= 1;
+        } else {
+            rest.generic = rest.generic.saturating_sub(1);
+        }
+        options_pay(&remaining_sources, &rest)
+    };
+    if leaves_payment(preferred_mana) {
+        return None;
+    }
+    offered
+        .iter()
+        .copied()
+        .find(|i| abilities.iter().find(|(index, _, _)| index == i).is_some_and(|(_, mana, _)| leaves_payment(*mana)))
+}
+
 /// `ManaUtil.tryToAutoPay`: with only basic and any-color abilities, the one ability that pays the one mana symbol
 /// still owed (a color, or a hybrid symbol one of its colors pays); with no symbol owed and generic left, the first
 /// (the first that only taps, when nothing colored is owed at all); otherwise all of them (the player picks).
