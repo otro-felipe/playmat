@@ -18,11 +18,17 @@ export const botOwnerOperations = new Set([
 const tools = [
   ['list_bot_tournaments', 'List public Ruleset Bot tournaments. For the pilot instructions, call get_guide with guideId bot-tournaments.', {}, 'catalog', true],
   ['get_bot_tournament', 'Read a public Ruleset Bot tournament, status, readiness, and the next round preparation deadline.', tournament, 'catalog', true],
-  ['get_bot_tournament_round', 'Get one frozen round, including engine revision, complete published decks and rulesets, and matchup results for local training.', round, 'catalog', true],
-  ['list_bot_tournament_games', 'Page the official games in one round. Repeat with the exact returned nextCursor to resume a bulk download.', {
+  ['get_bot_tournament_round', 'Get round settings, frozen bot versions and matchup results. Use view summary for version headers, or botId to retrieve one version while keeping all pairings. The default includes every published deck and ruleset.', {
+    ...round, view: z.enum(['full', 'summary']).optional().describe('Summary omits deck lists and rulesets.'),
+    botId: uuid.optional().describe('Return only this bot’s frozen version. Read the bot IDs from a round summary.'),
+  }, 'catalog', true],
+  ['list_bot_tournament_games', 'Page the official games in one round. Save nextCursor for durable resume only in stable mode. Restart live rounds from the first page on later reads.', {
     ...round, after: z.string().min(1).max(200).optional(), limit: z.number().int().min(1).max(100).default(25),
   }, 'catalog', true],
   ['get_bot_tournament_game', 'Get one official game manifest and compressed page links for local replay and decision analysis. Fetch the artifact links separately.', {
+    ...tournament, officialGameId: officialGameId.describe('The game ID from list_bot_tournament_games.'),
+  }, 'catalog', true],
+  ['get_bot_tournament_game_reproduction', 'Get the exact Rust request for a game from a finished official round. The seed is a decimal string. Reproduce the original decision before testing an alternate action.', {
     ...tournament, officialGameId: officialGameId.describe('The game ID from list_bot_tournament_games.'),
   }, 'catalog', true],
   ['list_ruleset_bots', 'List the Ruleset Bots owned by this account.', {}, 'library', true],
@@ -62,13 +68,20 @@ export function botTournamentRequest(name, args) {
   switch (name) {
     case 'list_bot_tournaments': return get(tournamentRoot);
     case 'get_bot_tournament': return get(byTournament);
-    case 'get_bot_tournament_round': return get(byTournament + '/rounds/' + encodeURIComponent(round));
+    case 'get_bot_tournament_round': {
+      const params = new URLSearchParams();
+      if (fields.view !== undefined) params.set('view', fields.view);
+      if (botId !== undefined) params.set('botId', botId);
+      return get(byTournament + '/rounds/' + encodeURIComponent(round) + (params.size ? '?' + params : ''));
+    }
     case 'list_bot_tournament_games': {
       const params = new URLSearchParams({ limit: String(limit) });
       if (after !== undefined) params.set('after', after);
       return get(byTournament + '/rounds/' + encodeURIComponent(round) + '/games?' + params);
     }
     case 'get_bot_tournament_game': return get(byTournament + '/games/' + encodeURIComponent(officialGameId));
+    case 'get_bot_tournament_game_reproduction':
+      return get(byTournament + '/games/' + encodeURIComponent(officialGameId) + '/reproduction');
     case 'create_bot_tournament': return post(tournamentRoot, fields);
     case 'open_bot_tournament': return post(byTournament + '/open', {});
     case 'enroll_ruleset_bot': return post(byTournament + '/entries', { botId, ...fields });

@@ -329,7 +329,7 @@ impl OptionView {
                 choice.card = visible_name(game, seat, *id).map(str::to_string);
                 choice.zone = Some(zone_name(object.zone));
                 choice.controller = Some(relative(seat, object.controller));
-                if decision == "target" && object.zone == Zone::Battlefield {
+                if object.zone == Zone::Battlefield {
                     choice.battlefield = Some(PublicCard::object(game, seat, *id));
                 }
                 choice.kind = if let Answer::Ability(_, index) = choice.answer {

@@ -85,16 +85,18 @@ function canonicalJson(value, depth = 0) {
   return '{' + Object.keys(value).sort().map(key=>JSON.stringify(key) + ':' + canonicalJson(value[key],depth+1)).join(',') + '}'
 }
 
+export const versionHeader = row => ({
+  botId:row.bot_id,versionId:row.id,name:row.name,archetype:row.archetype,number:row.number,
+  sha256:row.sha256,engineRevision:row.engine_revision,
+})
+
 export async function versionDetails(db, versions) {
   if (!versions.length) return []
   const decks = new Map(versions.map(version=>[version.id,{ main:[],sideboard:[] }]))
   const cards = await db.query(`SELECT version_id,zone,card_name,amount FROM ruleset_bot_version_cards
     WHERE version_id=ANY($1::uuid[]) ORDER BY lower(card_name),card_name`, [[...decks.keys()]])
   for (const row of cards.rows) decks.get(row.version_id)[row.zone].push({ name:row.card_name,count:row.amount })
-  return versions.map(row=>({
-    botId:row.bot_id,versionId:row.id,name:row.name,archetype:row.archetype,number:row.number,
-    sha256:row.sha256,engineRevision:row.engine_revision,deck:decks.get(row.id),ruleset:row.ruleset,
-  }))
+  return versions.map(row=>({...versionHeader(row),deck:decks.get(row.id),ruleset:row.ruleset}))
 }
 
 export function confrontation(row) {

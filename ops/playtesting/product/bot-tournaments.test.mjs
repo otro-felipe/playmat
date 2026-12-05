@@ -118,6 +118,64 @@ testWithDb('[BOT-AC-003, BOT-AC-004] resumes a lease, opens the preparation wind
   assert.equal((await service.getGame(tournament.id,id,null)).status,'finished')
 })
 
+testWithDb('[BOT-AC-004] identifies a live replay index that needs a rescan when an earlier match publishes late', async ({ service, admin, second }) => {
+  const { a, b, tournament } = await prepare(service, admin, second)
+  const tournamentId = tournament.id
+  await service.enterTournament(admin, tournamentId, {botId:a.id})
+  await service.enterTournament(second, tournamentId, {botId:b.id})
+  await service.openTournament(admin, tournamentId)
+
+  const first = await service.claimBotTournamentJob('first-worker',60)
+  const secondJob = await service.claimBotTournamentJob('second-worker',60)
+  const gameId = (job, number) => job.jobId + '-g' + number
+  const firstTwo = [gameId(first, 1),gameId(first, 2)]
+  const secondTwo = [gameId(secondJob, 1),gameId(secondJob, 2)]
+  const late = gameId(first, 3)
+  async function publish(job, gameNumber) {
+    const sha256 = 'a'.repeat(64)
+    const key = `bot-tournaments/${tournamentId}/1/${job.jobId}/${gameNumber}/0-${sha256}.zst`
+    await service.publishBotTournamentPage(job.jobId,job.leaseToken,{gameNumber,pageNumber:0,artifact:{
+      key,sha256,bytes:1,rawBytes:1,firstCursor:0,frameCount:1,encoding:'zstd',
+    }})
+  }
+  async function finish(job, gameNumber, winner) {
+    await service.checkpointBotTournamentGame(job.jobId,job.leaseToken,{gameNumber,result:{winner,turns:5},artifact:{
+      gameId:gameId(job,gameNumber),encoding:'zstd',pageCount:1,frameCount:1,decisionCount:1,basePolicy:'test',
+    }})
+  }
+  for (const [job, gameNumber, winner] of [[first,1,0],[first,2,1],[secondJob,1,0]]) {
+    await publish(job, gameNumber)
+    await finish(job, gameNumber, winner)
+  }
+  await publish(secondJob, 2)
+
+  const initial = await service.getRoundGames(tournamentId,1,null,{limit:3})
+  assert.equal(initial.cursorMode,'live')
+  assert.equal(initial.nextCursor,'2.1')
+  assert.deepEqual(initial.games.map(x=>x.id),[...firstTwo,secondTwo[0]])
+
+  await publish(first, 3)
+  await finish(first, 3, 0)
+  const resumed = await service.getRoundGames(tournamentId,1,null,{after:initial.nextCursor})
+  assert.deepEqual(resumed.games.map(x=>x.id),[secondTwo[1]])
+  assert.equal(resumed.cursorMode,'live')
+  const rescanned = await service.getRoundGames(tournamentId,1,null,{})
+  assert.deepEqual(rescanned.games.map(x=>x.id),[...firstTwo,late,...secondTwo])
+
+  await finish(secondJob, 2, 0)
+  const frozen = []
+  const modes = []
+  let after
+  do {
+    const page = await service.getRoundGames(tournamentId,1,null,{after,limit:2})
+    frozen.push(...page.games.map(x=>x.id))
+    modes.push(page.cursorMode)
+    after = page.nextCursor
+  } while (after)
+  assert.deepEqual(frozen,[...firstTwo,late,...secondTwo])
+  assert.deepEqual(modes,['stable','stable','stable'])
+})
+
 testWithDb('[BOT-AC-001, BOT-AC-003] permits a replacement pilot after a terminal technical failure', async ({service,pool,admin,second})=>{
   const {a,b,tournament}=await prepare(service,admin,second)
   await assert.rejects(service.createTournament(admin,{name:'Replacement'}),{status:409})
@@ -127,6 +185,7 @@ testWithDb('[BOT-AC-001, BOT-AC-003] permits a replacement pilot after a termina
   const job=await service.claimBotTournamentJob('failed_worker',60)
   assert.equal(await service.failBotTournamentJob(job.jobId,job.leaseToken,'game_limit'),true)
   assert.equal((await service.getTournament(tournament.id,null)).status,'failed')
+  assert.deepEqual(await service.getRoundGames(tournament.id,1,null,{}),{ games:[],nextCursor:null,cursorMode:'live' })
   assert.equal(await service.claimBotTournamentJob('new_worker',60),null)
   await pool.query("CREATE UNIQUE INDEX bot_sim_single_pilot ON bot_sim_tournaments((1)) WHERE status <> 'finished'")
   const migration=await readFile(new URL('bot-tournaments-schema.sql',import.meta.url),'utf8')

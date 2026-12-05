@@ -304,6 +304,11 @@ export function createProductClient(baseUrl, publicUrl) {
         }
         throw new ToolError('review_conflict', 'Read the current archive and annotation revisions before retrying.');
       }
+      if (name === 'get_bot_tournament_game_reproduction' && response.status === 409) {
+        const result = await response.json().catch(() => null);
+        const detail = typeof result?.error === 'string' ? result.error : 'Wait for the official round to finish.';
+        throw new ToolError('replay_not_ready', detail);
+      }
       if (isBotTournamentOperation(name) && [400, 403, 404, 409, 422, 429, 503].includes(response.status)) {
         const result = await response.json().catch(() => null);
         if (typeof result?.code === 'string' && /^[a-z_]{3,48}$/.test(result.code) && typeof result.error === 'string') {

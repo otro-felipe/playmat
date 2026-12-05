@@ -30,6 +30,14 @@ async function fixture(t) {
       res.writeHead(400).end(JSON.stringify({ code: 'invalid_ruleset', error: 'Rule mulligan has an unknown condition.' }));
       return;
     }
+    if (req.url.endsWith('/games/' + gameId + '/reproduction')) {
+      res.end(JSON.stringify({ version: 1, gameId, engineRevision: 'frozen-engine', request: { seed: '-9223372036854775808' } }));
+      return;
+    }
+    if (req.url.endsWith('/games/' + gameId.replace(/-g1$/, '-g2') + '/reproduction')) {
+      res.writeHead(409).end(JSON.stringify({ error: 'The round must finish before reproduction inputs are available' }));
+      return;
+    }
     if (req.method === 'POST' && req.url.endsWith('/bot-tournaments')) {
       res.end(JSON.stringify({ id: tournamentId, status: 'draft', roundNumber: 0 }));
     } else if (req.method === 'GET' && req.url.endsWith('/games/' + gameId)) {
@@ -129,4 +137,40 @@ test('[BTM-AC-003] read-only fresh MCP gets frozen settings, cursor and a per-ga
     '/api/playtesting/bot-tournaments/' + tournamentId + '/rounds/2/games?limit=7&after=previous-page',
     '/api/playtesting/bot-tournaments/' + tournamentId + '/games/' + gameId,
   ]);
+});
+
+test('[BOT-AC-005] forwards optional frozen round summary and bot scopes to Product', async t => {
+  const { connect, calls } = await fixture(t);
+  const viewer = await connect('viewer');
+  const input = { tournamentId, round: 2 };
+  const tool = (await viewer.listTools()).tools.find(({ name }) => name === 'get_bot_tournament_round');
+  assert.deepEqual(tool.inputSchema.properties.view.enum, ['full', 'summary']);
+  assert.equal(tool.inputSchema.properties.botId.type, 'string');
+  for (const args of [{ view: 'summary' }, { botId }, { view: 'summary', botId }]) {
+    assert.equal((await call(viewer, 'get_bot_tournament_round', { ...input, ...args })).error, false);
+  }
+  const invalid = await viewer.callTool({ name: 'get_bot_tournament_round', arguments: { ...input, view: 'unknown' } });
+  assert.equal(invalid.isError, true);
+  const roundUrl = `/api/playtesting/bot-tournaments/${tournamentId}/rounds/2`;
+  assert.deepEqual(calls.map(({ url }) => url), [
+    roundUrl + '?view=summary',
+    roundUrl + `?botId=${botId}`,
+    roundUrl + `?view=summary&botId=${botId}`,
+  ]);
+});
+
+test('[BTM-AC-004] retrieves closed reproduction inputs with exact seed precision and handles live rounds', async t => {
+  const { connect, calls } = await fixture(t);
+  const viewer = await connect('viewer');
+  const liveGameId = gameId.replace(/-g1$/, '-g2');
+  const accepted = await call(viewer, 'get_bot_tournament_game_reproduction', { tournamentId, officialGameId: gameId });
+  assert.equal(accepted.error, false);
+  assert.equal(accepted.data.request.seed, '-9223372036854775808');
+  const running = await call(viewer, 'get_bot_tournament_game_reproduction', { tournamentId, officialGameId: liveGameId });
+  assert.deepEqual(running, { error: true, data: {
+    code: 'replay_not_ready', message: 'The round must finish before reproduction inputs are available',
+  } });
+  assert.deepEqual(calls.map(({ method, url }) => [method, url]), [gameId, liveGameId].map(id => [
+    'GET', '/api/playtesting/bot-tournaments/' + tournamentId + '/games/' + id + '/reproduction',
+  ]));
 });

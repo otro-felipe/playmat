@@ -92,7 +92,11 @@ export function createBotTournamentRoutes({service,resolveActor,body,send,readPa
       }
     }
     if (op==='rounds' && /^\d+$/.test(target) && method==='GET') {
-      if (segments.length===3) return send(res,200,await service.getRound(id,Number(target),actor))
+      if (segments.length===3) {
+        const view=query.get('view') ?? undefined
+        const botId=query.get('botId') ?? undefined
+        return send(res,200,await service.getRound(id,Number(target),actor,{view,botId}))
+      }
       if (segments.length===4 && kind==='games') {
         const after=query.get('after')
         const limit=query.has('limit')?Number(query.get('limit')):undefined
@@ -101,6 +105,7 @@ export function createBotTournamentRoutes({service,resolveActor,body,send,readPa
     }
     if (op==='games' && method==='GET') {
       if (segments.length===3) return gameManifest(req,res,id,target,actor,query)
+      if (kind==='reproduction' && segments.length===4) return send(res,200,await service.getGameReproduction(id,target,actor))
       if (kind==='pages' && /^\d+$/.test(number)) {
         if (segments.length===5) return replayPage(res,id,target,actor,number,query)
         if (segments.length===6 && mode==='download') return replayPage(res,id,target,actor,number,query,true)

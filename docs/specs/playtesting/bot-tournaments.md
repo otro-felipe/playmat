@@ -16,6 +16,10 @@ A leased worker publishes independently retrievable replay pages and commits eac
 
 The public viewer can retrieve frozen decks and rulesets, the game index and immutable compressed pages while jobs run. A public download resolves a page through a tournament game manifest. Clients may request `includeDownloadUrls=1` on a completed game manifest to get short-lived direct object links on the available pages. Signed manifests are uncached and preserve the stable download paths as fallbacks. The trial rounds do not change final standings. Final standings use series victories per confrontation with a 49.9–50.1% inclusive draw band, followed by the head-to-head minitable for tied bots. Ties remaining after the minitable share a place.
 
+## BOT-AC-005 — Read only the frozen round details needed for review
+
+The round endpoint and `get_bot_tournament_round` accept optional `view` (`full` or `summary`) and `botId` arguments. The default full view retains the existing response. The summary includes the round settings, pairings and frozen version metadata. It omits deck lists and rulesets. A bot ID filters only the version list, leaving round settings and pairings intact. A valid ID without a frozen version in this round returns not found. Scoped reads follow the same rules for sealed rounds as the default view.
+
 | Scenario | Integration coverage |
 | --- | --- |
 | BOT-AC-001, BOT-AC-002 | `ops/playtesting/product/bot-tournaments.test.mjs` — prepares sealed entries and starts the complete roster once |
@@ -23,3 +27,5 @@ The public viewer can retrieve frozen decks and rulesets, the game index and imm
 | BOT-AC-001, BOT-AC-002, BOT-AC-004 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — HTTP admin consent, sealed entries and integrity-checked public replay delivery |
 | BOT-AC-003, BOT-AC-004 | `ops/playtesting/bot-worker/native-worker.test.mjs` — original Rust capture and independent worker recovery of an official BO3 |
 | BOT-AC-001, BOT-AC-003 | `ops/playtesting/product/bot-tournaments.test.mjs` — permits a replacement pilot after a terminal technical failure |
+| BOT-AC-005 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — bounds public round details while preserving frozen versions and sealed rounds |
+| BOT-AC-005 | `ops/playtesting/mcp/test/bot-tournaments.test.mjs` — forwards optional frozen round summary and bot scopes to Product |

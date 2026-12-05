@@ -11,6 +11,7 @@ An authorized account connection can create bots, publish immutable bot revision
 
 An authenticated MCP reader can retrieve public tournaments, frozen round configuration and a paginated game manifest. One replay request returns the manifest and download references, not compressed bytes. The public website supports anonymous viewing.
 
-- BTM-AC-003: A reader can page official games and request replay or trace references for one game without a management grant.
+- BTM-AC-003: A reader can page official games and request replay or trace references for one game without a management grant. A live cursor is provisional.
+- BTM-AC-004: A reader can retrieve the exact reproduction input of a game from a finished round. The MCP returns the full signed 64-bit seed as decimal text and refuses requests for rounds that are still active.
 
 The scenarios reference the matching test names in [the transport suite](../../ops/playtesting/mcp/test/bot-tournaments.test.mjs).

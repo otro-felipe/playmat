@@ -1,17 +1,30 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { zstdDecompressSync } from 'node:zlib';
+import * as zlib from 'node:zlib';
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const gameIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}-g(?:[1-9]|1[0-2])$/i;
 const maxPackedPageBytes = 16 * 1024 * 1024;
 const maxRawPageBytes = 48 * 1024 * 1024;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function decompressPage(packed, rawBytes) {
+  if (typeof zlib.zstdDecompressSync === 'function') {
+    return zlib.zstdDecompressSync(packed, { maxOutputLength: rawBytes });
+  }
+  const decoded = spawnSync('zstd', ['-q', '-d', '-c'], { input: packed, maxBuffer: rawBytes + 64 * 1024, timeout: 30_000 });
+  if (decoded.error?.code === 'ENOENT') {
+    throw new Error('Zstandard decoding requires Node.js 22.15+ LTS or the zstd command on PATH.');
+  }
+  if (decoded.error || decoded.status !== 0) throw new Error('Zstandard decoder rejected the replay page.');
+  return decoded.stdout;
+}
 
 async function request(url) {
   for (let attempt = 0;; attempt++) {
@@ -86,7 +99,7 @@ export async function downloadBotReplays({ site, tournament, round, game, after,
       if (page.pageNumber !== number) throw new Error('Replay page order does not match its manifest');
       const name = path.join(folder, 'page-' + String(number).padStart(5, '0'));
       const packed = await verifiedBytes(page.artifact, source, name + '.json.zst');
-      const raw = zstdDecompressSync(packed, { maxOutputLength: page.artifact.rawBytes });
+      const raw = decompressPage(packed, page.artifact.rawBytes);
       if (raw.length !== page.artifact.rawBytes) throw new Error('Decoded replay page has the wrong length');
       const decoded = JSON.parse(raw);
       if (!Array.isArray(decoded.events) || !Array.isArray(decoded.decisions)) throw new Error('Invalid replay payload');
@@ -111,18 +124,29 @@ export async function downloadBotReplays({ site, tournament, round, game, after,
 
   let games = 0;
   let pending = 0;
+  let cursorMode;
   let cursor = after || null;
-  do {
+  let resumeRequested = cursor !== null;
+  for (;;) {
     const params = new URLSearchParams({ limit: '25', ...(cursor && { after: cursor }) });
     const page = await asJSON('/rounds/' + round + '/games?' + params);
+    cursorMode = page.cursorMode ?? cursorMode;
+    // A lower ordinal can publish a new game after a live bookmark was saved.
+    if (resumeRequested && cursorMode === 'live') {
+      resumeRequested = false;
+      cursor = null;
+      continue;
+    }
+    resumeRequested = false;
     for (const item of page.games) {
       if (item.status === 'finished' && await downloadGame(item.id)) games++;
       else pending++;
     }
     if (page.nextCursor && cursor === page.nextCursor) throw new Error('The round cursor did not advance');
     cursor = page.nextCursor;
-  } while (cursor);
-  return { games, pending };
+    if (!cursor) break;
+  }
+  return { games, pending, ...(cursorMode && { cursorMode }) };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {

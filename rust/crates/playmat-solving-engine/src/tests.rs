@@ -188,6 +188,84 @@ fn generic_mana_preference_applies_only_after_the_colored_requirement() {
 }
 
 #[test]
+fn bot_obs_ac_001_priority_selector_distinguishes_same_named_permanents() {
+    let own_main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true});
+    let own_combat = json!({"your_turn":true,"step":"BEGIN_COMBAT","stack_empty":true});
+    let vault = json!({"card":"Mutavault","controller":"self"});
+    let animated = json!({"card":"Mutavault","controller":"self","type":"Creature","power_at_least":2});
+    let two_vaults = json!({"battlefield_count":{"filter":vault,"at_least":2}});
+    let has_animated = json!({"has_option":{
+        "card":"Mutavault","zone":"battlefield","controller":"self","battlefield":animated
+    }});
+    let mut request = game_request(vec![
+        rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),
+        rule("play-vault", "priority", 300, own_main,
+            json!({"type":"choose","card":"Mutavault","zone":"hand","pick":"first"})),
+        rule("animate-first", "priority", 200, json!({"all":[
+            own_combat.clone(),two_vaults.clone(),{"battlefield_count":{"filter":animated,"at_most":0}}
+        ]}), json!({"type":"choose","card":"Mutavault","zone":"battlefield","pick":"first"})),
+        rule("exclude-animated", "priority", 190, json!({"all":[own_combat.clone(),has_animated.clone()]}),
+            json!({"type":"exclude","card":"Mutavault","zone":"battlefield","battlefield":animated})),
+        rule("animate-second", "priority", 180, json!({"all":[
+            own_combat,two_vaults,has_animated,{"battlefield_count":{"filter":animated,"at_most":1}}
+        ]}), json!({"type":"choose","card":"Mutavault","zone":"battlefield"})),
+        rule("wait", "priority", 10, json!({}), json!({"type":"pass"})),
+    ]);
+    request["decks"][0]["main"] = json!({"Mutavault":60});
+    request["turn_cap"] = json!(5);
+
+    let result = simulate(request);
+    let decisions = result["decisions"].as_array().unwrap();
+    assert!(decisions.iter().any(|decision| decision["rule_id"] == "animate-first"));
+    let second = decisions.iter().find(|decision| decision["rule_id"] == "animate-second")
+        .expect("the ruleset should pick the unanimated copy when both legal choices have the same name");
+    let options = second["options"].as_array().unwrap();
+    let copies: Vec<_> = options.iter().filter(|option| {
+        option["card"] == "Mutavault" && option["zone"] == "battlefield"
+    }).collect();
+    assert_eq!(copies.len(), 2);
+    assert_ne!(copies[0]["id"], copies[1]["id"]);
+    let animated_copy = copies.iter().find(|option| option["battlefield"]["power"] == 2).unwrap();
+    let land_copy = copies.iter().find(|option| option["battlefield"]["power"].is_null()).unwrap();
+    assert_eq!(animated_copy["battlefield"]["types"], json!(["land","creature"]));
+    assert_eq!(land_copy["battlefield"]["types"], json!(["land"]));
+    assert_eq!(second["chosen"]["id"], land_copy["id"]);
+    assert_eq!(second["excluded_by"], json!(["exclude-animated"]));
+}
+
+#[test]
+fn bot_obs_ac_002_option_metadata_preserves_hidden_zones_and_face_down_identity() {
+    use playmat_engine::card::FaceDown;
+    use std::sync::Arc;
+
+    let db = playmat_engine::cards();
+    let deck = Deck { name: "Fixture".to_owned(), cards: vec!["Mountain".to_owned(); 60] };
+    let mut game = new_duel(&db, [&deck, &deck], 21, 0).unwrap();
+    let vault = db.get("Mutavault").unwrap();
+    for (index, zone) in [Zone::Hand, Zone::Library, Zone::Exile].into_iter().enumerate() {
+        let hidden = game.create_obj(vault.clone(), 1, zone);
+        if zone == Zone::Exile {
+            game.obj_mut(hidden).exiled_face_down = true;
+        }
+        let option = OptionView::new(&game, 0, "cards", index, Answer::Obj(hidden));
+        assert!(option.card.is_none());
+        assert!(option.battlefield.is_none());
+    }
+
+    let anonymous = game.create_obj(Arc::new(vault.face_down(FaceDown::Manifest)), 1, Zone::Battlefield);
+    let card = game.obj_mut(anonymous);
+    card.face_down = true;
+    card.face_up = Some(vault);
+    let option = OptionView::new(&game, 0, "block_target", 0, Answer::Obj(anonymous));
+    assert!(option.card.is_none());
+    let public = option.battlefield.expect("a face-down battlefield candidate has public characteristics");
+    assert!(public.card.is_none());
+    assert_eq!(public.types, ["creature"]);
+    assert_eq!(public.power, Some(2));
+    assert_eq!(public.toughness, Some(2));
+}
+
+#[test]
 fn a_ruleset_can_distinguish_an_empty_opponent_hand_from_one_with_cards() {
     let main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true});
     let mut request = game_request(vec![

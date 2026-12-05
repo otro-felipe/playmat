@@ -2,12 +2,13 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { isUuid, transaction } from './decks.mjs'
 import {
   actorView, authorizePilotWrite, baselinePolicy, conflict, confrontation, integer, invalid, mayReadDraft, normalizeVersion,
-  notFound, object, pilotFormat, rankFinal, requirePilotActor, textValue, unavailable, versionDetails,
+  notFound, object, pilotFormat, rankFinal, requirePilotActor, textValue, unavailable, versionDetails, versionHeader,
 } from './bot-tournaments-model.mjs'
 import { createBotTournamentJobs } from './bot-tournaments-jobs.mjs'
 
 const finals = 3
-const candidateVersions = `SELECT v.*,b.name,b.archetype FROM ruleset_bot_versions v JOIN ruleset_bots b ON b.id=v.bot_id`
+const versionSource = 'FROM ruleset_bot_versions v JOIN ruleset_bots b ON b.id=v.bot_id'
+const candidateVersions = `SELECT v.*,b.name,b.archetype ${versionSource}`
 const tournamentMeta = row => ({
   id:row.id,name:row.name,format:pilotFormat,capacity:row.capacity,matchesPerPair:row.matches_per_pair,bestOf:row.best_of,
   engineRevision:row.engine_revision,status:row.status,roundNumber:row.round_number,entryCount:row.entry_count,
@@ -225,17 +226,25 @@ export function createBotTournamentService(pool, {validateVersion = async()=>{ t
     return getTournament(id,actor)
   }
 
-  async function getRound(id,round,actor) {
+  async function getRound(id,round,actor,{view='full',botId}={}) {
     const t = await tournament(pool,id,actor)
     if (!integer(round,1,finals)) throw notFound('Round')
+    if (view!=='full' && view!=='summary') throw invalid('Use full or summary for the round view')
+    if (botId!==undefined && !isUuid(botId)) throw invalid('Provide a valid bot ID')
     const {rows:[r]} = await pool.query('SELECT * FROM bot_sim_rounds WHERE tournament_id=$1 AND number=$2',[id,round])
     if (!r) throw notFound('Round')
-    const {rows} = await pool.query(candidateVersions+` JOIN bot_sim_round_versions rv ON rv.version_id=v.id
+    const summary = view==='summary'
+    const versionQuery = summary
+      ? `SELECT v.bot_id,v.id,b.name,b.archetype,v.number,v.sha256,v.engine_revision ${versionSource}`
+      : candidateVersions
+    const {rows} = await pool.query(versionQuery+` JOIN bot_sim_round_versions rv ON rv.version_id=v.id
       JOIN bot_sim_entries e ON e.tournament_id=rv.tournament_id AND e.bot_id=v.bot_id
-      WHERE rv.tournament_id=$1 AND rv.round_number=$2 ORDER BY e.seat`,[id,round])
+      WHERE rv.tournament_id=$1 AND rv.round_number=$2 AND ($3::uuid IS NULL OR rv.bot_id=$3) ORDER BY e.seat`,
+      [id,round,botId ?? null])
+    if (botId && !rows.length) throw notFound('Frozen bot version')
     return { number:round,kind:round===finals?'final':'practice',status:r.status,startedAt:r.started_at,finishedAt:r.finished_at,
       engineRevision:t.engine_revision,baselinePolicy,settings:{format:pilotFormat,bestOf:t.best_of,matchesPerPair:t.matches_per_pair,openArchetypesGameOne:false},
-      versions:await versionDetails(pool,rows),pairings:await pairings(pool,id,round) }
+      versions:summary ? rows.map(versionHeader) : await versionDetails(pool,rows),pairings:await pairings(pool,id,round) }
   }
 
   async function tickBotTournaments() {

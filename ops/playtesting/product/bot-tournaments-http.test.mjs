@@ -70,6 +70,114 @@ async function fixture(t) {
 
 const formatOnly = archetype => ({ deck:{main:[{name:'Mountain',count:60}],sideboard:[]},ruleset:{archetype,rules:[]} })
 
+test('[BOT-AC-006] exports exact reproduction inputs for a finished round only', {skip:!databaseUrl}, async t=>{
+  const f=await fixture(t)
+  const {id}=await (await f.request(tournaments,f.staff,{name:'Reproduction',bestOf:3,capacity:2,matchesPerPair:1})).json()
+  const sideboardPlan={id:'postboard',when:{opponent_is_archetype:'Control',opponent_has_played:['Opt']},in:{Island:1},out:{Mountain:1}}
+  const inputs=[{
+    deck:{main:[{name:'Mountain',count:60}],sideboard:[{name:'Island',count:1}]},
+    ruleset:{id:'red',version:'v1',archetype:'Burn',rules:[],sideboard:[sideboardPlan]},
+  },{
+    deck:{main:[{name:'Island',count:60}],sideboard:[]},
+    ruleset:{id:'blue',version:'v1',archetype:'Control',rules:[]},
+  }]
+  const entered=[]
+  for (const input of inputs) {
+    const {archetype}=input.ruleset
+    const {id:botId}=await (await f.request(botRoute,f.library,{name:archetype,archetype})).json()
+    const published=await (await f.request(`${botRoute}/${botId}/versions`,f.library,input)).json()
+    assert.equal((await f.request(`${tournaments}/${id}/entries`,f.library,{botId,versionId:published.versionId})).status,201)
+    entered.push(published)
+  }
+  assert.equal((await f.request(`${tournaments}/${id}/open`,f.browser,{})).status,200)
+  await f.db.query('UPDATE bot_sim_jobs SET seed=37,start_seat=0 WHERE tournament_id=$1',[id])
+  const queue=createBotTournamentService(f.db)
+  const job=await queue.claimBotTournamentJob('reproduction-worker',60)
+  const seeds=['-7240753270413534601','-1137515067953999347']
+  const played=[['Opt'],['Mountain']]
+  const urlFor=number=>`${tournaments}/${id}/games/${job.jobId}-g${number}/reproduction`
+  async function record(gameNumber, first, sideboardPlans, seen) {
+    const gameId=job.jobId+'-g'+gameNumber
+    const sha256='a'.repeat(64)
+    const key=`bot-tournaments/${id}/1/${job.jobId}/${gameNumber}/0-${sha256}.zst`
+    await queue.publishBotTournamentPage(job.jobId,job.leaseToken,{gameNumber,pageNumber:0,artifact:{
+      key,sha256,bytes:1,rawBytes:1,firstCursor:0,frameCount:1,encoding:'zstd',
+    }})
+    await queue.checkpointBotTournamentGame(job.jobId,job.leaseToken,{gameNumber,
+      result:{status:'complete',winner:0,turns:4,first,seed:seeds[gameNumber-1],sideboardPlans,seen},
+      artifact:{gameId,encoding:'zstd',pageCount:1,frameCount:1,decisionCount:1,basePolicy:'test'},
+    })
+  }
+  await record(1,0,[null,null],played)
+  assert.equal((await f.request(urlFor(1))).status,409)
+  await record(2,1,['postboard',null],[['Other'],['Swamp']])
+  const updated={...inputs[0],ruleset:{...inputs[0].ruleset,version:'v2'}}
+  assert.equal((await f.request(`${botRoute}/${entered[0].botId}/versions`,f.library,updated)).status,201)
+
+  const response=await f.request(urlFor(2))
+  assert.equal(response.status,200)
+  const replay=await response.json()
+  assert.equal(replay.gameId,job.jobId+'-g2')
+  assert.equal(replay.version,1)
+  assert.equal(replay.engineRevision,'fixture-sha')
+  assert.equal(replay.basePolicy,'test')
+  assert.deepEqual(replay.bots.map(x=>x.versionId),entered.map(x=>x.versionId))
+  assert.deepEqual(replay.sideboardPlans,['postboard',null])
+  assert.deepEqual(replay.request,{
+    seed:seeds[1],first:1,decks:[{main:{Mountain:59,Island:1},sideboard:{Mountain:1}},{main:{Island:60},sideboard:{}}],
+    rulesets:inputs.map(x=>x.ruleset),archetypes:['Burn','Control'],open_archetypes:true,prior_seen:played,turn_cap:150,
+  })
+  const before=await (await f.request(urlFor(1))).json()
+  assert.equal(before.request.seed,seeds[0])
+  assert.equal(before.request.open_archetypes,false)
+  assert.deepEqual(before.request.prior_seen,[[],[]])
+  assert.deepEqual(before.request.decks[0],{main:{Mountain:60},sideboard:{Island:1}})
+
+  await f.db.query("UPDATE bot_sim_rounds SET status='failed' WHERE tournament_id=$1",[id])
+  assert.equal((await f.request(urlFor(2))).status,409)
+})
+
+test('[BOT-AC-005] bounds public round details while preserving frozen versions and sealed rounds', {skip:!databaseUrl}, async t=>{
+  const f=await fixture(t)
+  const response=await f.request(tournaments,f.staff,{name:'Scoped round',bestOf:1,capacity:2,matchesPerPair:1})
+  assert.equal(response.status,201)
+  const {id}=await response.json()
+  const roundUrl=`${tournaments}/${id}/rounds/1`
+  const entered=[]
+  for (const name of ['Burn','Green']) {
+    const {id:botId}=await (await f.request(botRoute,f.library,{name,archetype:name})).json()
+    const version=await (await f.request(`${botRoute}/${botId}/versions`,f.library,formatOnly(name))).json()
+    assert.equal((await f.request(`${tournaments}/${id}/entries`,f.library,{botId,versionId:version.versionId})).status,201)
+    entered.push(version)
+  }
+  assert.equal((await f.request(roundUrl+'?view=summary')).status,404)
+  assert.equal((await f.request(roundUrl+'?view=summary',f.browser)).status,404)
+  assert.equal((await f.request(`${tournaments}/${id}/open`,f.browser,{})).status,200)
+  // Publishing another version after the round started must not change its frozen result.
+  const first=entered[0]
+  const updated=await f.request(`${botRoute}/${first.botId}/versions`,f.library,{
+    ...formatOnly('Burn'),ruleset:{archetype:'Burn',rules:[{id:'new'}]},
+  })
+  assert.equal(updated.status,201)
+
+  async function getRound(query='') {
+    const request=await f.request(roundUrl+query)
+    assert.equal(request.status,200)
+    return request.json()
+  }
+  const full=await getRound()
+  assert.deepEqual(full.versions,entered)
+  assert.deepEqual(await getRound('?view=full'),full)
+  const headers=entered.map(({deck,ruleset,...metadata})=>metadata)
+  const summary=await getRound('?view=summary')
+  assert.deepEqual(summary,{...full,versions:headers})
+  assert.deepEqual(await getRound(`?botId=${first.botId}`),{...full,versions:[first]})
+  assert.deepEqual(await getRound(`?view=summary&botId=${first.botId}`),{...full,versions:[headers[0]]})
+  assert.equal((await f.request(roundUrl+'?view=unknown')).status,400)
+  assert.equal((await f.request(roundUrl+'?botId=unknown')).status,400)
+  assert.equal((await f.request(roundUrl+'?botId='+randomUUID())).status,404)
+})
+
 test('[BOT-AC-001, BOT-AC-002, BOT-AC-004] HTTP admin consent, sealed entries and integrity-checked public replay delivery', {skip:!databaseUrl}, async t=>{
   const f=await fixture(t)
   assert.equal((await f.request(tournaments,{}, {name:'Pilot'})).status,401)

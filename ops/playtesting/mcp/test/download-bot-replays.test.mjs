@@ -17,7 +17,7 @@ const raw = Buffer.from(JSON.stringify({ events: [{ cursor: 0 }], decisions }));
 const packed = zstdCompressSync(raw);
 const pagePath = '/files/game-page';
 
-async function fixture(t, sha256 = createHash('sha256').update(packed).digest('hex')) {
+async function fixture(t, sha256 = createHash('sha256').update(packed).digest('hex'), cursorMode) {
   let reads = 0;
   const cursors = [];
   const server = createServer((req, res) => {
@@ -35,7 +35,7 @@ async function fixture(t, sha256 = createHash('sha256').update(packed).digest('h
       cursors.push(after);
       const result = after ? { games: [{ id: secondGame, status: 'running' }], nextCursor: null }
         : { games: [{ id: game, status: 'finished' }], nextCursor: '1.1' };
-      return res.end(JSON.stringify(result));
+      return res.end(JSON.stringify({ ...result, ...(cursorMode && { cursorMode }) }));
     }
     if (url.pathname.endsWith('/games/' + game)) return res.end(JSON.stringify({
       id: game, status: 'finished', artifact: { pageCount: 1 },
@@ -67,4 +67,13 @@ test('[BTM-AC-003] refuses altered objects before putting decoded data on disk',
   const { out, site } = await fixture(t, '0'.repeat(64));
   await assert.rejects(() => downloadBotReplays({ site, tournament, game, out }), /SHA-256/);
   await assert.rejects(() => readFile(join(out, game, 'page-00000.json')), { code: 'ENOENT' });
+});
+
+test('[BTM-AC-003] scans from the first live page when resuming a saved cursor', async t => {
+  const checksum = createHash('sha256').update(packed).digest('hex');
+  const { out, site, reads, cursors } = await fixture(t, checksum, 'live');
+  assert.deepEqual(await downloadBotReplays({ site, tournament, round: 1, after: '1.1', out, decisionsOnly: true }),
+    { games: 1, pending: 1, cursorMode: 'live' });
+  assert.deepEqual(cursors, ['1.1', null, '1.1']);
+  assert.equal(reads(), 1);
 });

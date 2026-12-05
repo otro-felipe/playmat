@@ -155,44 +155,75 @@ function gameSeed(matchSeed, gameNumber) {
     .digest().readBigInt64BE().toString()
 }
 
-export async function runSeries(job, { adapter, checkpoint, signal }) {
-  const { bots, bestOf, seed, games = [] } = job
-  let first = job.startSeat
-  if (bots?.length !== 2 || ![1, 3].includes(bestOf) || ![0, 1].includes(first))
+function seriesInputs(job) {
+  const { bots, bestOf, seed, startSeat } = job
+  if (bots?.length !== 2 || ![1, 3].includes(bestOf) || ![0, 1].includes(startSeat))
     throw new Error('Invalid frozen series inputs')
-  const decks = bots.map(validateTrainingInput)
-  const rulesets = bots.map(bot => bot.ruleset)
-  const archetypes = bots.map(bot => bot.archetype)
-  const applied = [new Set(), new Set()]
-  const seen = [new Set(), new Set()]
+  return { first:startSeat, seed, decks:bots.map(validateTrainingInput),
+    rulesets:bots.map(bot => bot.ruleset), archetypes:bots.map(bot => bot.archetype),
+    applied:[new Set(), new Set()], seen:[new Set(), new Set()] }
+}
+
+function gameInputs(series, gameNumber) {
+  const { seed, first, decks, rulesets, archetypes, applied, seen } = series
+  const sideboardPlans = gameNumber === 1 ? [null, null] : [0, 1].map(seat => chooseSideboard(
+    decks[seat], rulesets[seat].sideboard ?? [], applied[seat], [...seen[seat]], archetypes[1 - seat],
+  ))
+  const request = {
+    seed: gameSeed(seed, gameNumber), first, decks: structuredClone(decks), rulesets, archetypes,
+    open_archetypes: gameNumber > 1, prior_seen: seen.map(cards => [...cards]), turn_cap: 150,
+  }
+  return { request, sideboardPlans }
+}
+
+function verifyGameInputs(report, gameNumber, { request, sideboardPlans }) {
+  if (report?.gameNumber !== gameNumber || report.result?.status !== 'complete' || ![0, 1, null].includes(report.result.winner))
+    throw new Error('Simulation did not produce a complete game')
+  if (report.result.seed !== request.seed || report.result.first !== request.first
+      || JSON.stringify(report.result.sideboardPlans) !== JSON.stringify(sideboardPlans))
+    throw new Error('Saved game inputs diverge from frozen series')
+}
+
+function advanceSeries(series, result) {
+  for (const seat of [0, 1]) for (const card of result.seen[seat]) series.seen[seat].add(card)
+  if (result.winner != null) series.first = 1 - result.winner
+}
+
+export function reproduceGameInputs(job, gameNumber) {
+  if (!Number.isInteger(gameNumber) || gameNumber < 1 || gameNumber > gameCap)
+    throw new Error('Invalid archived game number')
+  const series = seriesInputs(job)
+  for (let number = 1; number < gameNumber; number++) {
+    const prior = job.games[number - 1]
+    verifyGameInputs(prior, number, gameInputs(series, number))
+    advanceSeries(series, prior.result)
+  }
+  const inputs = gameInputs(series, gameNumber)
+  verifyGameInputs(job.games[gameNumber - 1], gameNumber, inputs)
+  return inputs
+}
+
+export async function runSeries(job, { adapter, checkpoint, signal }) {
+  const { bestOf, games = [] } = job
+  const series = seriesInputs(job)
   const wins = [0, 0]
   const needed = Math.ceil(bestOf / 2)
   let winner = null
   for (let gameNumber = 1; gameNumber <= gameCap && winner == null; gameNumber++) {
     signal?.throwIfAborted()
-    const sideboardPlans = gameNumber === 1 ? [null, null] : [0, 1].map(seat => chooseSideboard(
-      decks[seat], rulesets[seat].sideboard ?? [], applied[seat], [...seen[seat]], archetypes[1 - seat],
-    ))
-    const request = {
-      seed: gameSeed(seed, gameNumber), first, decks: structuredClone(decks), rulesets, archetypes,
-      open_archetypes: gameNumber > 1, prior_seen: seen.map(cards => [...cards]), turn_cap: 150,
-    }
+    const inputs = gameInputs(series, gameNumber)
+    const { request, sideboardPlans } = inputs
     const previous = games[gameNumber - 1]
     let report = previous
     if (!previous) {
       const { result, artifact } = await adapter({ gameNumber, request })
-      report = { gameNumber, result: { ...result, first, seed: request.seed, sideboardPlans }, artifact }
+      report = { gameNumber, result: { ...result, first:request.first, seed: request.seed, sideboardPlans }, artifact }
     }
-    if (report.gameNumber !== gameNumber || report.result.status !== 'complete' || ![0, 1, null].includes(report.result.winner))
-      throw new Error('Simulation did not produce a complete game')
-    if (report.result.seed !== request.seed || report.result.first !== first
-        || JSON.stringify(report.result.sideboardPlans) !== JSON.stringify(sideboardPlans))
-      throw new Error('Saved game inputs diverge from frozen series')
+    verifyGameInputs(report, gameNumber, inputs)
     if (!previous) await checkpoint(report)
-    for (const seat of [0, 1]) for (const card of report.result.seen[seat]) seen[seat].add(card)
+    advanceSeries(series, report.result)
     const winningSeat = report.result.winner
     if (winningSeat != null) {
-      first = 1 - winningSeat
       wins[winningSeat]++
       if (wins[winningSeat] === needed) winner = winningSeat
     }

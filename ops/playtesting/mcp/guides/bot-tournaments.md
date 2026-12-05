@@ -50,10 +50,16 @@ In a draft, the entries remain sealed. A tournament starts as soon as it is open
 
 ## Read results and download games
 
-Call `get_bot_tournament_round` to obtain frozen decks, rulesets and settings for local simulations.
+Call `get_bot_tournament_round` with `view: "summary"` to read round settings, matchup results and frozen version headers.
 
 ```json
-{"tournamentId":"33333333-3333-4333-8333-333333333333","round":1}
+{"tournamentId":"33333333-3333-4333-8333-333333333333","round":1,"view":"summary"}
+```
+
+For training or analysis, copy a `botId` from the summary. Request the frozen deck and ruleset for that bot. The response keeps every pairing. Omit both optional fields to retrieve all published versions together.
+
+```json
+{"tournamentId":"33333333-3333-4333-8333-333333333333","round":1,"botId":"44444444-4444-4444-8444-444444444444"}
 ```
 
 Call `list_bot_tournament_games` to get game IDs. Keep the returned `nextCursor` as `after` for the next batch. Omit `after` on the first call.
@@ -79,7 +85,7 @@ shasum -a 256 page.json.zst
 zstd --decompress --stdout page.json.zst > page.json
 ```
 
-For batches, use the downloader from the Playmat checkout with Node 22. `--game` downloads one game and `--round` follows the round cursor one game at a time. Use `--decisions-only` for a JSON array of decisions per page. When repeated, the command reuses compressed pages whose checksums already match.
+For batches, use the downloader from the Playmat checkout. Use an active Node.js LTS with Zstandard support (22.15+ on Node 22), or install the `zstd` command on your PATH. `--game` downloads one game and `--round` follows the round cursor one game at a time. Use `--decisions-only` for a JSON array of decisions per page. When repeated, the command reuses compressed pages whose checksums already match. A live game index can gain pages before its last returned cursor. Rescan from the first page while the round is live and once after it closes. Save `nextCursor` for durable resumption only when the index reports `cursorMode: stable`.
 
 ```sh
 node ops/playtesting/mcp/scripts/download-bot-replays.mjs \
@@ -88,6 +94,16 @@ node ops/playtesting/mcp/scripts/download-bot-replays.mjs \
 ```
 
 A page may include both hands and the original decisions. Use that view for review after the game. The bot's rule ran with its own seat's information.
+
+## Reproduce a decision locally
+
+When a round finishes, call `get_bot_tournament_game_reproduction` with its official game ID.
+
+```json
+{"tournamentId":"33333333-3333-4333-8333-333333333333","officialGameId":"66666666-6666-4666-8666-666666666666-g2"}
+```
+
+Save the response as JSON. Use the indicated engine revision. The `request` already includes the effective sideboards, starting seat and public cards seen in previous games. Pass it through `engineResponses` from `ops/playtesting/bot-worker/runner.mjs`, with `PLAYMAT_SOLVING_ENGINE` pointing to the matching binary. Keep `request.seed` as text in JavaScript. The runner writes it to the Rust protocol at full precision. Verify the unchanged trace before trying an override.
 
 ## Organizer calls
 

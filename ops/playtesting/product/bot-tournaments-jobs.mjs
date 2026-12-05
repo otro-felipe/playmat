@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isUuid, transaction } from './decks.mjs'
-import { canonicalGameId, conflict, decodeGameId, gameLimit, integer, invalid, maxJobAttempts, notFound, object, versionDetails } from './bot-tournaments-model.mjs'
+import { canonicalGameId, conflict, decodeGameId, gameLimit, integer, invalid, maxJobAttempts, notFound, object, unavailable, versionDetails } from './bot-tournaments-model.mjs'
+import { reproduceGameInputs } from '../bot-worker/runner.mjs'
 
 const maxPageBytes = 16 * 1024 * 1024
 const maxRawPageBytes = 48 * 1024 * 1024
@@ -28,6 +29,13 @@ const listGamesQuery = `SELECT j.id,j.tournament_id,j.ordinal,j.round_number,j.m
 
 function jobBots(row) {
   return ['a','b'].map(side=>({ id:row[side+'_id'],name:row[side+'_name'],archetype:row[side+'_archetype'],versionId:row[side+'_version'] }))
+}
+
+async function frozenBotVersions(db,tournamentId,roundNumber,botIds) {
+  const {rows:versions}=await db.query(`SELECT v.*,b.name,b.archetype FROM bot_sim_round_versions rv JOIN ruleset_bot_versions v ON v.id=rv.version_id
+    JOIN ruleset_bots b ON b.id=rv.bot_id WHERE rv.tournament_id=$1 AND rv.round_number=$2 AND rv.bot_id=ANY($3::uuid[])
+    ORDER BY array_position($3::uuid[],rv.bot_id)`,[tournamentId,roundNumber,botIds])
+  return versionDetails(db,versions)
 }
 
 function publicGame(row) {
@@ -78,11 +86,9 @@ export function createBotTournamentJobs(pool,{tournament,finals}) {
       const leaseToken = randomUUID()
       const {rows:[claim]} = await db.query(`UPDATE bot_sim_jobs SET status='leased',attempt=attempt+1,worker_id=$2,lease_token=$3,
         lease_until=clock_timestamp()+($4::int*interval '1 second'),error_code=NULL WHERE id=$1 RETURNING attempt`,[job.id,workerId,leaseToken,leaseSeconds])
-      const {rows:versions} = await db.query(`SELECT v.*,b.name,b.archetype FROM bot_sim_round_versions rv JOIN ruleset_bot_versions v ON v.id=rv.version_id
-        JOIN ruleset_bots b ON b.id=rv.bot_id WHERE rv.tournament_id=$1 AND rv.round_number=$2 AND rv.bot_id=ANY($3::uuid[])
-        ORDER BY array_position($3::uuid[],rv.bot_id)`,[job.tournament_id,job.round_number,[job.bot_a,job.bot_b]])
+      const versions=await frozenBotVersions(db,job.tournament_id,job.round_number,[job.bot_a,job.bot_b])
       const {rows:prior} = await db.query('SELECT number,result,manifest FROM bot_sim_games WHERE job_id=$1 ORDER BY number',[job.id])
-      const bots = (await versionDetails(db,versions)).map(bot=>({ ...bot,id:bot.botId }))
+      const bots=versions.map(bot=>({ ...bot,id:bot.botId }))
       return { jobId:job.id,tournamentId:job.tournament_id,roundNumber:job.round_number,matchNumber:job.match_number,ordinal:job.ordinal,
         seed:job.seed,startSeat:job.start_seat,leaseToken,bestOf:job.best_of,attempt:claim.attempt,engineRevision:job.engine_revision,bots,
         games:prior.map(g=>({gameNumber:g.number,result:g.result,artifact:g.manifest})) }
@@ -178,14 +184,16 @@ export function createBotTournamentJobs(pool,{tournament,finals}) {
   async function getRoundGames(id,round,actor,{after,limit=50}={}) {
     await tournament(pool,id,actor)
     if (!integer(round,1,finals)) throw notFound('Round')
-    const existence=await pool.query('SELECT 1 FROM bot_sim_rounds WHERE tournament_id=$1 AND number=$2',[id,round])
-    if (!existence.rowCount) throw notFound('Round')
+    const {rows:[roundState]}=await pool.query('SELECT status FROM bot_sim_rounds WHERE tournament_id=$1 AND number=$2',[id,round])
+    if (!roundState) throw notFound('Round')
+    // Leased matches can publish out of ordinal order until all matches finish.
+    const cursorMode=roundState.status==='finished'?'stable':'live'
     const cursor=after && /^(\d{1,6})\.(\d{1,2})$/.exec(after)
     if ((after && !cursor) || !integer(limit,1,100)) throw invalid('Invalid replay index pagination')
     const {rows}=await pool.query(listGamesQuery+` WHERE j.tournament_id=$1 AND j.round_number=$2 AND (j.ordinal,game.number)>($3::int,$4::int)
       ORDER BY j.ordinal,game.number LIMIT $5`,[id,round,Number(cursor?.[1] ?? 0),Number(cursor?.[2] ?? 0),limit+1])
     const final=rows[limit-1]
-    return { games:rows.slice(0,limit).map(publicGame),nextCursor:rows.length>limit?`${final.ordinal}.${final.game_number}`:null }
+    return { games:rows.slice(0,limit).map(publicGame),nextCursor:rows.length>limit?`${final.ordinal}.${final.game_number}`:null,cursorMode }
   }
 
   async function findGame(id,gameId,actor) {
@@ -211,6 +219,24 @@ export function createBotTournamentJobs(pool,{tournament,finals}) {
     return {...publicGame(game),pages}
   }
 
+  async function getGameReproduction(id,gameId,actor) {
+    const game=await findGame(id,gameId,actor)
+    const {rows:[job]}=await pool.query(`SELECT j.seed,t.engine_revision,t.best_of,r.status AS round_status
+      FROM bot_sim_jobs j JOIN bot_sim_rounds r ON (r.tournament_id,r.number)=(j.tournament_id,j.round_number)
+      JOIN bot_sim_tournaments t ON t.id=j.tournament_id WHERE j.id=$1`,[game.id])
+    if (job.round_status!=='finished') throw conflict('Reproduction is available only after a round finishes successfully')
+    if (!game.manifest) throw notFound('Archived game')
+    const bots=await frozenBotVersions(pool,id,game.round_number,[game.a_id,game.b_id])
+    const {rows}=await pool.query('SELECT number,result FROM bot_sim_games WHERE job_id=$1 AND number<=$2 ORDER BY number',
+      [game.id,game.game_number])
+    const archived={seed:job.seed,startSeat:game.start_seat,bestOf:job.best_of,bots,
+      games:rows.map(row=>({gameNumber:row.number,result:row.result}))}
+    let inputs
+    try { inputs=reproduceGameInputs(archived,game.game_number) } catch { throw unavailable() }
+    return { version:1,gameId:canonicalGameId(game.id,game.game_number),engineRevision:job.engine_revision,
+      basePolicy:game.manifest.basePolicy,bots:jobBots(game),...inputs }
+  }
+
   async function getGamePage(id,gameId,actor,pageNumber,sha256) {
     const game=await findGame(id,gameId,actor)
     if (!integer(pageNumber,0,maxPages-1) || (sha256 && !shaPattern.test(sha256))) throw notFound('Replay page')
@@ -220,5 +246,5 @@ export function createBotTournamentJobs(pool,{tournament,finals}) {
     return { ...pagePublic(id,gameId,page),objectKey:page.object_key }
   }
 
-  return {claimBotTournamentJob,renewBotTournamentJob,publishBotTournamentPage,checkpointBotTournamentGame,failBotTournamentJob,getRoundGames,getGame,getGamePage}
+  return {claimBotTournamentJob,renewBotTournamentJob,publishBotTournamentPage,checkpointBotTournamentGame,failBotTournamentJob,getRoundGames,getGame,getGameReproduction,getGamePage}
 }
