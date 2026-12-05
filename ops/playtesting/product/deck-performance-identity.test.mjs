@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { archetypesFor, classifyArchetype, verifiedListArchetype } from './deck-performance-identity.mjs'
+import { archetypeColors, archetypesFor, archetypeSourceUrl, canonicalArchetype, classifyArchetype, verifiedListArchetype } from './deck-performance-identity.mjs'
 
 test('Pioneer library imports resolve tournament nicknames and color abbreviations before generic strategies', () => {
   const names = {
@@ -52,6 +52,35 @@ test('Pioneer archive classifiers resolve current tournament lists by cards even
   assert.equal(verifiedListArchetype('Modern', 'Untitled', [...core, card('Island', 44)]), null)
   assert.equal(verifiedListArchetype('Pioneer', 'Dimir Ninjas', core), null)
   assert.equal(verifiedListArchetype('Pioneer', 'Untitled', [card('Island', 60)], core), null)
+})
+
+test('Pioneer selects Waste Not explicitly and recognizes the main-deck discard engine', () => {
+  const label = 'Mono-Black Waste Not'
+  const format = 'Pioneer'
+  assert.ok(archetypesFor(format).includes(label))
+  assert.ok(!archetypesFor('Modern').includes(label))
+  assert.equal(archetypeSourceUrl(format, label), null)
+  assert.deepEqual(archetypeColors(label), ['B'])
+  for (const alias of ['Waste Not', 'waste-not', 'mono black waste not', 'mono-black-waste-not']) {
+    assert.equal(canonicalArchetype(format, alias), label)
+    assert.equal(classifyArchetype(format, alias), label)
+  }
+  for (const alias of ['Grease Fang', 'grease-fang', 'Greasefang']) {
+    assert.equal(canonicalArchetype(format, alias), 'Greasefang Parhelion')
+  }
+  assert.equal(classifyArchetype(format, 'Mono Black Control'), 'Mono Black Control')
+
+  const card = (name, amount) => ({ name, amount })
+  const waste = card('Waste Not', 3)
+  const discard = [card('Thoughtseize', 4), card('Duress', 2), card('Go Blank', 2)]
+  const support = [card('Fatal Push', 4), card('Graveyard Trespasser', 4)]
+  const main = (...cards) => [...cards, card('Swamp', 60 - cards.reduce((total, { amount }) => total + amount, 0))]
+  assert.equal(verifiedListArchetype(format, 'Anonymous list', main(waste, ...discard, ...support)), label)
+  assert.equal(classifyArchetype(format, 'Mono Black Control', main(waste, ...discard, ...support)), label)
+  assert.equal(verifiedListArchetype('Modern', 'Anonymous list', main(waste, ...discard, ...support)), null)
+  assert.equal(verifiedListArchetype(format, 'Anonymous list', main(...discard, ...support), [waste]), null)
+  assert.equal(verifiedListArchetype(format, 'Anonymous list', main(waste, discard[0], ...support), discard.slice(1)), null)
+  assert.equal(verifiedListArchetype(format, 'Anonymous list', main(card('Waste Not', 1), ...discard, ...support)), null)
 })
 
 test('all 40 Pioneer tournament labels have a distinct searchable category and miscellaneous buckets stay unknown', () => {

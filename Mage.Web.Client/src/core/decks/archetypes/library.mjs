@@ -13,7 +13,7 @@ function catalogFormat(format) {
   return Object.keys(catalog.formats).find(name => key(name) === key(label)) ?? ''
 }
 
-// A format with a canonical source (Pioneer: MTGTop8) uses only those names. Its own
+// A format with a canonical source (Pioneer: MTGTop8) uses its published catalog. Its own
 // "Other - Aggro/Control/Combo" buckets replace the generic strategy labels.
 const practice = ['Empty deck', 'Basic Lands Practice', 'Creature Practice']
 const canonicalFormats = new Set(Object.keys(catalog.canonical ?? {}))
@@ -149,6 +149,33 @@ const monoRedProwessCards = new Set([
   'Burst Lightning', 'Rending Volley', 'Unlicensed Hearse', 'Abrade', 'Reckless Impulse', 'Roiling Vortex', 'Skewer the Critics',
 ].map(key))
 
+const wasteNotDiscard = new Set([
+  "Bandit's Talent", 'Deep-Cavern Bat', 'Dreams of Steel and Oil', 'Duress', 'Go Blank', 'Hopeless Nightmare',
+  'Liliana of the Veil', 'Pilfer', 'Thoughtseize',
+].map(key))
+
+function mainCardKey(card) {
+  return key(String(typeof card === 'string' ? card : card.cardName ?? card.name).split(/\s+\/\/?\s+/)[0])
+}
+
+function hasWasteNotEngine(cards) {
+  let size = 0, wasteNot = 0, discard = 0
+  const discardNames = new Set()
+  for (const card of cards) {
+    const amount = card.amount ?? card.quantity ?? card.count ?? 1
+    if (!Number.isSafeInteger(amount) || amount < 1) return false
+    const name = mainCardKey(card)
+    size += amount
+    if (name === 'waste not') wasteNot += amount
+    if (wasteNotDiscard.has(name)) {
+      discard += amount
+      discardNames.add(name)
+    }
+  }
+  // Multiple engine copies and a density of different discard spells distinguish this from black control.
+  return size >= 60 && wasteNot >= 2 && discard >= 6 && discardNames.size >= 2
+}
+
 const creaturePracticeLists = [
   { forest: 44, 'elvish mystic': 4, 'elvish reclaimer': 4, 'gilded goose': 4, 'llanowar elves': 4 },
   { mountain: 56, 'monastery swiftspear': 4 },
@@ -175,7 +202,7 @@ export function tournamentArchetype(format, cards) {
   ]
   const packages = !format || family === 'Freeform' ? [...tournamentPackages, ...legacyPackages]
     : family === 'Pioneer' ? tournamentPackages : family === 'Legacy' ? legacyPackages : []
-  const names = new Set(cards.map(card => key(String(typeof card === 'string' ? card : card.cardName ?? card.name).split(/\s+\/\/?\s+/)[0])))
+  const names = new Set(cards.map(mainCardKey))
   const matches = packages.filter(([label, ...signature]) => signature.every(name => names.has(key(name)))
     && (label !== 'Mono-Red Prowess' || [...names].every(name => monoRedProwessCards.has(name))))
   // A narrow splash can contain the entire core of its parent archetype. Hybrid
@@ -184,6 +211,9 @@ export function tournamentArchetype(format, cards) {
     label !== other && superset.length > subset.length && subset.every(card => superset.includes(card))))
   // Package names are descriptive; report the catalog name, so two packages of one archetype agree.
   const labels = new Set(specific.map(([label]) => (tournamentPackages.some(([name]) => name === label) ? canonicalArchetype('Pioneer', label) : label)))
+  if ((family === 'Pioneer' || family === 'Freeform') && names.has('waste not') && hasWasteNotEngine(cards)) {
+    labels.add('Mono-Black Waste Not')
+  }
   return labels.size === 1 ? [...labels][0] : null
 }
 

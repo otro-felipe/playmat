@@ -11,6 +11,7 @@ The product's authenticated API controls admin access, version ownership and rou
 | BOT-WEB-05 | An admin adds an owned version while registration is sealed. Starting a full draft requires a separate, explicit confirmation, and that confirmation describes the automatic round start. |
 | BOT-WEB-07 | An observer opens a tournament imported from a local run. The catalog and tournament show its origin. Pairings use the registered bot names and the page offers a replay link for each game with an uploaded replay. Games awaiting replay upload show their status while the pairing results remain visible. |
 | BOT-WEB-08 | An observer opens a local replay link. The browser verifies and decodes the uploaded Gzip page, displays both hands and explains the selected decision. A previously shared link whose upload is pending shows that state and can retry. An invalid Gzip page follows the same error recovery as a Zstandard page. |
+| BOT-WEB-09 | The registration roster and final standings show each registered bot name with its Pioneer catalog archetype. Historical Greasefang aliases share one label, while an explicitly named Abzan or Esper variant retains its palette. Waste Not has a separate black archetype from Mono Black Control. |
 
 Component tests live in `src/app/botTournaments/BotTournaments.test.tsx`. Browser coverage for the binary worker and direct seeking lives in `e2e/private-spectator-bot-replay.spec.ts`.
 

@@ -104,6 +104,7 @@
       "Merfolk",
       "Mono Black Aggro",
       "Mono Black Control",
+      "Mono-Black Waste Not",
       "Mono Blue Aggro",
       "Mono White Control",
       "Neoform Atraxa",
@@ -1125,6 +1126,8 @@
       "Four-Color Desecrex": "Other - Control",
       "Four-Color Legends": "5c Legends Aggro",
       "Four-Color Lessons": "Jeskai Control",
+      "Grease Fang": "Greasefang Parhelion",
+      "Greasefang": "Greasefang Parhelion",
       "Golgari Food": "The Rock (Golgari Control)",
       "Golgari Midrange": "The Rock (Golgari Control)",
       "Golgari Sacrifice": "Golgari Aggro",
@@ -1184,6 +1187,7 @@
       "Mono-Black Sacrifice": "Mono Black Aggro",
       "Mono-Black Vampires": "Mono Black Aggro",
       "Mono-Black Zombies": "Mono Black Aggro",
+      "Mono Black Waste Not": "Mono-Black Waste Not",
       "Mono-Blue Aggro": "Mono Blue Aggro",
       "Mono-Blue Devotion": "Mono Blue Aggro",
       "Mono-Blue Spirits": "Mono Blue Aggro",
@@ -1250,7 +1254,7 @@
       "UW Control Nine Lives": "UW Control",
       "Uw Spirits": "Azorius Tempo / Spirit Aggro",
       "Vannifar Combo": "Other - Combo",
-      "Waste Not": "Other - Combo",
+      "Waste Not": "Mono-Black Waste Not",
       "Weenie White Cloud": "Weenie White"
     }
   },
@@ -1258,7 +1262,7 @@
     "Pioneer": {
       "source": "https://www.mtgtop8.com/format?f=PI&meta=191",
       "checked": "2026-11-24",
-      "note": "Pioneer labels are exactly the MTGTop8 archetype names. Add a name only after MTGTop8 lists it; map variants through formatAliases.Pioneer.",
+      "note": "Pioneer uses the MTGTop8 archetype names and adds Mono-Black Waste Not as a Playmat label. Map variants through formatAliases.Pioneer.",
       "mtgtop8Ids": {
         "5c Legends Aggro": 2794,
         "Abzan Aggro": 874,

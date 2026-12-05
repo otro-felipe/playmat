@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { ArrowLeft, ArrowUpRight, Bot, Clock3, Trophy } from 'lucide-react';
 import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { archetypeColors, canonicalArchetype } from '../../core/decks/archetypes/library.mjs';
 import { formatDate, registerMessages, useT } from '../i18n';
 import messages from '../i18n/en/botTournaments';
 import tournamentMessages from '../i18n/en/events';
@@ -11,7 +12,7 @@ import { Button } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
 import {
   botGameUrl, botTournamentApi, botTournamentPath, ownedBotsApi, publishedRoundPath, roundEndpoint,
-  tournamentEndpoint, tournamentUrl, type FrozenRound, type GameSummary, type OwnedBot, type RoundSummary,
+  tournamentEndpoint, tournamentUrl, type Entry, type FrozenRound, type GameSummary, type OwnedBot, type RoundSummary,
   type TournamentDetail, type TournamentSummary, type Viewer,
 } from './botTournamentApi';
 import { FrozenVersions } from './BotTournamentRules';
@@ -53,6 +54,15 @@ function TournamentStatus({ cup }: { cup: TournamentSummary }) {
     <span className={styles.status} data-status={cup.status}>{t(`botCup.status.${cup.status}`)}</span>
     {cup.source === 'local' && <span className={styles.status}>{t('botCup.source.local')}</span>}
   </>;
+}
+
+function BotIdentity({ bot }: { bot: Pick<Entry, 'name' | 'archetype'> }) {
+  const archetype = canonicalArchetype('Pioneer', bot.archetype);
+  const mark = archetypeColors(bot.archetype) === null ? archetype : bot.archetype;
+  return <span className={styles.botIdentity}>
+    <ArchetypeMark name={mark} size="sm" />
+    <span><strong>{bot.name}</strong>{archetype !== bot.name && <small>{archetype}</small>}</span>
+  </span>;
 }
 
 function CreateDraft({ close }: { close(): void }) {
@@ -156,7 +166,7 @@ function ManageRegistration({ cup }: { cup: TournamentDetail }) {
       </div>
     </div>
     {!!cup.entries.length && <ul className={styles.roster}>{cup.entries.map((entry) => <li key={entry.botId}>
-      <ArchetypeMark name={entry.archetype} size="sm" /> <strong>{entry.name}</strong> <span>{entry.archetype}</span>
+      <BotIdentity bot={entry} />
     </li>)}</ul>}
     {publishing && <BotPublisher bots={bots.data?.bots ?? []} close={() => setPublishing(false)}
       published={() => client.invalidateQueries({ queryKey: ['owned-ruleset-bots', cup.viewer?.username] })} />}
@@ -165,7 +175,7 @@ function ManageRegistration({ cup }: { cup: TournamentDetail }) {
         <label>{t('botCup.yourBot')}<select value={selected?.id ?? ''} onChange={(event) => setBotId(event.target.value)} required>
           <option value="">{t('botCup.chooseBot')}</option>
           {available.map((bot) => <option key={bot.id} value={bot.id}>
-            {bot.name} · {bot.archetype} · {t('botCup.version', { number: bot.latestVersionNumber ?? 1 })}
+            {bot.name} · {canonicalArchetype('Pioneer', bot.archetype)} · {t('botCup.version', { number: bot.latestVersionNumber ?? 1 })}
           </option>)}
         </select></label>
         <Button type="submit" busy={change.isPending} disabled={!selected}>{t('botCup.enroll')}</Button>
@@ -190,7 +200,7 @@ function FinalStandings({ standings }: { standings: TournamentDetail['standings'
       <thead><tr><th scope="col">{t('botCup.rank')}</th><th scope="col">{t('botCup.bot')}</th><th scope="col">{t('botCup.record')}</th></tr></thead>
       <tbody>{standings.map((seat) => <tr key={seat.botId}>
         <td>{seat.rank}</td>
-        <th scope="row"><ArchetypeMark name={seat.archetype} size="sm" /> {seat.name}</th>
+        <th scope="row"><BotIdentity bot={seat} /></th>
         <td>{seat.wins}–{seat.losses}–{seat.draws}</td>
       </tr>)}</tbody>
     </table>

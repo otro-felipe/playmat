@@ -201,8 +201,19 @@
   color: var(--ink-soft);
 }
 
-.roster li { display: flex; align-items: center; gap: .45rem; }
-.roster li > span:last-child { color: var(--ink-soft); }
+.botIdentity {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  overflow-wrap: anywhere;
+}
+
+.botIdentity small {
+  display: block;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  font-weight: normal;
+}
 
 .games a, .pendingGame { background: var(--mat-950); }
 .games a > .live { color: var(--sage); }

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, test, vi } from 'vitest';
 import { BotTournamentScreen, BotTournamentsScreen } from './BotTournaments';
@@ -111,6 +111,39 @@ test('[BOT-WEB-07] an imported tournament shows local pairings and replay availa
   expect(view.queryByRole('link', { name: /Game 2/i })).toBeNull();
   expect(view.queryByRole('heading', { name: 'Frozen bot versions' })).toBeNull();
   expect(fetcher.mock.calls.some(([url]) => url.endsWith('/rounds/2'))).toBe(false);
+});
+
+test('[BOT-WEB-09] registered bot names keep the catalog archetype and its explicit variant colors in the roster and standings', async () => {
+  const entries = [
+    { botId: 'a', name: 'Mechanic', archetype: 'Grease Fang', colors: ['w', 'b'] },
+    { botId: 'b', name: 'Rescue Crew', archetype: 'grease-fang', colors: ['w', 'b'] },
+    { botId: 'c', name: 'Garage', archetype: 'Greasefang', colors: ['w', 'b'] },
+    { botId: 'd', name: 'Reclaimer', archetype: 'Abzan Greasefang', colors: ['w', 'b', 'g'] },
+    { botId: 'e', name: 'Night Driver', archetype: 'Esper Greasefang', colors: ['w', 'u', 'b'] },
+    { botId: 'f', name: 'Luna', archetype: 'waste-not', colors: ['b'], label: 'Mono-Black Waste Not' },
+    { botId: 'g', name: 'The Gate', archetype: 'Mono Black Control', colors: ['b'], label: 'Mono Black Control' },
+  ];
+  const entrants = entries.map(({ botId, name, archetype }) => ({ botId, name, archetype }));
+  const standings = entrants.map((entry, rank) => ({ ...entry, rank: rank + 1, wins: 1, losses: 1, draws: 0 }));
+
+  for (const status of ['open', 'finished'] as const) {
+    const { view, fetcher } = mount('/tournaments/bots/pilot', () => ({
+      ...draft, status, viewer: status === 'open' ? draft.viewer : null, entries: entrants, standings,
+      entryCount: entrants.length, capacity: entrants.length,
+    }));
+    await view.findByRole('heading', { name: draft.name });
+    for (const { name, colors, label = 'Greasefang Parhelion' } of entries) {
+      const item = status === 'open'
+        ? view.getByText(name, { exact: true }).closest('li')
+        : view.getByRole('rowheader', { name: new RegExp(name) });
+      expect(item).toBeTruthy();
+      expect(within(item!).getByText(label, { exact: true })).toBeTruthy();
+      const gradient = item!.querySelector<HTMLElement>('[data-size="sm"]')?.style.getPropertyValue('--tint-gradient');
+      expect(gradient?.match(/--arch-[wubrg]/g)).toEqual(colors.map(color => `--arch-${color}`));
+    }
+    expect(fetcher.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
+    view.unmount();
+  }
 });
 
 test('[BOT-WEB-05] a filled draft announces what release does and requires confirmation', async () => {
