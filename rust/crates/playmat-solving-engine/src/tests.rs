@@ -2413,6 +2413,61 @@ fn colorless_production_is_visible_from_the_mana_ability_and_matchable_by_rules(
 }
 
 #[test]
+fn mana_prompt_reports_mox_colors_and_respects_the_current_spending_purpose() {
+    let db = playmat_engine::cards();
+    let mut game = Game::new(2, 0);
+    game.active = Some(0);
+    game.priority = Some(0);
+    let add = |game: &mut Game, name, zone| {
+        let id = game.create_obj(db.get(name).unwrap(), 0, Zone::Library);
+        game.move_to(id, zone);
+        id
+    };
+    let mox = add(&mut game, "Mox Amber", Zone::Battlefield);
+    let legend = add(&mut game, "Tinybones, the Pickpocket", Zone::Battlefield);
+    let qarsi = add(&mut game, "Qarsi Deceiver", Zone::Battlefield);
+    game.obj_mut(qarsi).sick = false;
+    let payment = add(&mut game, "Shadowspear", Zone::Stack);
+    game.paying_for.set(Some(payment));
+    game.paying_mana = true;
+    let query = Query::PlayMana { cost: "{1}".into(), sources: vec![mox, qarsi] };
+    let options = |game: &Game| {
+        let mut options = decision_options(game, 0, "mana", legal_answers(game, &query), None);
+        annotate_spendable_mana(game, 0, &mut options);
+        options
+    };
+    let serialized = |game:&Game| serde_json::to_value(options(game)).unwrap();
+    let initial = serialized(&game);
+    assert_eq!(initial[0]["battlefield"]["produces"], json!(["W", "U", "B", "R", "G"]));
+    assert_eq!(initial[0]["spendable_mana"], json!(["B"]));
+    assert_eq!(initial[1]["spendable_mana"], json!([]), "a clickable restricted source cannot fund this spell");
+    assert!(initial[2].get("spendable_mana").is_none());
+
+    let greed: ruleset::Rule = serde_json::from_value(rule("mox-for-white", "mana", 10,
+        json!({"has_option":{"card":"Mox Amber","spendable_mana_all":["W"]}}),
+        json!({"type":"choose","spendable_mana_all":["W"]}))).unwrap();
+    greed.response.validate().unwrap();
+    let view = Observation::current(&game, 0, 0, 0, false, Some(&query),
+        &BTreeMap::new(), &BTreeMap::new(), None);
+    assert!(!greed.when.matches(&view, &options(&game)));
+
+    let greasefang = add(&mut game, "Greasefang, Okiba Boss", Zone::Battlefield);
+    assert_eq!(serialized(&game)[0]["spendable_mana"], json!(["W", "B"]));
+    assert!(greed.when.matches(&view, &options(&game)));
+    assert_eq!(greed.response.select(&options(&game), "mana").unwrap().answer, Answer::Obj(mox));
+    let face_down = add(&mut game, "Ainok Survivalist", Zone::Stack);
+    game.obj_mut(face_down).face_down = true;
+    game.paying_for.set(Some(face_down));
+    assert_eq!(serialized(&game)[1]["spendable_mana"], json!(["C"]));
+
+    game.move_to(legend, Zone::Graveyard);
+    game.move_to(greasefang, Zone::Graveyard);
+    assert_eq!(serialized(&game)[0]["spendable_mana"], json!([]));
+    game.paying_mana = false;
+    assert!(serialized(&game)[0].get("spendable_mana").is_none());
+}
+
+#[test]
 fn teferi_can_choose_two_distinct_copies_without_a_repeat_guard_or_stop_after_one() {
     let teferi = "Teferi, Hero of Dominaria";
     let loyalty = playmat_engine::cards().get(teferi).unwrap().abilities.iter().position(|ability| {

@@ -7,6 +7,8 @@ use playmat_engine::state::{
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
+pub const MANA_SYMBOLS: [&str; 6] = ["W", "U", "B", "R", "G", "C"];
+
 pub fn relative(seat: Seat, other: Seat) -> &'static str {
     if seat == other {
         "self"
@@ -280,7 +282,7 @@ impl PublicCard {
                 *produced |= amount > 0;
             }
         }
-        let produces = ["W", "U", "B", "R", "G", "C"].into_iter().zip(nominal)
+        let produces = MANA_SYMBOLS.into_iter().zip(nominal)
             .filter_map(|(symbol, produced)| produced.then(|| symbol.to_string()))
             .collect();
         Self {
@@ -653,6 +655,8 @@ pub struct OptionView {
     pub mana_affordable: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mana_affordable_without_reduction: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spendable_mana: Option<Vec<&'static str>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub additional_costs: Vec<ResourceCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -688,6 +692,7 @@ impl OptionView {
             mode: None,
             mana_affordable: None,
             mana_affordable_without_reduction: None,
+            spendable_mana: None,
             additional_costs: Vec::new(),
             choice_cost: None,
             ability_text: None,

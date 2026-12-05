@@ -9874,6 +9874,28 @@ fn payment_abilities(game: &Game, seat: Seat) -> Vec<(ObjId, ManaAbilities)> {
     abilities
 }
 
+/// Direct mana types a source can make for the current payment purpose, with spending restrictions applied.
+/// The unpaid symbols still determine whether one of those types can reduce the remaining cost.
+pub fn spendable_mana_types(game: &Game, seat: Seat) -> Option<Vec<(ObjId, [bool; 6])>> {
+    if !game.paying_mana || game.priority != Some(seat) || game.paying_for.get() == Some(ANY_SPELL) {
+        return None;
+    }
+    Some(mana_sources_with_kinds(game, seat).into_iter().map(|(source, abilities)| {
+        let mut types = [false; 6];
+        for (index, mana, _) in abilities {
+            if matches!(conditional_def(game, source, index), Some(AbilityDef::ConditionalManaAbility { .. }))
+                && !conditional_usable(game, seat, source, index)
+            {
+                continue;
+            }
+            for (produced, amount) in types.iter_mut().zip(mana.colored.into_iter().chain([mana.colorless])) {
+                *produced |= amount > 0;
+            }
+        }
+        (source, types)
+    }).collect())
+}
+
 fn pay_mana_from(game: &mut Game, d: &mut dyn Decider, seat: Seat, cost: &ManaCost) -> bool {
     let mut unpaid = cost.clone();
     let Some(life) = ask_phyrexian(game, d, seat, &mut unpaid) else { return false };

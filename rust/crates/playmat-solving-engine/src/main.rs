@@ -376,6 +376,9 @@ impl GamePlayer<'_> {
         let (view, _) = self.view(game, seat, query.is_none(), query);
         let references = Some(&self.combat_references);
         let mut options = decision_options(game, seat, decision, answers, references);
+        if matches!(query, Some(Query::PlayMana { .. })) {
+            annotate_spendable_mana(game, seat, &mut options);
+        }
         let legacy_parity_options = (matches!(query, Some(Query::YesNo { .. }))
             && game.mana_value_parity_chooser == Some(seat)).then(|| options.clone());
         let decision = if legacy_parity_options.is_some() {
@@ -786,6 +789,19 @@ fn guard_response(
         _ => None,
     };
     repeats.guard_in_scope(seat, query, scope, chosen.clone(), options)
+}
+
+fn annotate_spendable_mana(game: &Game, seat: Seat, options: &mut [OptionView]) {
+    if !options.iter().any(|option| option.card.is_some()) {
+        return;
+    }
+    let Some(sources) = rules::spendable_mana_types(game, seat) else { return };
+    for option in options.iter_mut().filter(|option| option.card.is_some()) {
+        let Answer::Obj(source) = option.answer else { continue };
+        let types = sources.iter().find(|(id, _)| *id == source).map_or([false; 6], |(_, types)| *types);
+        option.spendable_mana = Some(observation::MANA_SYMBOLS.into_iter().zip(types)
+            .filter_map(|(symbol, allowed)| allowed.then_some(symbol)).collect());
+    }
 }
 
 fn decision_options(

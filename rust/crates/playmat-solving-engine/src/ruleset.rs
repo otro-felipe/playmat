@@ -701,6 +701,7 @@ pub struct Selector {
     mode: Option<ModeFilter>,
     mana_affordable: Option<bool>,
     mana_affordable_without_reduction: Option<bool>,
+    spendable_mana_all: Option<Vec<String>>,
     additional_cost: Option<ResourceFilter>,
     choice_cost: Option<ResourceFilter>,
     card_type: Option<String>,
@@ -721,6 +722,9 @@ impl Selector {
             && self.mode.as_ref().is_none_or(|filter| option.mode.as_ref().is_some_and(|mode| filter.matches(mode)))
             && self.mana_affordable.is_none_or(|value| option.mana_affordable == Some(value))
             && self.mana_affordable_without_reduction.is_none_or(|value| option.mana_affordable_without_reduction == Some(value))
+            && self.spendable_mana_all.as_ref().is_none_or(|required| {
+                option.spendable_mana.as_ref().is_some_and(|types| required.iter().all(|symbol| types.contains(&symbol.as_str())))
+            })
             && self.additional_cost.as_ref().is_none_or(|filter| option.additional_costs.iter().any(|cost| filter.matches(cost)))
             && self.choice_cost.as_ref().is_none_or(|filter| option.choice_cost.as_ref().is_some_and(|cost| filter.matches(cost)))
             && self.card_type.as_ref().is_none_or(|card_type| {
@@ -781,6 +785,7 @@ pub struct Response {
     mode: Option<ModeFilter>,
     mana_affordable: Option<bool>,
     mana_affordable_without_reduction: Option<bool>,
+    spendable_mana_all: Option<Vec<String>>,
     additional_cost: Option<ResourceFilter>,
     choice_cost: Option<ResourceFilter>,
     card_type: Option<String>,
@@ -827,6 +832,7 @@ impl Response {
             && self.mode.is_none()
             && self.mana_affordable.is_none()
             && self.mana_affordable_without_reduction.is_none()
+            && self.spendable_mana_all.is_none()
             && self.additional_cost.is_none()
             && self.choice_cost.is_none()
             && self.card_type.is_none()
@@ -868,6 +874,7 @@ impl Response {
             mode: self.mode.clone(),
             mana_affordable: self.mana_affordable,
             mana_affordable_without_reduction: self.mana_affordable_without_reduction,
+            spendable_mana_all: self.spendable_mana_all.clone(),
             additional_cost: self.additional_cost.clone(),
             choice_cost: self.choice_cost.clone(),
             card_type: self.card_type.clone(),
