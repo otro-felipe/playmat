@@ -416,6 +416,7 @@ fn a_ruleset_can_distinguish_combat_targets_and_track_blockers() {
         object.face_up = Some(hidden_card);
         object.blocking = vec![direct, planeswalker_attacker];
     }
+    game.obj_mut(planeswalker).add_counters("loyalty", 4);
     let incarnation = game.obj(planeswalker).zcc;
     game.obj_mut(direct).attacking = Some(0);
     game.obj_mut(planeswalker_attacker).attacking = Some(0);
@@ -452,6 +453,9 @@ fn a_ruleset_can_distinguish_combat_targets_and_track_blockers() {
     assert_eq!(direct["combat"]["defender"], json!({"type":"player","player":"self"}));
     assert_eq!(other["combat"]["defender"]["type"], "permanent");
     assert_eq!(other["combat"]["defender"]["permanent"]["card"], "Karn, Scion of Urza");
+    assert_eq!(other["combat"]["defender"]["permanent"]["loyalty"], 4);
+    let defender = OptionView::new(&game, 1, "target", 0, Answer::Obj(planeswalker), combat);
+    assert_eq!(serde_json::to_value(defender).unwrap()["battlefield"]["loyalty"], 4);
     assert_eq!(other["combat"]["defender"]["player"], "self");
     assert_eq!(direct["combat"]["blocked_by"].as_array().unwrap().len(), 2);
     let hidden_blocker = &direct["combat"]["blocked_by"][1];
@@ -461,6 +465,9 @@ fn a_ruleset_can_distinguish_combat_targets_and_track_blockers() {
     let observation = |seat| Observation::current(&game, seat, 0, 0, false, Some(&query),
         &BTreeMap::new(), &BTreeMap::new(), combat);
     let opposite = serde_json::to_value(observation(1)).unwrap();
+    let board_walker = opposite["battlefield"].as_array().unwrap().iter()
+        .find(|permanent| permanent["card"] == "Karn, Scion of Urza").unwrap();
+    assert_eq!(board_walker["loyalty"], 4);
     let opposite = opposite["battlefield"].as_array().unwrap().iter()
         .find(|permanent| permanent["permanent_id"] == other["permanent_id"])
         .expect("both public views use the same replay reference");
@@ -1793,4 +1800,106 @@ fn omen_scry_exposes_exactly_the_offered_cards_to_the_choosing_seat() {
             assert_eq!(game.player(viewer).library, vec![own[0], own[2]]);
         }
     }
+}
+
+#[test]
+fn priority_shows_fatal_pushs_automatic_target_to_both_seats() {
+    use playmat_engine::decide::Passer;
+
+    struct TargetProbe {
+        push: ObjId,
+        announced: bool,
+        saw: [bool; 2],
+    }
+
+    impl Decider for TargetProbe {
+        fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+            match query {
+                Query::Priority { playable } if seat == 0 && !self.announced && playable.contains(&self.push) => {
+                    self.announced = true;
+                    Answer::Obj(self.push)
+                }
+                Query::Priority { .. } if game.stack.last().is_some_and(|item| item.card == self.push) => {
+                    let visible = serde_json::to_value(Observation::current(game, seat, 0, 0, false, Some(query),
+                        &BTreeMap::new(), &BTreeMap::new(), None)).unwrap();
+                    assert_eq!(visible["stack"][0]["card"], "Fatal Push");
+                    assert_eq!(visible["stack"][0]["targets"], json!([
+                        {"type":"card", "card":"Monastery Swiftspear", "zone":"battlefield",
+                            "controller":if seat == 0 { "opponent" } else { "self" }}
+                    ]));
+                    self.saw[seat] = true;
+                    Answer::Bool(false)
+                }
+                Query::PlayMana { sources, .. } => Answer::Obj(sources[0]),
+                Query::Target { .. } => panic!("the only eligible opposing creature is chosen automatically"),
+                _ => Passer.answer(game, seat, query),
+            }
+        }
+
+        fn stop_after(&mut self, _game: &Game, _step: Step) -> bool {
+            true
+        }
+    }
+
+    let db = playmat_engine::cards();
+    let mut game = Game::new(2, 0);
+    game.turn = 1;
+    game.active = Some(0);
+    game.step = Some(Step::PrecombatMain);
+    let push = game.create_obj(db.get("Fatal Push").unwrap(), 0, Zone::Library);
+    game.move_to(push, Zone::Hand);
+    for (name, seat) in [("Swamp", 0), ("Monastery Swiftspear", 1)] {
+        let obj = game.create_obj(db.get(name).unwrap(), seat, Zone::Library);
+        playmat_engine::rules::put_onto_battlefield(&mut game, &mut Passer, obj, seat);
+    }
+    let mut probe = TargetProbe { push, announced: false, saw: [false; 2] };
+    playmat_engine::rules::play_from_priority(&mut game, &mut probe, 2);
+    assert_eq!(probe.saw, [true, true]);
+}
+
+#[test]
+fn stack_evidence_never_discloses_hidden_or_stale_target_identities() {
+    use playmat_engine::card::FaceDown;
+    use playmat_engine::state::{StackItem, Target};
+    use std::sync::Arc;
+
+    let db = playmat_engine::cards();
+    let mut game = Game::new(2, 0);
+    let spell = game.create_obj(db.get("Fatal Push").unwrap(), 0, Zone::Stack);
+    let hand = game.create_obj(db.get("Swamp").unwrap(), 0, Zone::Hand);
+    let private = db.get("Monastery Swiftspear").unwrap();
+    let face_down = game.create_obj(Arc::new(private.face_down(FaceDown::Manifest)), 0, Zone::Library);
+    game.move_to(face_down, Zone::Battlefield);
+    let anonymous = game.obj_mut(face_down);
+    anonymous.face_down = true;
+    anonymous.face_up = Some(private);
+    let stale = game.create_obj(db.get("Island").unwrap(), 0, Zone::Library);
+    game.move_to(stale, Zone::Battlefield);
+    let earlier = game.obj(stale).zcc;
+    game.move_to(stale, Zone::Graveyard);
+    let mut item = StackItem::spell(spell, 0);
+    item.targets = vec![vec![Target::Obj(hand), Target::Obj(face_down), Target::Obj(stale), Target::Player(1)]];
+    item.target_zcc = vec![vec![game.obj(hand).zcc, game.obj(face_down).zcc, earlier, 0]];
+    Arc::make_mut(&mut game.stack).push(item);
+
+    let later = serde_json::to_value(Observation::current(&game, 1, 0, 0, false, None,
+        &BTreeMap::new(), &BTreeMap::new(), None)).unwrap();
+    let public = &later["stack"][0]["targets"];
+    assert_eq!(public, &json!([
+        {"type":"card", "zone":"battlefield", "controller":"opponent"},
+        {"type":"player", "player":"self"},
+    ]));
+}
+
+#[test]
+fn mana_source_label_describes_unambiguous_basic_payment() {
+    let db = playmat_engine::cards();
+    let mut game = Game::new(2, 0);
+    let source = game.create_obj(db.get("Swamp").unwrap(), 0, Zone::Library);
+    game.move_to(source, Zone::Battlefield);
+    let payment = OptionView::new(&game, 0, "mana", 0, Answer::Obj(source), None);
+    let public = serde_json::to_value(payment).unwrap();
+    assert_eq!(public["ability_text"], "{T}: Add {B}.");
+    let other = OptionView::new(&game, 0, "priority", 0, Answer::Obj(source), None);
+    assert!(serde_json::to_value(other).unwrap().get("ability_text").is_none());
 }

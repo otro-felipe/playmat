@@ -263,3 +263,21 @@ test('a replay describes the selected tier and preserves the payment evidence', 
   assert.deepEqual(replay.chosen, chosen)
   assert.equal(replay.options[1].mode.mana_affordable, false)
 })
+
+test('the public replay metadata retains selected stack targets without hidden rows', async () => {
+  let recorded
+  const target = {type: 'card', card: 'Monastery Swiftspear', zone: 'battlefield', controller: 'opponent'}
+  const stack = [{card: 'Fatal Push', kind: 'spell', zone: 'stack', controller: 'self', targets: [
+    target, {type: 'card', card: 'HIDDEN_LIBRARY', zone: 'library', controller: 'opponent'},
+  ], secret: 'HIDDEN_STACK'}]
+  await collectReplay([
+    frame(0, 'opening'), {native_decision: {...decision, id: 1, observation: {stack, own_hand: ['HIDDEN_HAND'], announcing_x: true},
+      options: [{type: 'number', value: 2, mana_affordable: true, mana_affordable_without_reduction: false}]}},
+    frame(1, 'decision', 1), frame(2, 'final'), {status: 'complete', decision_count: 1},
+  ], {bots, async savePage(_n, _m, bytes) { recorded = JSON.parse(zstdDecompressSync(bytes)) }})
+  const context = recorded.events[1].decision.context
+  assert.deepEqual(context.stack, [{card: 'Fatal Push', kind: 'spell', controller: 'self', targets: [target]}])
+  assert.equal(context.announcing_x, true)
+  assert.equal(recorded.events[1].decision.options[0].mana_affordable_without_reduction, false)
+  assert.doesNotMatch(JSON.stringify(context), /HIDDEN_/)
+})

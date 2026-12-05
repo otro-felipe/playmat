@@ -18,10 +18,32 @@ function choiceLabel(choice = {}) {
     ?? '—'
 }
 
+
+const targetZones = new Set(['battlefield', 'graveyard', 'stack', 'exile', 'command'])
+const seats = new Set(['self', 'opponent'])
+
+function publicStackTargets(stack) {
+  if (!Array.isArray(stack)) return []
+  return stack.flatMap(item => {
+    if (item?.zone !== 'stack' || !Array.isArray(item.targets)) return []
+    const targets = item.targets.flatMap(target => {
+      if (target?.type === 'player' && seats.has(target.player)) return [{type: 'player', player: target.player}]
+      if (target?.type !== 'card' || !targetZones.has(target.zone) || !seats.has(target.controller)) return []
+      const named = typeof target.card === 'string' && !target.face_down && !target.exiled_face_down
+      return [{type: 'card', zone: target.zone, controller: target.controller, ...(named && {card: target.card})}]
+    })
+    const card = typeof item.card === 'string' ? item.card : null
+    const controller = seats.has(item.controller) ? item.controller : undefined
+    const kind = ['spell', 'ability'].includes(item.kind) ? item.kind : undefined
+    return targets.length ? [{card, controller, kind, targets}] : []
+  })
+}
+
 function explainDecision(decision, bots, players) {
   const { chosen, options, seat, observation } = decision
   const bot = bots[seat]
   const rule = bot.rules.get(decision.rule_id)
+  const stack = publicStackTargets(observation.stack)
   const provenance = decision.guarded ? 'guard' : decision.overridden ? 'override'
     : decision.rule_id ? 'rule' : decision.fallback ? 'base_policy' : 'engine'
   return {
@@ -36,10 +58,11 @@ function explainDecision(decision, bots, players) {
     },
     chosen, options, excluded: decision.excluded_by ?? [],
     context: {
+      ...(stack.length && {stack}),
       turn: decision.turn, step: decision.step, guarded: decision.guarded, overridden: decision.overridden,
       ...Object.fromEntries([
         'source_card', 'your_turn', 'on_play', 'own_life', 'opponent_life', 'own_mana_pool',
-        'opponent_hand_count', 'lands_in_hand', 'mulligans', 'revolt', 'remaining_mana_cost', 'enter_untapped_life', 'choice_context',
+        'opponent_hand_count', 'lands_in_hand', 'mulligans', 'revolt', 'remaining_mana_cost', 'enter_untapped_life', 'choice_context', 'announcing_x',
       ].filter(key => Object.hasOwn(observation, key)).map(key => [key, observation[key]])),
     },
     opponent_profile: {

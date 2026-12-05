@@ -1,6 +1,6 @@
 use playmat_engine::card::{AbilityDef, CardDef, CardType};
 use playmat_engine::decide::{Answer, Query};
-use playmat_engine::state::{Game, ObjId, ResourceCost, ResourceReason, ResourceStage, Seat, StackItem, Step, Zone};
+use playmat_engine::state::{Game, ObjId, ResourceCost, ResourceReason, ResourceStage, Seat, StackItem, Step, Target, Zone};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
@@ -63,6 +63,15 @@ fn has_prowess(game: &Game, id: ObjId) -> bool {
         || game.granted_abilities(id).iter().any(effective_prowess)
 }
 
+fn public_loyalty(game: &Game, id: ObjId) -> Option<i32> {
+    let object = game.obj(id);
+    if object.zone != Zone::Battlefield || object.phased_out {
+        return None;
+    }
+    let loyalty = object.counter("loyalty");
+    (loyalty > 0 || !object.face_down && game.has_type(id, CardType::Planeswalker)).then_some(loyalty)
+}
+
 /// Allocate references in public battlefield order, independent of raw IDs allocated in hidden zones.
 #[derive(Default)]
 pub struct CombatReferences {
@@ -99,6 +108,7 @@ impl CombatReferences {
             permanent_id: self.id(game, id)?,
             card: visible_name(game, seat, id).map(str::to_string),
             controller: relative(seat, game.obj(id).controller),
+            loyalty: public_loyalty(game, id),
         })
     }
 
@@ -149,6 +159,8 @@ pub struct CombatPermanent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub card: Option<String>,
     pub controller: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loyalty: Option<i32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -173,6 +185,44 @@ pub struct CombatRoles {
     pub blocked_by: Vec<CombatPermanent>,
 }
 
+/// A target the player can identify publicly from the spell or ability already on the stack.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum PublicTarget {
+    Player { player: &'static str },
+    Card {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        card: Option<String>,
+        zone: &'static str,
+        controller: &'static str,
+    },
+}
+
+impl PublicTarget {
+    fn visible(game: &Game, seat: Seat, target: Target, zcc: Option<u32>) -> Option<Self> {
+        match target {
+            Target::Player(player) => Some(Self::Player { player: relative(seat, player) }),
+            Target::Obj(id) => {
+                let object = game.obj(id);
+                if zcc != Some(object.zcc) || object.phased_out {
+                    return None;
+                }
+                let concealed = object.face_down || object.exiled_face_down;
+                match object.zone {
+                    Zone::Battlefield | Zone::Stack => {},
+                    Zone::Graveyard | Zone::Exile | Zone::Command if !concealed => {},
+                    _ => return None,
+                }
+                Some(Self::Card {
+                    card: (!concealed).then(|| object.name().to_string()),
+                    zone: zone_name(object.zone),
+                    controller: relative(seat, object.controller),
+                })
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct PublicCard {
     pub card: Option<String>,
@@ -193,6 +243,10 @@ pub struct PublicCard {
     pub power: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub toughness: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loyalty: Option<i32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<PublicTarget>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keywords: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -244,6 +298,8 @@ impl PublicCard {
             mana_value: def.map(CardDef::mana_value),
             power: None,
             toughness: None,
+            loyalty: None,
+            targets: Vec::new(),
             keywords: Vec::new(),
             permanent_id: None,
             combat: None,
@@ -266,6 +322,7 @@ impl PublicCard {
         );
         if object.zone == Zone::Battlefield {
             public.token = Some(object.token);
+            public.loyalty = public_loyalty(game, id);
             public.ward_costs = playmat_engine::rules::ward_costs(game, id);
             public.ward = Some(!public.ward_costs.is_empty());
         }
@@ -314,6 +371,12 @@ impl PublicCard {
             Some(if mana_value.is_some() { "spell" } else { "ability" }),
         );
         public.mana_value = if characteristics_visible { mana_value } else { None };
+        public.targets = item.targets.iter().enumerate().flat_map(|(group, targets)| {
+            targets.iter().enumerate().filter_map(move |(index, &target)| {
+                let zcc = item.target_zcc.get(group).and_then(|counts| counts.get(index)).copied();
+                PublicTarget::visible(game, seat, target, zcc)
+            })
+        }).collect();
         public
     }
 }
@@ -548,6 +611,8 @@ pub struct OptionView {
     pub additional_costs: Vec<ResourceCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choice_cost: Option<ResourceCost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ability_text: Option<String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub hand: Option<HandCardView>,
     #[serde(skip)]
@@ -577,6 +642,7 @@ impl OptionView {
             mana_affordable: None,
             additional_costs: Vec::new(),
             choice_cost: None,
+            ability_text: None,
             hand: None,
             answer,
         };
@@ -606,8 +672,20 @@ impl OptionView {
                 }
                 choice.kind = if let Answer::Ability(_, index) = choice.answer {
                     choice.index = Some(index);
+                    if choice.card.is_some() && object.def.abilities.get(index).is_some() {
+                        choice.ability_text = playmat_engine::view::ability_text(game, *id, index);
+                    }
                     "ability"
                 } else {
+                    if decision == "mana" && choice.card.is_some() {
+                        let mut sources = object.def.abilities.iter().enumerate()
+                            .filter(|(_, ability)| ability.mana().is_some());
+                        if let (Some((index, _)), None) = (sources.next(), sources.next()) {
+                            if !game.granted_abilities(*id).iter().any(|ability| ability.mana().is_some()) {
+                                choice.ability_text = playmat_engine::view::ability_text(game, *id, index);
+                            }
+                        }
+                    }
                     "card"
                 };
             }

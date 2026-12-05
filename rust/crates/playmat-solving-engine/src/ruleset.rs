@@ -849,7 +849,7 @@ mod tests {
             card: None, controller: "opponent", zone: "battlefield", kind: None,
             types: vec!["creature".to_string()], produces: Vec::new(), tapped: None,
             token: None, ward: None, ward_costs: Vec::new(),
-            mana_value: None, power: None, toughness: None, keywords: Vec::new(),
+            mana_value: None, power: None, toughness: None, loyalty: None, targets: Vec::new(), keywords: Vec::new(),
             permanent_id: None, combat: None,
         };
         for (value, expected) in [

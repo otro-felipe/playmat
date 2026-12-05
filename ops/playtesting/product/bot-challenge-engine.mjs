@@ -12,8 +12,8 @@ const playerFields = ['playerId','name','controlled','isHuman','life','counters'
   'designationNames','helperCards','passedTurn','passedUntilEndOfTurn','passedUntilNextMain','passedUntilStackResolved',
   'passedAllTurns','passedUntilEndStepBeforeMyTurn','monarch','initiative']
 const contextFields = ['step','your_turn','on_play','mulligans','own_hand','own_life','opponent_life','opponent_hand_count',
-  'own_mana_pool','remaining_mana_cost','source_card','enter_untapped_life','revolt','opponent_archetype','archetype_basis','choice_context']
-const optionFields = ['id','type','card','player','zone','controller','index','value','battlefield','mode','choice_cost','additional_costs','card_types','legendary',
+  'own_mana_pool','remaining_mana_cost','source_card','enter_untapped_life','revolt','opponent_archetype','archetype_basis','choice_context','announcing_x']
+const optionFields = ['id','type','card','player','zone','controller','index','value','battlefield','mode','ability_text','mana_affordable','mana_affordable_without_reduction','choice_cost','additional_costs','card_types','legendary',
   'same_name_on_battlefield','same_name_on_battlefield_targeted_by_opponent']
 const select = (data,fields) => Object.fromEntries(fields.filter(key=>Object.hasOwn(data,key)).map(key=>[key,data[key]]))
 const unavailable = () => new ProductError(503,'The challenge engine is unavailable')

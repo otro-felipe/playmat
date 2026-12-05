@@ -300,6 +300,27 @@ fn face_down_exiles(game: &Game, seat: Seat, v: &mut Value) {
 }
 
 /// What the priority player can play now, per object: each ability's reference and its text, in the client's groups
+/// The same ability label shown by Playmat for a known ability index.
+pub fn ability_text(game: &Game, id: ObjId, k: usize) -> Option<String> {
+    let o = game.obj(id);
+    // its card's text at its index, unless effects changed its abilities: then its own
+    let changed = printed(&o.def.name).is_some_and(|p| p.abilities.get(k) != o.def.abilities.get(k));
+    let card_text = ability_rules(game, id).and_then(|r| r.get(k).cloned()).filter(|t| !t.is_empty());
+    let own_text = o
+        .def
+        .abilities
+        .get(k)
+        .and_then(|a| {
+            a.triggered()
+                .map(|t| t.0.to_string())
+                .or_else(|| a.activated().map(|t| t.0.to_string()))
+                .filter(|t| !t.is_empty())
+                .or_else(|| ability_rule(a))
+        })
+        .filter(|t| !t.is_empty());
+    if changed { own_text.or(card_text) } else { card_text.or(own_text) }
+}
+
 /// (`PlayerImpl.getPlayableObjects`, `PlayableObjectStats`)
 fn can_play_objects(game: &Game, seat: Seat) -> Value {
     use crate::rules::PlayKind;
@@ -307,22 +328,7 @@ fn can_play_objects(game: &Game, seat: Seat) -> Value {
     for (id, k, kind, face) in crate::rules::playable_abilities(game, seat) {
         let o = game.obj(id);
         let r = reference(game, id);
-        // its card's text at its index, unless effects changed its abilities: then its own
-        let changed = printed(&o.def.name).is_some_and(|p| p.abilities.get(k) != o.def.abilities.get(k));
-        let card_text = ability_rules(game, id).and_then(|r| r.get(k).cloned()).filter(|t| !t.is_empty());
-        let own_text = o
-            .def
-            .abilities
-            .get(k)
-            .and_then(|a| {
-                a.triggered()
-                    .map(|t| t.0.to_string())
-                    .or_else(|| a.activated().map(|t| t.0.to_string()))
-                    .filter(|t| !t.is_empty())
-                    .or_else(|| ability_rule(a))
-            })
-            .filter(|t| !t.is_empty());
-        let text = if changed { own_text.or(card_text) } else { card_text.or(own_text) };
+        let text = ability_text(game, id, k);
         let name = match face {
             Some(1) => o.def.back.as_ref().map_or(&o.def.name, |b| &b.name),
             _ => &o.def.name,
