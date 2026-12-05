@@ -389,6 +389,23 @@ fn choose_ability(game: &Game, _seat: Seat, source: ObjId, abilities: &[usize]) 
 
 /// Cards from the seat's own hand go least valuable first (discards); other cards most valuable first.
 fn cards(game: &Game, seat: Seat, objs: &[ObjId], required: bool) -> Answer {
+    if let Some(payment) = game.creature_power_payment {
+        if payment.remaining > 0 {
+            if let Some((creature, _)) = objs
+                .iter()
+                .copied()
+                .map(|creature| (creature, payment.contribution(game, creature)))
+                .filter(|(_, power)| *power > 0)
+                .min_by_key(|(_, power)| {
+                    let sufficient = *power >= payment.remaining;
+                    (!sufficient, if sufficient { *power } else { -*power })
+                })
+            {
+                return Answer::Obj(creature);
+            }
+        }
+        return Answer::Bool(false);
+    }
     let own_hand = objs.iter().all(|o| game.obj(*o).zone == Zone::Hand && game.obj(*o).owner == seat);
     if !required && own_hand {
         return Answer::Bool(false);

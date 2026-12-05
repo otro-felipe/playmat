@@ -667,6 +667,20 @@ pub struct RevealedHandChoice {
     pub chosen: Vec<ObjId>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreaturePowerPaymentKind {
+    Crew,
+    Saddle,
+}
+
+/// The permanent being crewed or saddled, and the power still owed at this card choice.
+#[derive(Clone, Copy, Debug)]
+pub struct CreaturePowerPayment {
+    pub source: ObjId,
+    pub kind: CreaturePowerPaymentKind,
+    pub remaining: i32,
+}
+
 /// Cards a player looked at while an object resolves (`GameState.lookedAt`, `Player.lookAtCards`): who looked, the
 /// source and its zone change count (in the title unless `bare`: Mishra's Bauble's is its id name alone), the cards
 #[derive(Clone, Debug)]
@@ -1143,6 +1157,7 @@ pub struct Game {
     /// (Java's `possibleTargets`).
     pub searching: Option<(Vec<ObjId>, Vec<ObjId>)>,
     pub revealed_hand_choice: Option<RevealedHandChoice>,
+    pub creature_power_payment: Option<CreaturePowerPayment>,
     pub loop_stack: usize,
     pub loop_lives: Option<Vec<i32>>,
     pub loop_count: u32,
@@ -1643,6 +1658,7 @@ impl Game {
             paying_mana: false,
             searching: None,
             revealed_hand_choice: None,
+            creature_power_payment: None,
             loop_stack: 0,
             loop_lives: None,
             loop_count: 0,

@@ -14,3 +14,9 @@ A face-down battlefield candidate has the characteristics publicly visible on th
 | BOT-OBS-AC-002 | `bot_obs_ac_002_option_metadata_preserves_hidden_zones_and_face_down_identity` in `rust/crates/playmat-solving-engine/src/tests.rs` |
 
 The underlying case came from the first Pioneer practice round, game `b36dd0ad-d818-4273-9388-f436d361a77b-g1`, decision 385.
+
+## BOT-AC-008 — The quick policy pays the remaining crew or saddle power
+
+The engine supplies the effective power still owed when asking a seat to select creatures for Crew or Saddle. The quick policy ends the selection once the cost is covered. It prefers a single available creature with the smallest sufficient contribution and considers effective power and toughness-based replacements. A human decision can continue tapping eligible creatures after reaching the required power.
+
+The integrated tests in `rust/crates/playmat-ai/tests/policies.rs` drive activation and resolution. They check `quick_crews_parhelion_with_greasefang_and_leaves_other_creatures_untapped`, `quick_crews_chariot_until_two_of_four_two_power_creatures_are_tapped`, `quick_counts_the_toughness_of_a_creature_that_crews_with_toughness`, `quick_saddles_fortune_without_tapping_extra_creatures` and `a_player_can_tap_more_creatures_after_meeting_the_crew_cost`.

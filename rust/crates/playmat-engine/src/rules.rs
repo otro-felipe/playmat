@@ -9,8 +9,8 @@ use crate::card::{
 use crate::decide::{Answer, Decider, Query};
 use crate::log;
 use crate::state::{
-    Boost, Delayed, EventKind, Game, GameEvent, Grant, ObjId, Requirement, RequirementKind, RevealedHandChoice, Seat,
-    StackItem, Step, Target, TriggerCause, Zone,
+    Boost, CreaturePowerPayment, CreaturePowerPaymentKind, Delayed, EventKind, Game, GameEvent, Grant, ObjId,
+    Requirement, RequirementKind, RevealedHandChoice, Seat, StackItem, Step, Target, TriggerCause, Zone,
 };
 use std::sync::Arc;
 
@@ -7787,20 +7787,15 @@ fn pay_cost(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, c: &Cos
         CostDef::CrewCost { value } | CostDef::SaddleCost { value } => {
             let saddle = matches!(c, CostDef::SaddleCost { .. });
             let possible = crew_candidates(game, seat, id);
-            let Some(mut chosen) = choose_cards(game, d, seat, &possible, &possible, 0, usize::MAX, "tap") else {
+            let payment = CreaturePowerPayment {
+                source: id,
+                remaining: *value,
+                kind: if saddle { CreaturePowerPaymentKind::Saddle } else { CreaturePowerPaymentKind::Crew },
+            };
+            let Some(chosen) = choose_cards_rounds_with_payment(game, d, seat, &possible, 0, usize::MAX, Some(payment))
+            else {
                 return false;
             };
-            // `TargetImpl.choose`: a round that ended with Done after choosing something asks again
-            while !chosen.is_empty() && chosen.len() < possible.len() {
-                let left: Vec<ObjId> = possible.iter().copied().filter(|c| !chosen.contains(c)).collect();
-                let Some(more) = choose_cards(game, d, seat, &left, &left, 0, usize::MAX, "tap") else {
-                    return false;
-                };
-                if more.is_empty() {
-                    break;
-                }
-                chosen.extend(more);
-            }
             let mut power = 0;
             let mut crew = Vec::new();
             for o in chosen {
@@ -19802,6 +19797,18 @@ fn choose_cards_rounds(
     min: usize,
     max: usize,
 ) -> Option<Vec<ObjId>> {
+    choose_cards_rounds_with_payment(game, d, seat, possible, min, max, None)
+}
+
+fn choose_cards_rounds_with_payment(
+    game: &mut Game,
+    d: &mut dyn Decider,
+    seat: Seat,
+    possible: &[ObjId],
+    min: usize,
+    max: usize,
+    power_payment: Option<CreaturePowerPayment>,
+) -> Option<Vec<ObjId>> {
     let mut chosen: Vec<ObjId> = Vec::new();
     let complete = |chosen: &Vec<ObjId>| {
         chosen.len() >= max || (chosen.len() >= min && possible.iter().all(|c| chosen.contains(c)))
@@ -19810,6 +19817,8 @@ fn choose_cards_rounds(
     let mut asked = false;
     loop {
         let before = chosen.len();
+        // For crew and saddle, a Done commits the current round's creatures to the payment selection.
+        let first_unconfirmed = if power_payment.is_some() { before } else { 0 };
         loop {
             if asked && complete(&chosen) {
                 return Some(chosen);
@@ -19823,8 +19832,17 @@ fn choose_cards_rounds(
             }
             asked = true;
             let required = chosen.len() < min && !left.is_empty();
-            match ask(game, d, seat, &Query::Cards { objs: left.clone(), required }) {
-                Answer::Obj(o) if chosen.contains(&o) => chosen.retain(|c| *c != o),
+            let payment = power_payment.map(|mut payment| {
+                payment.remaining -= chosen.iter().map(|o| payment.contribution(game, *o)).sum::<i32>();
+                payment
+            });
+            let previous = std::mem::replace(&mut game.creature_power_payment, payment);
+            let answer = ask(game, d, seat, &Query::Cards { objs: left.clone(), required });
+            game.creature_power_payment = previous;
+            match answer {
+                Answer::Obj(o) if chosen[first_unconfirmed..].contains(&o) => {
+                    chosen.retain(|c| *c != o);
+                }
                 Answer::Obj(o) if left.contains(&o) => chosen.push(o),
                 Answer::Stop => return None,
                 Answer::Obj(_) | Answer::Player(_) | Answer::Unknown => {}
@@ -21990,6 +22008,17 @@ fn crew_power(game: &Game, o: ObjId, saddle: bool) -> i32 {
         p + 2
     } else {
         p
+    }
+}
+
+impl CreaturePowerPayment {
+    /// Power this creature can contribute to the currently proposed tap cost.
+    pub fn contribution(self, game: &Game, creature: ObjId) -> i32 {
+        let saddle = self.kind == CreaturePowerPaymentKind::Saddle;
+        if !saddle && cards::cant_crew(game, creature) {
+            return 0;
+        }
+        crew_power(game, creature, saddle)
     }
 }
 

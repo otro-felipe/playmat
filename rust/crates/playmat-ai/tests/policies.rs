@@ -3,9 +3,12 @@
 
 use playmat_ai::decision::{Choice, Decision, DecisionPolicy, PolicyKind};
 use playmat_ai::duel::{new_duel, Deck};
+use playmat_ai::policy::Policy;
 use playmat_ai::search::{Config, Table};
+use playmat_engine::card::CardType;
+use playmat_engine::decide::{Answer, Decider, Passer, Query};
 use playmat_engine::rules;
-use playmat_engine::state::Game;
+use playmat_engine::state::{Game, ObjId, Seat, Step, Zone};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -93,4 +96,98 @@ fn mcts_replays_the_same_game_from_the_same_seed() {
         )
     };
     assert_eq!(run(), run());
+}
+
+struct PayCreaturePower {
+    source: ObjId,
+    asked_to_activate: bool,
+    quick: Option<Policy>,
+}
+
+impl Decider for PayCreaturePower {
+    fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+        match query {
+            Query::Priority { playable } if !self.asked_to_activate => {
+                assert_eq!(seat, 0);
+                assert!(playable.contains(&self.source));
+                self.asked_to_activate = true;
+                Answer::Obj(self.source)
+            }
+            Query::ChooseAbility { source, abilities } if *source == self.source => {
+                Answer::Ability(*source, abilities[0])
+            }
+            Query::Cards { objs, required } if self.quick.is_none() => {
+                assert!(!required, "a player may stop choosing creatures");
+                objs.first().map(|o| Answer::Obj(*o)).unwrap_or(Answer::Bool(false))
+            }
+            Query::Cards { .. } => self.quick.as_mut().unwrap().answer(game, seat, query),
+            _ => Passer.answer(game, seat, query),
+        }
+    }
+
+    fn stop_after(&mut self, _game: &Game, step: Step) -> bool {
+        step == Step::PrecombatMain
+    }
+}
+
+fn pay_creature_power(source: &str, creatures: &[&str], quick: bool) -> (Game, ObjId, Vec<ObjId>) {
+    let db = playmat_engine::cards();
+    let mut game = Game::new(2, 7);
+    game.turn = 2;
+    game.active = Some(0);
+    game.priority = Some(0);
+    game.step = Some(Step::PrecombatMain);
+    let mut play = |name| {
+        let card = game.create_obj(db.get(name).unwrap(), 0, Zone::Hand);
+        game.move_to(card, Zone::Battlefield);
+        card
+    };
+    let source = play(source);
+    let creatures = creatures.iter().map(|name| play(name)).collect();
+    let mut decider = PayCreaturePower { source, asked_to_activate: false, quick: quick.then(|| Policy::version(2)) };
+    rules::play_from_priority(&mut game, &mut decider, 0);
+    assert!(decider.asked_to_activate);
+    (game, source, creatures)
+}
+
+#[test]
+fn quick_crews_parhelion_with_greasefang_and_leaves_other_creatures_untapped() {
+    let (game, source, creatures) = pay_creature_power(
+        "Parhelion II",
+        &["Greasefang, Okiba Boss", "Runeclaw Bear", "Colossal Dreadmaw", "Runeclaw Bear"],
+        true,
+    );
+    assert!(game.has_type(source, CardType::Creature));
+    assert!(game.obj(creatures[0]).tapped);
+    assert!(creatures[1..].iter().all(|o| !game.obj(*o).tapped));
+}
+
+#[test]
+fn quick_crews_chariot_until_two_of_four_two_power_creatures_are_tapped() {
+    let (game, source, creatures) = pay_creature_power("Esika's Chariot", &["Runeclaw Bear"; 4], true);
+    assert!(game.has_type(source, CardType::Creature));
+    assert_eq!(creatures.iter().filter(|o| game.obj(**o).tapped).count(), 2);
+}
+
+#[test]
+fn quick_counts_the_toughness_of_a_creature_that_crews_with_toughness() {
+    let (game, source, creatures) =
+        pay_creature_power("Parhelion II", &["Giant Ox", "Runeclaw Bear", "Runeclaw Bear"], true);
+    assert!(game.has_type(source, CardType::Creature));
+    assert!(game.obj(creatures[0]).tapped);
+    assert!(creatures[1..].iter().all(|o| !game.obj(*o).tapped));
+}
+
+#[test]
+fn quick_saddles_fortune_without_tapping_extra_creatures() {
+    let (game, source, creatures) = pay_creature_power("Fortune, Loyal Steed", &["Runeclaw Bear"; 3], true);
+    assert!(game.obj(source).marks.iter().any(|mark| mark == "saddled2"));
+    assert_eq!(creatures.iter().filter(|o| game.obj(**o).tapped).count(), 1);
+}
+
+#[test]
+fn a_player_can_tap_more_creatures_after_meeting_the_crew_cost() {
+    let (game, source, creatures) = pay_creature_power("Esika's Chariot", &["Runeclaw Bear"; 4], false);
+    assert!(game.has_type(source, CardType::Creature));
+    assert!(creatures.iter().all(|o| game.obj(*o).tapped));
 }
