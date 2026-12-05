@@ -373,34 +373,31 @@ fn pay(game: &Game, seat: Seat, cost: &str, sources: &[ObjId]) -> Answer {
         }
         m
     };
-    let mut mine: Vec<ObjId> = sources.iter().copied()
+    let mine: Vec<ObjId> = sources.iter().copied()
         .filter(|s| game.obj(*s).controller == seat && makes(s).iter().any(|n| *n > 0))
         .collect();
-    // the permanent whose ability this pays for doesn't tap for it while another source can (Mutavault animated
-    // and then tapped for its own {1} can't attack)
-    if let Some(top) = game.stack.last().filter(|t| t.ability.is_some()) {
-        if mine.len() > 1 {
-            mine.retain(|s| *s != top.card);
-        }
-    }
+    // Keep the ability's permanent untapped when another source can pay the same symbol.
+    let ability_source = game.stack.last().filter(|top| top.ability.is_some()).map(|top| top.card);
+    let taps_ability_source = |source| ability_source == Some(source);
     // a color owed: the source making the fewest other colors, so flexible lands stay for later
     for (k, n) in owed.colored.iter().enumerate() {
         if *n > 0 {
             if let Some(s) =
-                mine.iter().filter(|s| makes(s)[k] > 0).min_by_key(|s| makes(s).iter().filter(|n| **n > 0).count())
+                mine.iter().filter(|s| makes(s)[k] > 0)
+                    .min_by_key(|s| (taps_ability_source(**s), makes(s).iter().filter(|n| **n > 0).count()))
             {
                 return Answer::Obj(*s);
             }
         }
     }
     if owed.colorless > 0 {
-        if let Some(s) = mine.iter().find(|s| makes(s)[5] > 0) {
+        if let Some(s) = mine.iter().filter(|s| makes(s)[5] > 0).min_by_key(|s| taps_ability_source(**s)) {
             return Answer::Obj(*s);
         }
     }
     if owed.snow > 0 {
         // a snow symbol: only a snow permanent's mana pays it
-        if let Some(s) = mine.iter().find(|s| game.is_snow(**s)) {
+        if let Some(s) = mine.iter().filter(|s| game.is_snow(**s)).min_by_key(|s| taps_ability_source(**s)) {
             return Answer::Obj(*s);
         }
     }
@@ -417,6 +414,7 @@ fn pay(game: &Game, seat: Seat, cost: &str, sources: &[ObjId]) -> Answer {
                 .enumerate()
                 .any(|(i, _)| ability_kind(&game.obj(**s).def, i).animate);
             (
+                taps_ability_source(**s),
                 animates as usize,
                 m[..5].iter().filter(|n| **n > 0).count(),
                 game.has_type(**s, CardType::Creature) as usize,

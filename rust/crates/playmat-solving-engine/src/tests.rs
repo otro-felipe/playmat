@@ -2753,3 +2753,73 @@ fn duplicate_public_mana_sources_keep_distinct_permanent_ids_across_prompts() {
     assert_ne!(returned_id, second_id);
     assert_eq!(returned[1]["battlefield"]["permanent_id"], second_id);
 }
+
+#[test]
+fn restless_anchorage_can_pay_its_own_animation_when_other_lands_lack_the_owed_color() {
+    use playmat_engine::card::{CardType, Color, Mana};
+
+    struct Animate<'a> {
+        db: &'a CardDb,
+        land: ObjId,
+        ability: usize,
+        attempted: bool,
+        last_color_source: Option<ObjId>,
+        policy: Policy,
+    }
+
+    impl Decider for Animate<'_> {
+        fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
+            match query {
+                Query::Priority { playable } if seat == 0 && !self.attempted && playable.contains(&self.land) => {
+                    self.attempted = true;
+                    Answer::PriorityAbility(self.land, self.ability)
+                }
+                Query::Priority { .. } => Answer::Bool(false),
+                _ => {
+                    let candidates = legal_answers(game, query);
+                    let answer = scoped_fallback(self.db, &mut self.policy, game, seat, query, &candidates);
+                    if matches!(query, Query::PlayMana { cost, .. } if cost == "{U}" || cost == "{W}") {
+                        self.last_color_source = if let Answer::Obj(id) = answer { Some(id) } else { None };
+                    }
+                    answer
+                }
+            }
+        }
+
+        fn stop_after(&mut self, _game: &Game, _step: Step) -> bool {
+            true
+        }
+    }
+
+    let db = playmat_engine::cards();
+    for (floating_color, external_land, preserves_anchorage) in [
+        (Color::W, "Petrified Hamlet", false),
+        (Color::U, "Island", false),
+        (Color::W, "Island", true),
+    ] {
+        let mut game = Game::new(2, 0);
+        game.turn = 8;
+        game.active = Some(0);
+        game.step = Some(Step::PrecombatMain);
+        let land = game.create_obj(db.get("Restless Anchorage").unwrap(), 0, Zone::Library);
+        game.move_to(land, Zone::Battlefield);
+        let external = game.create_obj(db.get(external_land).unwrap(), 0, Zone::Library);
+        game.move_to(external, Zone::Battlefield);
+        let ability = game.obj(land).def.abilities.iter().position(|ability| {
+            ability.activated().is_some_and(|(rule, _, _, _, _)| rule.contains("becomes a 2/3"))
+        }).unwrap();
+        let player = game.player_mut(0);
+        player.mana_pool = Mana { colorless: 1, ..Mana::of(floating_color, 1) };
+        player.mana_stock = player.mana_pool;
+        let mut bot = Animate { db: &db, land, ability, attempted: false, last_color_source: None, policy: Policy::version(2) };
+
+        rules::play_from_priority(&mut game, &mut bot, 8);
+
+        assert!(bot.attempted);
+        let expected_source = if preserves_anchorage { external } else { land };
+        assert_eq!(bot.last_color_source, Some(expected_source), "other source: {external_land}");
+        assert!(game.has_type(land, CardType::Creature));
+        assert_eq!(game.obj(land).tapped, !preserves_anchorage);
+        assert_eq!(game.obj(external).tapped, preserves_anchorage);
+    }
+}
