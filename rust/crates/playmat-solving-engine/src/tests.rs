@@ -2754,16 +2754,20 @@ fn duplicate_public_mana_sources_keep_distinct_permanent_ids_across_prompts() {
     assert_eq!(returned[1]["battlefield"]["permanent_id"], second_id);
 }
 
-#[test]
-fn restless_anchorage_can_pay_its_own_animation_when_other_lands_lack_the_owed_color() {
-    use playmat_engine::card::{CardType, Color, Mana};
+fn assert_land_animation_mana_source(
+    land_name: &str,
+    alternative: Option<&str>,
+    floating: playmat_engine::card::Mana,
+    preserves_land: bool,
+) {
+    use playmat_engine::card::CardType;
 
     struct Animate<'a> {
         db: &'a CardDb,
         land: ObjId,
         ability: usize,
         attempted: bool,
-        last_color_source: Option<ObjId>,
+        last_source: Option<ObjId>,
         policy: Policy,
     }
 
@@ -2778,8 +2782,8 @@ fn restless_anchorage_can_pay_its_own_animation_when_other_lands_lack_the_owed_c
                 _ => {
                     let candidates = legal_answers(game, query);
                     let answer = scoped_fallback(self.db, &mut self.policy, game, seat, query, &candidates);
-                    if matches!(query, Query::PlayMana { cost, .. } if cost == "{U}" || cost == "{W}") {
-                        self.last_color_source = if let Answer::Obj(id) = answer { Some(id) } else { None };
+                    if matches!(query, Query::PlayMana { .. }) {
+                        self.last_source = if let Answer::Obj(id) = answer { Some(id) } else { None };
                     }
                     answer
                 }
@@ -2792,34 +2796,58 @@ fn restless_anchorage_can_pay_its_own_animation_when_other_lands_lack_the_owed_c
     }
 
     let db = playmat_engine::cards();
-    for (floating_color, external_land, preserves_anchorage) in [
+    let mut game = Game::new(2, 0);
+    game.turn = 8;
+    game.active = Some(0);
+    game.step = Some(Step::PrecombatMain);
+    let land = game.create_obj(db.get(land_name).unwrap(), 0, Zone::Library);
+    game.move_to(land, Zone::Battlefield);
+    let external = alternative.map(|name| {
+        let id = game.create_obj(db.get(name).unwrap(), 0, Zone::Library);
+        game.move_to(id, Zone::Battlefield);
+        id
+    });
+    let ability = game.obj(land).def.abilities.iter().position(|ability| {
+        ability.activated().is_some_and(|(rule, _, _, _, _)| rule.contains("becomes a"))
+    }).expect("land has an animation ability");
+    let player = game.player_mut(0);
+    player.mana_pool = floating;
+    player.mana_stock = floating;
+    let mut bot = Animate {
+        db: &db, land, ability, attempted: false, last_source: None, policy: Policy::version(2),
+    };
+
+    rules::play_from_priority(&mut game, &mut bot, 8);
+
+    assert!(bot.attempted);
+    let expected_source = if preserves_land { external.unwrap() } else { land };
+    assert_eq!(bot.last_source, Some(expected_source), "{land_name}, alternative: {alternative:?}");
+    assert!(game.has_type(land, CardType::Creature));
+    assert!(game.has_type(land, CardType::Land));
+    assert_eq!(game.obj(land).tapped, !preserves_land);
+    if let Some(external) = external {
+        assert_eq!(game.obj(external).tapped, preserves_land);
+    }
+}
+
+#[test]
+fn restless_anchorage_can_pay_its_own_animation_when_other_lands_lack_the_owed_color() {
+    use playmat_engine::card::{Color, Mana};
+
+    for (color, external, preserves_land) in [
         (Color::W, "Petrified Hamlet", false),
         (Color::U, "Island", false),
         (Color::W, "Island", true),
     ] {
-        let mut game = Game::new(2, 0);
-        game.turn = 8;
-        game.active = Some(0);
-        game.step = Some(Step::PrecombatMain);
-        let land = game.create_obj(db.get("Restless Anchorage").unwrap(), 0, Zone::Library);
-        game.move_to(land, Zone::Battlefield);
-        let external = game.create_obj(db.get(external_land).unwrap(), 0, Zone::Library);
-        game.move_to(external, Zone::Battlefield);
-        let ability = game.obj(land).def.abilities.iter().position(|ability| {
-            ability.activated().is_some_and(|(rule, _, _, _, _)| rule.contains("becomes a 2/3"))
-        }).unwrap();
-        let player = game.player_mut(0);
-        player.mana_pool = Mana { colorless: 1, ..Mana::of(floating_color, 1) };
-        player.mana_stock = player.mana_pool;
-        let mut bot = Animate { db: &db, land, ability, attempted: false, last_color_source: None, policy: Policy::version(2) };
-
-        rules::play_from_priority(&mut game, &mut bot, 8);
-
-        assert!(bot.attempted);
-        let expected_source = if preserves_anchorage { external } else { land };
-        assert_eq!(bot.last_color_source, Some(expected_source), "other source: {external_land}");
-        assert!(game.has_type(land, CardType::Creature));
-        assert_eq!(game.obj(land).tapped, !preserves_anchorage);
-        assert_eq!(game.obj(external).tapped, preserves_anchorage);
+        let floating = Mana { colorless: 1, ..Mana::of(color, 1) };
+        assert_land_animation_mana_source("Restless Anchorage", Some(external), floating, preserves_land);
     }
+}
+
+#[test]
+fn mutavault_can_tap_for_its_own_animation_and_preserves_itself_when_possible() {
+    use playmat_engine::card::Mana;
+
+    assert_land_animation_mana_source("Mutavault", None, Mana::default(), false);
+    assert_land_animation_mana_source("Mutavault", Some("Swamp"), Mana::default(), true);
 }
