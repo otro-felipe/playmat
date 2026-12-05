@@ -299,19 +299,18 @@ impl PublicCard {
         let id = item.card;
         let visible = visible_name(game, seat, id).is_some();
         let def = game.item_def(item);
-        let kind = if item.ability.is_some() || item.from_delayed.is_some() {
-            "ability"
-        } else {
-            "spell"
-        };
-        Self::new(
+        let mana_value = game.stack_mana_value(item);
+        let characteristics_visible = visible || game.obj(id).face_down;
+        let mut public = Self::new(
             visible.then_some(def.name.as_str()),
-            (visible || game.obj(id).face_down).then_some(def.as_ref()),
+            characteristics_visible.then_some(def.as_ref()),
             relative(seat, item.controller),
             "stack",
             None,
-            Some(kind),
-        )
+            Some(if mana_value.is_some() { "spell" } else { "ability" }),
+        );
+        public.mana_value = if characteristics_visible { mana_value } else { None };
+        public
     }
 }
 

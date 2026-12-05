@@ -2198,7 +2198,10 @@ impl Game {
                 source.and_then(|src| self.obj(src).chosen_name.as_ref()).is_some_and(|n| *n == self.obj(id).def.name)
             }
             Pred::Adventure => self.obj(id).def.adventure.is_some() || self.obj(id).adventurer.is_some(),
-            Pred::Mv { cmp, n } => cmp.holds(o.def.mana_value() as i32, *n),
+            Pred::Mv { cmp, n } => match i32::try_from(self.mana_value(id)) {
+                Ok(value) => cmp.holds(value, *n),
+                Err(_) => matches!(cmp, crate::card::Cmp::MoreThan | crate::card::Cmp::OrGreater),
+            },
             Pred::Power { cmp, n } => cmp.holds(self.power_toughness(id).0, *n),
             Pred::TotalPowerToughness { n } => {
                 let (p, t) = self.power_toughness(id);
@@ -2923,6 +2926,32 @@ impl Game {
     /// The card face a spell or ability comes from (an ability keeps the face it came from)
     pub fn item_def<'a>(&'a self, t: &'a StackItem) -> &'a Arc<CardDef> {
         t.def.as_ref().unwrap_or(&self.obj(t.card).def)
+    }
+
+    /// A spell's mana value includes the announced number for each printed X. Abilities have no mana value.
+    pub fn stack_mana_value(&self, item: &StackItem) -> Option<u32> {
+        if item.ability.is_some() || item.delayed.is_some() || item.from_delayed.is_some() {
+            return None;
+        }
+        if self.obj(item.card).face_down {
+            return Some(0);
+        }
+        let cost = self.item_def(item).printed();
+        let x = item.x.max(0) as u32;
+        Some(cost.mana_value().saturating_add(cost.x.saturating_mul(x)))
+    }
+
+    /// A card outside the stack has X=0 even if an ability from that card is still on the stack.
+    pub fn mana_value(&self, id: ObjId) -> u32 {
+        let card = self.obj(id);
+        if card.zone == Zone::Stack {
+            if let Some(value) = self.stack.iter().rev().chain(&self.resolving_item)
+                .filter(|item| item.card == id).find_map(|item| self.stack_mana_value(item))
+            {
+                return value;
+            }
+        }
+        card.def.mana_value()
     }
 
     /// Pelt Collector's intervening "if": the creature's power is greater than its source's (still on the

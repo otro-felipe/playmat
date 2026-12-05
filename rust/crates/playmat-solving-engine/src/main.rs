@@ -7,6 +7,9 @@ mod ruleset;
 mod challenge_tests;
 
 #[cfg(test)]
+mod stack_mana_tests;
+
+#[cfg(test)]
 mod tests;
 
 use native_replay::{Capture, NativeReplay};

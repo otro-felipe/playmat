@@ -1543,7 +1543,8 @@ fn stack_view(game: &Game, names: &[&str]) -> Value {
         let casting = at.is_some() && game.unpaid == at;
         let mut icons = Vec::new();
         let def = game.item_def(item);
-        let spell = item.ability.is_none() && item.delayed.is_none();
+        let mana_value = game.stack_mana_value(item);
+        let spell = mana_value.is_some();
         let ability = item.ability.and_then(|(k, _)| def.abilities.get(k));
         // the targets it declares, chosen or not (`CardView.targets`, set when its ability has targets)
         let declared = !item.targets.is_empty()
@@ -1575,12 +1576,13 @@ fn stack_view(game: &Game, names: &[&str]) -> Value {
             icons.push(targets_icon(game, item, names));
         }
         let targets = declared.then_some(targets);
-        let v = if item.ability.is_none() && item.delayed.is_none() {
-            // a spell: its card's view
+        let v = if let Some(mana_value) = mana_value {
+            // a spell: its card's view, with the mana value of the spell on the stack
             let mut v = card_view(game, item.card, &r, true);
             if let Value::Object(m) = &mut v {
                 m.insert("cardId".into(), json!("?"));
                 m.insert("mageObjectType".into(), json!("SPELL"));
+                m.insert("manaValue".into(), json!(mana_value));
                 // a transforming card's spell is its front face (`Spell` of the face card)
                 if o.def.transform_back.is_some() {
                     m.insert("displayFullName".into(), json!(o.def.name));
