@@ -2374,6 +2374,8 @@ class Translator:
                     'min': mins[0] if mins else 0}
         if cls == 'TapXTargetCost' and not args:
             return {'class': 'TapXTargetCost', 'filter': [type_pred('ARTIFACT')]}
+        if cls == 'DiscardXTargetCost' and len(args) == 1:
+            return {'class': 'DiscardXTargetCost', 'filter': self.filter(args[0])}
         if cls == 'SacrificeXTargetCost' and len(args) == 2 and args[1].strip() == 'true':
             return {'class': cls, 'filter': self.filter(args[0])}
         # (filter, false): only spells' (Eliminate the Competition, Immoral Bargain), announced and paid as the

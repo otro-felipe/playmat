@@ -1811,6 +1811,10 @@ pub enum CostDef {
         #[serde(default = "one")]
         amount: usize,
     },
+    /// Announce X from the matching cards in hand, then discard exactly that many as a nonmana cost.
+    DiscardXTargetCost {
+        filter: Filter,
+    },
     /// reveal between `min` and `max` cards of the filter from your hand; the number revealed is the ability's X
     /// (`RevealTargetFromHandCost`, `RevealTargetFromHandCostCount`)
     RevealTargetFromHandCost {

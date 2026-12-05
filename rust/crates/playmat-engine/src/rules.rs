@@ -2130,6 +2130,7 @@ fn can_pay_cost(game: &Game, seat: Seat, id: ObjId, c: &CostDef) -> bool {
         }
         CostDef::SacrificeXTargetCost { .. }
         | CostDef::TapXTargetCost { .. }
+        | CostDef::DiscardXTargetCost { .. }
         | CostDef::RemoveXCountersSourceCost { .. } => true,
         // `CrewCost.canPay` looks without a source, so "another" doesn't leave out the vehicle itself (crewed, it
         // counts its own power)
@@ -5722,6 +5723,9 @@ fn cast_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, free
         defs = if g { promised.clone() } else { plain.clone() };
         mode_ends.clear();
     }
+    if !announce_discard_x(game, d, seat, id, &def.spell.costs) {
+        return false;
+    }
     // `handleOtherXCosts`: a `SacrificeXTargetCost`'s X is announced before targets (asked only with a choice)
     let mut sacrifice_x = None;
     for c in &def.spell.costs {
@@ -6713,7 +6717,8 @@ fn spell_rule_with_costs(rule: &str, costs: &[CostDef]) -> String {
     let words: Vec<&str> = costs
         .iter()
         .filter_map(|c| match c {
-            CostDef::DiscardCardCost { .. } | CostDef::DiscardSourceCost | CostDef::DiscardHandCost => Some("discard"),
+            CostDef::DiscardCardCost { .. } | CostDef::DiscardXTargetCost { .. }
+            | CostDef::DiscardSourceCost | CostDef::DiscardHandCost => Some("discard"),
             CostDef::SacrificeSourceCost
             | CostDef::SacrificeTargetCost { .. }
             | CostDef::SacrificeXTargetCost { .. } => Some("sacrifice"),
@@ -7109,6 +7114,31 @@ fn targeted(game: &mut Game, fired: Vec<StackItem>) {
         None => game.pending.extend(fired),
     }
 }
+
+/// Announce the number for a variable discard cost before choosing any targets.
+fn announce_discard_x(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, costs: &[CostDef]) -> bool {
+    let Some(filter) = costs.iter().find_map(|cost| match cost {
+        CostDef::DiscardXTargetCost { filter } => Some(filter),
+        _ => None,
+    }) else { return true };
+    let max = game.player(seat).hand.iter().filter(|card| game.filter_matches(filter, seat, Some(id), **card)).count() as i32;
+    let value = if max == 0 {
+        0
+    } else {
+        loop {
+            match ask(game, d, seat, &Query::Amount { min: 0, max }) {
+                Answer::Int(value) if (0..=max).contains(&value) => break value,
+                Answer::Stop => return false,
+                _ => {}
+            }
+        }
+    };
+    if let Some(top) = Arc::make_mut(&mut game.stack).last_mut() {
+        top.x = value;
+    }
+    true
+}
+
 /// `PlayerImpl.playAbility`: the ability goes on the stack, then its targets, then mana, then other costs.
 /// False: cancelled.
 fn activate(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, index: usize) -> bool {
@@ -7223,6 +7253,9 @@ fn activate_paying(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, 
         if let Some(top) = Arc::make_mut(&mut game.stack).last_mut() {
             top.x = x;
         }
+    }
+    if !announce_discard_x(game, d, seat, id, costs) {
+        return false;
     }
     // `handlePhyrexianCosts`: 2 life instead of each phyrexian symbol, asked after X and before the modes and
     // targets (the life is paid with the mana)
@@ -8180,6 +8213,12 @@ fn pay_cost(game: &mut Game, d: &mut dyn Decider, seat: Seat, id: ObjId, c: &Cos
         }
         // announced and paid as a `SacrificeTargetCost` in `cast_with`
         CostDef::SacrificeXTargetCost { .. } => {}
+        CostDef::DiscardXTargetCost { filter } => {
+            let amount = game.stack.last().map_or(0, |item| item.x.max(0)) as usize;
+            if amount != 0 {
+                return pay_cost(game, d, seat, id, &CostDef::DiscardCardCost { filter: filter.clone(), amount });
+            }
+        }
         CostDef::DiscardCardCost { filter, amount } => {
             let hand = game.player(seat).hand.clone();
             let possible: Vec<ObjId> =
