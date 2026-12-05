@@ -16,6 +16,8 @@ The product's authenticated API controls admin access, version ownership and rou
 | BOT-WEB-11 | An observer compares two successive frozen rounds in an imported tournament. The browser identifies added, removed and changed rules and separate main deck and sideboard quantity differences. |
 | BOT-WEB-12 | An observer selects a bot and opponent in a round with opening-hand evidence. The browser pages observed game win rates with and without the card in the kept opening hand, labels the sizes of both samples and shows their difference in percentage points. |
 | BOT-WEB-13 | The observer opens the round's replay chooser. The browser begins fetching at that point, requests subsequent pages by cursor, separates available from pending replays, and returns focus to the chooser button on close. |
+| BOT-WEB-14 | Anyone opens a frozen version's challenge link. A guest pastes a Pioneer list. A signed-in player can also select a saved Pioneer deck. The challenge starts against the linked version and renders the human player's board and legal options. |
+| BOT-WEB-15 | A player selects a legal option. The browser submits its exact engine ID against its current prompt and waits for the next state. A stale prompt refreshes the session. Finishing the game displays the result, and terminating an active challenge requests confirmation. |
 
 Component tests live in `src/app/botTournaments/BotTournaments.test.tsx`. Browser coverage for the binary worker and direct seeking lives in `e2e/private-spectator-bot-replay.spec.ts`.
 

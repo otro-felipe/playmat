@@ -119,14 +119,14 @@ test('[BOT-WEB-07] an imported tournament shows local pairings and replay availa
 
 test('[BOT-WEB-10–13] the public index links winners to the six-round show with distinct samples and on-demand replays', async () => {
   const entries = [
-    { botId: 'black', name: 'Luna', archetype: 'Mono-Black Waste Not' },
+    { botId: 'black', name: 'Luna', archetype: 'Mono-Black Waste Not', versionId: 'black-v6' },
     { botId: 'red', name: 'Red', archetype: 'Mono-Red Aggro' },
     { botId: 'green', name: 'The Rock', archetype: 'The Rock (Golgari Control)' },
   ];
   const rounds = Array.from({ length: 6 }, (_, index) => ({ number: index + 1,
     kind: index === 5 ? 'final' : 'practice', status: 'finished', completedJobs: 75, totalJobs: 75 }));
   const finished = { ...draft, source: 'local', status: 'finished', viewer: null, roundNumber: 6,
-    winners: [entries[0]], entries, rounds, standings: [] };
+    winners: [entries[0]], entries, rounds, standings: entries.map((item, rank) => ({ ...item, rank: rank + 1, wins: 2 - rank, losses: rank, draws: 0 })) };
   const version = (number: number) => ({ ...entries[0], versionId: `v${number}`, versionNumber: number,
     deck: { main: { Swamp: number === 6 ? 24 : 23 }, sideboard: { Duress: number === 6 ? 2 : 3 } },
     ruleset: { id: 'black', version: `v${number}`, rules: [
@@ -161,6 +161,8 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
   fireEvent.click(entry);
   expect(await view.findByRole('link', { name: 'Round 5' })).toBeTruthy();
   expect(view.getByRole('link', { name: 'Final' }).getAttribute('aria-current')).toBe('page');
+  expect(view.getByRole('link', { name: 'Play against Luna' }).getAttribute('href')).toBe('/tournaments/bots/play/black?versionId=black-v6');
+  expect(view.queryByRole('link', { name: 'Play against Red' })).toBeNull();
   const pair = await view.findByRole('row', { name: /Luna.*Red/ });
   expect(within(pair).getByText('15/25')).toBeTruthy();
   expect(within(pair).getByText('30/60')).toBeTruthy();

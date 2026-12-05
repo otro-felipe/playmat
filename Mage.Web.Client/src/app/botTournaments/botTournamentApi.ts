@@ -6,6 +6,8 @@ export const botTournamentPath = '/tournaments/bots';
 export const tournamentEndpoint = (id: string) => botTournamentApi + '/' + encodeURIComponent(id);
 export const tournamentUrl = (id: string) => botTournamentPath + '/' + encodeURIComponent(id);
 export const botGameUrl = (id: string, gameId: string) => tournamentUrl(id) + '/replay/' + encodeURIComponent(gameId);
+export const botChallengeUrl = (botId: string, versionId: string) =>
+  botTournamentPath + '/play/' + encodeURIComponent(botId) + '?versionId=' + encodeURIComponent(versionId);
 export const gameEndpoint = (id: string, gameId: string) => tournamentEndpoint(id) + '/games/' + encodeURIComponent(gameId);
 export const roundEndpoint = (id: string, number: number) => tournamentEndpoint(id) + '/rounds/' + number;
 

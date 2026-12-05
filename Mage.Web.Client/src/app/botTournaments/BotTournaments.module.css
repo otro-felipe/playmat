@@ -222,6 +222,15 @@
   font-weight: normal;
 }
 
+.challengeLink {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  color: var(--decision-strong);
+  font-size: var(--text-sm);
+  font-weight: normal;
+}
+
 .games a, .pendingGame { background: var(--mat-950); }
 .games a > .live { color: var(--sage); }
 .replayHistory {

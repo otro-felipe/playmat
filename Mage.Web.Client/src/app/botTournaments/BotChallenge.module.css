@@ -1,0 +1,108 @@
+.page, .playing {
+  height: 100%;
+  overflow: auto;
+  background: var(--mat-950);
+  color: var(--ink);
+}
+
+.page {
+  display: grid;
+  align-content: start;
+  gap: var(--space-5);
+  padding: var(--space-5);
+}
+
+.page > * { width: min(100%, 44rem); margin-inline: auto; }
+
+.playing {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.header, .actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.header {
+  border-bottom: 1px solid var(--ink-ghost);
+  padding: var(--space-3) var(--space-5);
+}
+
+.page .header { padding-inline: 0; }
+.header > div { flex: 1 1 14rem; min-width: 0; }
+.header h1 { margin: 0; font-size: var(--text-3xl); overflow-wrap: anywhere; }
+.header p, .decisions p { margin: 0; color: var(--ink-soft); }
+
+.back {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  gap: var(--space-2);
+  color: var(--ink);
+}
+
+.page .back { flex-basis: 100%; }
+
+.panel, .decisions {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  min-width: 0;
+  border: 1px solid var(--ink-ghost);
+  background: var(--mat-900);
+}
+
+.panel { border-radius: var(--radius-zone); }
+.panel h2, .decisions h2, .panel p { margin: 0; }
+.panel label { display: grid; gap: var(--space-2); }
+.panel :is(textarea, select) {
+  width: 100%;
+  color: var(--ink);
+  background: var(--mat-950);
+  border: 1px solid var(--ink-faint);
+  border-radius: var(--radius-control);
+  padding: var(--space-2) var(--space-3);
+  font: inherit;
+}
+
+.panel textarea { min-height: 9rem; resize: vertical; }
+.panel select { min-height: 44px; }
+.actions { align-items: end; justify-content: space-between; }
+
+.game {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(15rem, 23rem);
+  min-height: 0;
+}
+
+.board { min-height: 0; min-width: 0; overflow: hidden; position: relative; }
+.decisions { overflow-y: auto; border-width: 0 0 0 1px; }
+.options { display: grid; gap: var(--space-2); }
+.options button {
+  justify-content: stretch;
+  min-height: 44px;
+  height: auto;
+  padding: var(--space-2) var(--space-3);
+  text-align: start;
+  white-space: normal;
+}
+.options button > span { display: flex; align-items: baseline; gap: var(--space-2); width: 100%; }
+.options button > span > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.options small { color: var(--ink-soft); white-space: nowrap; }
+.decisions [role='alert'], .panel [role='alert'] { color: var(--danger-text); }
+
+@media (max-width: 760px) {
+  .playing { grid-template-rows: auto auto; align-content: start; }
+  .game { grid-template-columns: 1fr; }
+  .board { height: 49dvh; min-height: 19rem; }
+  .playing .header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-3); }
+  .playing .back { grid-column: 1 / -1; }
+  .playing .header h1 { font-size: var(--text-xl); }
+  .playing .header button { min-height: 44px; font-size: var(--text-md); }
+  .decisions { border-width: 1px 0 0; }
+  .header, .panel, .decisions { padding: var(--space-3); }
+}

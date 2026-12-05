@@ -11,7 +11,7 @@ import { ArchetypeMark } from '../ui/Archetype';
 import { Button } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
 import {
-  botGameUrl, botTournamentApi, botTournamentPath, normalizeRound, ownedBotsApi, publishedRoundPath, roundEndpoint,
+  botChallengeUrl, botGameUrl, botTournamentApi, botTournamentPath, normalizeRound, ownedBotsApi, publishedRoundPath, roundEndpoint,
   tournamentEndpoint, tournamentUrl, type Entry, type FrozenRoundResponse, type GameSummary, type OwnedBot, type RoundSummary,
   type TournamentDetail, type TournamentSummary, type Viewer,
 } from './botTournamentApi';
@@ -196,17 +196,25 @@ function ManageRegistration({ cup }: { cup: TournamentDetail }) {
   </section>;
 }
 
-function FinalStandings({ standings }: { standings: TournamentDetail['standings'] }) {
+function FinalStandings({ standings, playable = [] }: { standings: TournamentDetail['standings']; playable?: Entry[] }) {
   const t = useT();
+  const versions = new Map(playable.map(({ botId, versionId }) => [botId, versionId]));
   return <section className={styles.panel}>
     <h2><Trophy aria-hidden="true" size={20} /> {t('botCup.standings')}</h2>
     <table className={styles.results}>
       <thead><tr><th scope="col">{t('botCup.rank')}</th><th scope="col">{t('botCup.bot')}</th><th scope="col">{t('botCup.record')}</th></tr></thead>
-      <tbody>{standings.map((seat) => <tr key={seat.botId}>
-        <td>{seat.rank}</td>
-        <th scope="row"><BotIdentity bot={seat} /></th>
-        <td>{seat.wins}–{seat.losses}–{seat.draws}</td>
-      </tr>)}</tbody>
+      <tbody>{standings.map((seat) => {
+        const version = versions.get(seat.botId);
+        return <tr key={seat.botId}>
+          <td>{seat.rank}</td>
+          <th scope="row"><BotIdentity bot={seat} />
+            {version && <Link className={styles.challengeLink} to={botChallengeUrl(seat.botId, version)}>
+              {t('botChallenge.title', { name: seat.name })}
+            </Link>}
+          </th>
+          <td>{seat.wins}–{seat.losses}–{seat.draws}</td>
+        </tr>;
+      })}</tbody>
     </table>
   </section>;
 }
@@ -325,7 +333,8 @@ export function BotTournamentScreen() {
           {item.kind === 'final' ? t('botCup.final') : t('botCup.round', { number: item.number })}
         </Link>)}
       </nav>}
-    {cup.status === 'finished' && (!round || round.kind === 'final') && !!cup.standings.length && <FinalStandings standings={cup.standings} />}
+    {cup.status === 'finished' && (!round || round.kind === 'final') && !!cup.standings.length &&
+      <FinalStandings standings={cup.standings} playable={cup.source === 'local' ? cup.entries : undefined} />}
     {round ? <TournamentRound key={round.number} cup={cup} round={round} /> : <p className={styles.muted}>{t('botCup.roundEmpty')}</p>}
   </Frame>;
 }

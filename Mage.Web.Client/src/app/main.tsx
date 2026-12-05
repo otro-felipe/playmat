@@ -96,6 +96,7 @@ const router = createBrowserRouter([
     { path: '/tournaments/:id/statistics', lazy: () => import('./statistics/PublicStatistics').then(m => ({ Component: m.PublicStatistics })) },
     { path: '/tournaments', lazy: () => import('./tournaments/TournamentScreen').then(m => ({ Component: m.TournamentsScreen })) },
     { path: '/tournaments/bots', lazy: () => import('./botTournaments/BotTournaments').then(m => ({ Component: m.BotTournamentsScreen })) },
+    { path: '/tournaments/bots/play/:botId', lazy: () => import('./botTournaments/BotChallenge').then(m => ({ Component: m.BotChallengeScreen })) },
     { path: '/tournaments/bots/:id', lazy: () => import('./botTournaments/BotTournaments').then(m => ({ Component: m.BotTournamentScreen })) },
     { path: '/tournaments/bots/:id/replay/:gameId', lazy: () => import('./botTournaments/BotTournamentReplay').then(m => ({ Component: m.BotTournamentReplayScreen })) },
     { path: '/tournaments/owners/:alias', lazy: () => import('./tournaments/TournamentScreen').then(m => ({ Component: m.TournamentOwnerScreen })) },
