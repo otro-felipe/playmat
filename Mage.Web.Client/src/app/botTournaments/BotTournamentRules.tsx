@@ -7,94 +7,27 @@ import type { BotDecision, FrozenVersion, Rule } from './botTournamentApi';
 import { reductionReceipt, replayDecisionText, resourceChoiceText, resourceCostText } from './botDecisionText';
 import { BotIdentity } from './BotArchetype';
 import { RuleCard, RuleText, type RuleKind } from './BotRuleCard';
+import { earlierRules } from './ruleWords';
 import { archetypeLabel, archetypeTint } from './botStats';
-import { ruleName } from './ruleWords';
+import { matchupCondition, opponentArchetype, ruleDiff, ruleKey, ruleChanges, versionChanges, zones } from './roundChanges';
 import styles from './BotTournaments.module.css';
 
-function matchupCondition(condition: unknown): boolean {
-  if (Array.isArray(condition)) return condition.some(matchupCondition);
-  if (!condition || typeof condition !== 'object') return false;
-  return Object.entries(condition).some(([key, value]) =>
-    key === 'opponent_is_archetype' || key === 'opponent_has_played' || key === 'opponent_has_revealed' || matchupCondition(value));
-}
-
-/** The first archetype a rule's conditions name, to group matchup rules by opponent. */
-function opponentArchetype(condition: unknown): string | null {
-  if (Array.isArray(condition)) return condition.map(opponentArchetype).find(Boolean) ?? null;
-  if (!condition || typeof condition !== 'object') return null;
-  for (const [key, value] of Object.entries(condition)) {
-    if (key === 'opponent_is_archetype' && typeof value === 'string') return value;
-    const nested = opponentArchetype(value);
-    if (nested) return nested;
-  }
-  return null;
-}
-
-function sameJson(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => sameJson(value, b[index]));
-  }
-  const left = Object.entries(a);
-  const right = b as Record<string, unknown>;
-  return left.length === Object.keys(right).length && left.every(([name, value]) => Object.hasOwn(right, name) && sameJson(value, right[name]));
-}
-
-const ruleKey = (item: Rule, index: number) => item.id ?? item.archetype ?? String(index);
-
-function ruleDiff(current: Rule[], before: Rule[]) {
-  const indexOf = (items: Rule[]) => new Map(items.map((item, index) => [ruleKey(item, index), item]));
-  const next = indexOf(current);
-  const prior = indexOf(before);
-  const beforeOrder = [...prior.keys()].filter((id) => next.has(id));
-  const afterOrder = [...next.keys()].filter((id) => prior.has(id));
-  const reordered = new Set(afterOrder.filter((id, index) => beforeOrder[index] !== id));
-  return [...new Set([...next.keys(), ...prior.keys()])].flatMap((id) => {
-    const from = prior.get(id);
-    const to = next.get(id);
-    const item = to ?? from;
-    if (!item || (from && to && !reordered.has(id) && sameJson(from, to))) return [];
-    return [{ id, item, kind: from && to ? 'changed' as const : from ? 'removed' as const : 'added' as const }];
-  });
-}
-
-function cardDiff(next: FrozenVersion['deck']['main'], previous: FrozenVersion['deck']['main']) {
-  const now = new Map(next.map(({ name, count }) => [name, count]));
-  const before = new Map(previous.map(({ name, count }) => [name, count]));
-  return [...new Set([...now.keys(), ...before.keys()])].flatMap((name) => {
-    const count = (now.get(name) ?? 0) - (before.get(name) ?? 0);
-    return count ? [{ name, count }] : [];
-  });
-}
-
-const zones = ['rules', 'profiles', 'sideboard'] as const;
-
-function VersionDelta({ current, previous }: { current: FrozenVersion; previous: FrozenVersion }) {
+/** How the bot changed since the previous round, in one line, with the way to the Changes tab for the detail. */
+function VersionDelta({ current, previous, open }: { current: FrozenVersion; previous: FrozenVersion; open?: () => void }) {
   const t = useT();
-  const groups = zones.map((key) => [key, ruleDiff(current.ruleset[key] ?? [], previous.ruleset[key] ?? [])] as const);
-  const cards = (['main', 'sideboard'] as const).map((key) => [key, cardDiff(current.deck[key], previous.deck[key])] as const);
-  const changes = [...groups.flatMap(([, items]) => items.map(({ kind }) => kind)),
-    ...cards.flatMap(([, items]) => items.map(({ count }) => count > 0 ? 'added' as const : 'removed' as const))];
-  return <details className={styles.delta}>
-    <summary>{t('botCup.changes')}{(['added', 'removed', 'changed'] as const).map((kind) => {
-      const count = changes.filter((change) => change === kind).length;
+  const changes = versionChanges(current, previous);
+  const rules = ruleChanges(changes);
+  const cards = changes.main.length + changes.sideboardCards.length;
+  return <p className={styles.versionDelta}>
+    <span>{t('botCup.changesSince', { number: previous.number })}</span>
+    {!changes.total && <small className={styles.muted}>{t('botCup.noChanges')}</small>}
+    {(['added', 'changed', 'removed'] as const).map((kind) => {
+      const count = rules.filter((change) => change.kind === kind).length;
       return count > 0 && <small key={kind} data-change={kind}>{t(`botCup.change.${kind}`)} {count}</small>;
-    })}</summary>
-    {!changes.length && <p>{t('botCup.noChanges')}</p>}
-    {groups.map(([group, items]) => items.length > 0 && <div key={group}>
-      <strong>{t(`botCup.${group}`)}</strong>
-      <ul>{items.map(({ id, item, kind }) => <li key={id}>
-        <span data-change={kind}>{t(`botCup.change.${kind}`)}</span> <RuleText text={ruleName(item) || id} />
-      </li>)}</ul>
-    </div>)}
-    {cards.map(([zone, items]) => items.length > 0 && <div key={zone}>
-      <strong>{t(zone === 'main' ? 'botCup.mainDeck' : 'botCup.deckSideboard')}</strong>
-      <ul>{items.map(({ name, count: delta }) => <li key={name}>
-        <span data-change={delta > 0 ? 'added' : 'removed'}>{delta > 0 ? '+' : '−'}{Math.abs(delta)}</span> <CardPreviewName card={{ name }} />
-      </li>)}</ul>
-    </div>)}
-  </details>;
+    })}
+    {cards > 0 && <small data-change="changed">{t('botChanges.deckCount', { count: cards })}</small>}
+    {open && changes.total > 0 && <button type="button" onClick={open}>{t('botCup.seeChanges')}</button>}
+  </p>;
 }
 
 type Group = 'opening' | 'general' | 'matchups' | 'sideboard' | 'profiles' | 'deck';
@@ -117,7 +50,7 @@ function strategyGroups(version: FrozenVersion): Record<Exclude<Group, 'deck'>, 
 }
 
 /** One bot's strategy: its rules by moment of the game, each saying when it applies, what must hold and what it does. */
-function Strategy({ version, prior }: { version: FrozenVersion; prior?: FrozenVersion }) {
+function Strategy({ version, prior, openChanges }: { version: FrozenVersion; prior?: FrozenVersion; openChanges?: () => void }) {
   const t = useT();
   const groups = strategyGroups(version);
   const order: Group[] = ['opening', 'general', 'matchups', 'sideboard', 'profiles', 'deck'];
@@ -130,7 +63,7 @@ function Strategy({ version, prior }: { version: FrozenVersion; prior?: FrozenVe
     sideboard: version.deck.sideboard.map(({ name, count }) => ({ name, amount: count })),
   };
   const cards = [...deck.main, ...deck.sideboard];
-  const changes = new Map(prior ? zones.flatMap((zone) => ruleDiff(version.ruleset[zone] ?? [], prior.ruleset[zone] ?? [])
+  const changes = new Map(prior ? zones.flatMap((zone) => ruleDiff(version.ruleset[zone] ?? [], prior.ruleset[zone] ?? [], zone !== 'rules')
     .flatMap(({ id, kind }) => kind === 'removed' ? [] : [[zone + ':' + id, kind] as const])) : []);
   const zoneOf = (current: Group) => current === 'sideboard' ? 'sideboard' : current === 'profiles' ? 'profiles' : 'rules';
   const kindOf = (current: Group): RuleKind => current === 'sideboard' ? 'sideboard' : current === 'profiles' ? 'profile' : 'rule';
@@ -139,7 +72,8 @@ function Strategy({ version, prior }: { version: FrozenVersion; prior?: FrozenVe
     .map((rule) => ({ rule, key: ruleKey(rule, (version.ruleset[zoneOf(group)] ?? []).indexOf(rule)) }))
     .filter(({ rule }) => !needle || JSON.stringify(rule).toLowerCase().includes(needle));
   const card = ({ rule, key }: (typeof rules)[number]) => <RuleCard key={key} data={rule} cards={cards} kind={kindOf(group)}
-    change={changes.get(zoneOf(group) + ':' + key) as 'added' | 'changed' | undefined} />;
+    change={changes.get(zoneOf(group) + ':' + key) as 'added' | 'changed' | undefined}
+    earlier={zoneOf(group) === 'rules' ? earlierRules(version.ruleset.rules ?? [], rule) : []} />;
   const byOpponent = new Map<string, typeof rules>();
   if (group === 'matchups') for (const item of rules) {
     const archetype = opponentArchetype(item.rule.when) ?? '';
@@ -153,7 +87,7 @@ function Strategy({ version, prior }: { version: FrozenVersion; prior?: FrozenVe
           download={`${version.botId}-${version.number}.json`}><Download size={14} aria-hidden="true" />{t('botCup.downloadVersion')}</a>
       </p>
     </header>
-    {prior && <VersionDelta current={version} previous={prior} />}
+    {prior && <VersionDelta current={version} previous={prior} open={openChanges} />}
     <div className={styles.groupPicker}>
       {available.map((item) => <button key={item} type="button" aria-pressed={item === group} onClick={() => setGroup(item)}>
         {t(groupTitles[item])}{item !== 'deck' && <small>{groups[item].length}</small>}
@@ -174,7 +108,9 @@ function Strategy({ version, prior }: { version: FrozenVersion; prior?: FrozenVe
 }
 
 /** Every bot's frozen strategy for the round: pick a bot on the left, read its rules on the right. */
-export function Strategies({ versions, previous }: { versions: FrozenVersion[]; previous?: FrozenVersion[] }) {
+export function Strategies({ versions, previous, openChanges }: {
+  versions: FrozenVersion[]; previous?: FrozenVersion[]; openChanges?: () => void;
+}) {
   const t = useT();
   const [botId, setBot] = useState('');
   const version = versions.find((item) => item.botId === botId) ?? versions[0];
@@ -190,7 +126,7 @@ export function Strategies({ versions, previous }: { versions: FrozenVersion[]; 
           <small>{t('botCup.ruleCount', { count: (item.ruleset.rules?.length ?? 0) + (item.ruleset.sideboard?.length ?? 0) })}</small>
         </button>)}
       </div>
-      <Strategy key={version.botId} version={version} prior={previous?.find((item) => item.botId === version.botId)} />
+      <Strategy key={version.botId} version={version} prior={previous?.find((item) => item.botId === version.botId)} openChanges={openChanges} />
     </div>
   </section>;
 }

@@ -155,8 +155,10 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
   const cardScopes: (string | null)[][] = [];
   const { view, fetcher } = mount('/tournaments/bots', (path) => {
     if (path === root) return { tournaments: [finished], viewer: null };
-    if (path.endsWith('/rounds/5')) return { ...rounds[4], versions: [version(5)], pairings: [] };
-    if (path.endsWith('/rounds/6')) return { ...rounds[5], versions: [version(6)], cardWinratesAvailable: true, pairings: [
+    if (path.endsWith('/rounds/5')) return { ...rounds[4], versions: [version(5)], engineRevision: 'playmat-rust@aaaaaaa1:x', pairings: [
+      { a: 'black', b: 'red', aWins: 10, bWins: 15, draws: 0, completed: 25, total: 25, winner: 'red', games: { aWins: 20, bWins: 34, draws: 0 } },
+    ] };
+    if (path.endsWith('/rounds/6')) return { ...rounds[5], versions: [version(6)], cardWinratesAvailable: true, engineRevision: 'playmat-rust@bbbbbbb2:y', pairings: [
       { a: 'black', b: 'red', aWins: 15, bWins: 9, draws: 1, completed: 25, total: 25, winner: 'black', games: { aWins: 30, bWins: 24, draws: 6 } },
       { a: 'black', b: 'green', aWins: 20, bWins: 5, draws: 0, completed: 25, total: 25, winner: 'black', games: { aWins: 42, bWins: 15, draws: 0 } },
       { a: 'red', b: 'green', aWins: 13, bWins: 12, draws: 0, completed: 25, total: 25, winner: 'red', games: { aWins: 30, bWins: 29, draws: 0 } },
@@ -201,14 +203,26 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
   expect(view.getByRole('button', { name: /^Luna against Red: 50% \(30–24–6\)/ })).toBeTruthy();
   expect(view.getByRole('button', { name: /^The Rock against Red: 49\.2% \(29–30\)/ })).toBeTruthy();
 
+  // a strategy names its changes in one line and leads to the Changes tab, which reads them against the results
   fireEvent.click(view.getByRole('tab', { name: 'Strategies' }));
-  const changes = await view.findByText('Changes from the previous round');
-  fireEvent.click(changes);
-  const delta = within(changes.closest('details')!);
-  expect(delta.getByText('Save Push')).toBeTruthy();
-  expect(delta.queryByText('Trade with early threats')).toBeNull();
-  expect(delta.getByText('+1').getAttribute('data-change')).toBe('added');
-  expect(delta.getByText('−1').getAttribute('data-change')).toBe('removed');
+  const since = within((await view.findByText('Since round 5')).closest('p')!);
+  expect(since.getByText('Added 1').getAttribute('data-change')).toBe('added');
+  expect(since.getByText('Deck 2')).toBeTruthy();
+  fireEvent.click(since.getByRole('button', { name: 'See what changed and how it played' }));
+  expect(view.getByRole('tab', { name: 'Changes' }).getAttribute('aria-selected')).toBe('true');
+  const shifts = view.getByRole('region', { name: 'Round 5 → round 6' });
+  expect(within(shifts).getByText('Engine').closest('p')!.textContent).toContain('aaaaaaa → bbbbbbb · changed for every bot');
+  const shift = within(shifts).getByRole('button', { name: /^Luna vs Red/ });
+  expect(shift.textContent).toContain('37% → 50% +13');
+  expect(shift.textContent).toContain('Within chance');
+  expect(shift.textContent).toContain('Changed: Luna');
+  const side = within(shifts).getByRole('region', { name: 'Luna' });
+  expect(within(side).getByText('Nothing written against Red: only general changes.')).toBeTruthy();
+  fireEvent.click(within(side).getByText('Other changes · 1'));
+  expect(within(side).getByText('Save Push')).toBeTruthy();
+  expect(within(side).queryByText('Trade with early threats')).toBeNull();
+  expect(within(side).getByText('+1').getAttribute('data-change')).toBe('added');
+  expect(within(side).getByText('−1').getAttribute('data-change')).toBe('removed');
 
   // card stats start global, read every page of the scope, and hide cards below the hand minimum
   fireEvent.click(view.getByRole('tab', { name: 'Cards' }));

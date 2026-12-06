@@ -57,6 +57,8 @@ type FrozenVersionResponse = Omit<FrozenVersion, 'deck' | 'number'> & {
 };
 export type FrozenRound = Pick<RoundSummary, 'number' | 'kind' | 'status'> & {
   versions: FrozenVersion[]; pairings: Pairing[]; cardWinratesAvailable?: boolean;
+  /** the engine build the round played on, `playmat-rust@<commit>:<digest>` */
+  engineRevision?: string | null;
 };
 export type FrozenRoundResponse = Omit<FrozenRound, 'versions'> & { versions: FrozenVersionResponse[] };
 

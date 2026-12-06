@@ -1,3 +1,4 @@
+import type { Rule } from './botTournamentApi';
 import type { MessageKey, Translate } from '../i18n';
 import messages from '../i18n/en/botTournaments';
 
@@ -25,3 +26,18 @@ export function conditionLabel(t: Translate, key: string): { label: string; oper
 /** A rule's name: its title, or its id spelled out. */
 export const ruleName = (rule: { title?: string; archetype?: string; id?: string; decision?: string }) =>
   rule.title ?? (rule.id ? humanize(rule.id) : rule.archetype ? humanize(rule.archetype) : rule.decision ? humanize(rule.decision) : '');
+
+/**
+ * The rules the engine tries before this one at the same moment. It sorts a ruleset by priority (ties keep their
+ * order) and takes the first rule whose conditions hold and that picks an option, so a rule acts only when none of
+ * these did. Rules that only exclude options or defer never decide, so they are left out.
+ */
+export function earlierRules(all: Rule[], rule: Rule): Rule[] {
+  if (!rule.decision || typeof rule.priority !== 'number') return [];
+  const index = all.indexOf(rule);
+  return all.filter((other, position) => other !== rule && other.decision === rule.decision
+    && typeof other.priority === 'number'
+    && (other.priority > rule.priority! || (other.priority === rule.priority && position < index))
+    && !['defer', 'exclude'].includes(String(other.then?.type)))
+    .sort((a, b) => b.priority! - a.priority!);
+}
