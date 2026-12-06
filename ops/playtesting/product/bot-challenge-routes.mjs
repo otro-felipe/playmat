@@ -42,6 +42,22 @@ function inputShape(input) {
     || (input.deckId!==undefined && typeof input.deckId!=='string')) throw invalid('Provide a deck or a saved deck ID')
 }
 
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const passKeys = new Set(['PASS_PRIORITY_UNTIL_TURN_END_STEP','PASS_PRIORITY_UNTIL_NEXT_TURN','PASS_PRIORITY_UNTIL_MY_NEXT_TURN',
+  'PASS_PRIORITY_UNTIL_STACK_RESOLVED','PASS_PRIORITY_CANCEL_ALL_ACTIONS'])
+/** One of the board's answers: the game client's call (a clicked object, a button, an amount, a mana type, a pass key) */
+function boardCall(call) {
+  if (!object(call) || Object.keys(call).some(key=>!['type','value'].includes(key))) return false
+  const {type,value} = call
+  if (type==='uuid') return value===null || (typeof value==='string' && uuidPattern.test(value))
+  if (type==='boolean') return typeof value==='boolean'
+  if (type==='integer') return integer(value,-(2**31),2**31-1)
+  if (type==='string') return typeof value==='string' && value.length<=1000
+  if (type==='manaType') return typeof value==='string' && /^[A-Z_]{1,24}$/.test(value)
+  if (type==='action') return passKeys.has(value)
+  return false
+}
+
 const asDeckCards = cards => cards.map(({cardName,amount})=>({name:cardName,count:amount}))
 const validatorDeck = deck => ({name:'Challenge',data:{
   cards:deck.main.map(({name,count})=>({cardName:name,amount:count})),
@@ -71,10 +87,22 @@ export function createBotChallengeRoutes({pool,resolveActor,validateDeck,body,se
     return {...state,steps:state.steps.map(step=>step.decision
       ? {...step,decision:explainDecision(step.decision,session.bots,players)} : step)}
   }
-  /** The human's last decision this turn, which an undo returns to: a misclick is fixed within the turn it happened. */
+  /**
+   * The human's last decision this turn that changed the game, which an undo returns to: a misclick is fixed within
+   * the turn it happened. A board click the game ignored (a tapped land, a pass key outside priority) is skipped.
+   */
+  const undoIndex = session => {
+    if (session.state?.type!=='decision') return -1
+    for (let index=session.history.length-1; index>=0; index--) {
+      const entry = session.history[index]
+      if (entry.turn!==session.state.view.turn) return -1
+      if (!entry.noop) return index
+    }
+    return -1
+  }
   const undoTarget = session => {
-    const last = session.history.at(-1)
-    return session.state?.type==='decision' && last && last.turn===session.state.view.turn ? last.id : null
+    const index = undoIndex(session)
+    return index<0 ? null : session.history[index].id
   }
   const payload = session => {
     const undo = undoTarget(session)
@@ -110,8 +138,14 @@ export function createBotChallengeRoutes({pool,resolveActor,validateDeck,body,se
     try {
       const previous = session.state
       session.state = explain(session,await session.engine.step(input))
-      if (previous?.type==='decision' && input.option!==undefined)
-        session.history.push({id:input.id,option:input.option,turn:previous.view.turn})
+      if (previous?.type==='decision' && input.id!==undefined) {
+        const next = session.state
+        // the same question again, or a new one on an unchanged board: the game ignored the answer
+        const noop = next.type==='decision' && !next.steps && next.decision===previous.decision
+          && (next.id===input.id || JSON.stringify(next.view)===JSON.stringify(previous.view))
+        const {id,...answer} = input
+        session.history.push({id,answer,turn:previous.view.turn,...(noop&&{noop})})
+      }
       const now = Date.now()
       session.expiresAt = Math.min(session.createdAt+lifeTime,now+(session.state.type==='finished'?terminalTime:idleTime))
       if (session.state.type==='finished') stopEngine(session)
@@ -131,14 +165,15 @@ export function createBotChallengeRoutes({pool,resolveActor,validateDeck,body,se
    */
   async function undo(session) {
     session.busy = true
-    const kept = session.history.slice(0,-1)
-    const target = session.history.at(-1)
+    const index = undoIndex(session)
+    const kept = session.history.slice(0,index)
+    const target = session.history[index]
     const engine = startChallengeProcess(binary,{responseTimeout})
     try {
       let state = await engine.step(session.request)
       for (const choice of kept) {
         if (state.type!=='decision' || state.id!==choice.id) throw conflict('The game could not be replayed to that action')
-        state = await engine.step({id:choice.id,option:choice.option})
+        state = await engine.step({id:choice.id,...choice.answer})
       }
       if (state.type!=='decision' || state.id!==target.id) throw conflict('The game could not be replayed to that action')
       const old = session.engine
@@ -220,15 +255,17 @@ export function createBotChallengeRoutes({pool,resolveActor,validateDeck,body,se
       closeSession(session)
       send(res,200,{closed:true})
     } else if (operation==='action' && req.method==='POST') {
-      const input = await body(req,'json',512)
+      const input = await body(req,'json',2048)
       if (!object(input) || Object.keys(input).length!==2 || !integer(input.id,0,Number.MAX_SAFE_INTEGER)
-        || typeof input.option!=='string' || input.option.length>80) throw invalid('Provide the decision ID and one option')
+        || (Object.hasOwn(input,'option') ? typeof input.option!=='string' || input.option.length>80 : !boardCall(input.call)))
+        throw invalid('Provide the decision ID and one option or board answer')
       if (session.busy || session.state?.type!=='decision' || session.state.id!==input.id || !session.engine)
         throw conflict('This decision is no longer active')
-      if (!session.state.options.some(option=>option.id===input.option)) throw invalid('Choose one of the offered options')
+      if (input.option!==undefined && !session.state.options.some(option=>option.id===input.option))
+        throw invalid('Choose one of the offered options')
       session.steps = (session.steps??0)+1
       if (session.steps>maxSteps) { closeSession(session); throw new ProductError(410,'The challenge reached its action limit') }
-      send(res,200,await advance(session,{id:input.id,option:input.option}))
+      send(res,200,await advance(session,input.option!==undefined?{id:input.id,option:input.option}:{id:input.id,call:input.call}))
     } else if (operation==='undo' && req.method==='POST') {
       const input = await body(req,'json',512)
       if (!object(input) || Object.keys(input).length!==1 || !integer(input.id,0,Number.MAX_SAFE_INTEGER))

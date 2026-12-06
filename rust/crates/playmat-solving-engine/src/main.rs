@@ -495,14 +495,10 @@ impl GamePlayer<'_> {
         if let Some(human) = self.human.as_mut().filter(|_| seat == 0) {
             // The human client already opens the ability picker for a card click.
             options.retain(|option| !matches!(option.answer, Answer::PriorityAbility(_, _)));
-            let prompt = match query {
-                Some(Query::YesNo { message } | Query::Choice { message, .. }) => Some(message.as_str()),
-                _ => None,
-            };
             return match options.as_slice() {
                 [] => fallback,
                 [only] => only.answer.clone(),
-                _ => match human.choose(game, id, decision, &view, &options, prompt) {
+                _ => match human.choose(game, id, decision, query, &view, &options) {
                     Ok(answer) => answer,
                     Err(error) => { self.error = Some(error); Answer::Stop }
                 },

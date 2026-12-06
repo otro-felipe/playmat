@@ -690,6 +690,83 @@ test('[BOT-CHALLENGE-AC-003] the real challenge streams the bot\'s turn and undo
     assert.equal((await f.request(session+'/close',player,{})).status,200)
 })
 
+test('[BOT-CHALLENGE-AC-004] the real challenge is played with the board\'s calls: clicks, ignored clicks and undo',
+  {skip:!databaseUrl||!challengeEngine},async t=>{
+    const f=await fixture(t,{botChallenge:{binary:challengeEngine}})
+    const input=localTournament()
+    input.version=2
+    input.rounds.at(-1).versions=input.bots.map(({id,archetype})=>({botId:id,
+      deck:{main:[{name:id==='red'?'Mountain':'Swamp',count:60}],sideboard:[]},
+      ruleset:{id,archetype,version:'final',rules:[]},
+    }))
+    const imported=await (await f.request(tournaments+'/import',f.staff,input)).json()
+    const tournament=await (await f.request(tournaments+'/'+imported.tournamentId)).json()
+    const black=tournament.entries.find(entry=>entry.name==='Waste Not')
+    const challenge=botRoute+'/'+black.botId+'/challenge'
+    const deck={main:[{name:'Mountain',count:30},{name:'Monastery Swiftspear',count:30}],sideboard:[]}
+    // the seed is random: a hand with a Mountain and a Swiftspear keeps priority after the land, so the land can be undone
+    let player,session,state,next
+    const act=async body=>{
+      const response=await f.request(session+'/action',player,body)
+      const json=await response.json()
+      return {status:response.status,...json}
+    }
+    for (let attempt=0; attempt<10; attempt++) {
+      const started=await f.request(challenge,{},{deck,versionId:black.versionId,first:0})
+      const reply=await started.json()
+      assert.equal(started.status,201,reply.error)
+      player={Cookie:started.headers.get('set-cookie').split(';')[0]}
+      session=challenge+'/'+reply.sessionId
+      state=reply.state
+      if (attempt===0) {
+        assert.equal(state.decision,'mulligan')
+        assert.equal(state.board.method,'GAME_ASK')
+        assert.equal(state.board.data.options.webPrompt,'mulligan')
+        assert.match(state.view.myPlayerId,/^[0-9a-f-]{36}$/)
+        for (const call of [{type:'action',value:'CONCEDE'},{type:'uuid',value:'B12'},{type:'boolean',value:'no'},{type:'mystery',value:1}])
+          assert.equal((await act({id:state.id,call})).status,400,JSON.stringify(call))
+      }
+      const names=Object.values(state.view.myHand).map(card=>card.name)
+      if (names.includes('Mountain') && names.includes('Monastery Swiftspear')) break
+      assert.equal((await f.request(session+'/close',player,{})).status,200)
+    }
+    next=await act({id:state.id,call:{type:'boolean',value:false}})
+    assert.equal(next.status,200,next.error)
+    state=next.state
+    while (state.type==='decision' && state.decision!=='priority') {
+      next=await act({id:state.id,call:{type:'boolean',value:true}})
+      assert.equal(next.status,200,next.error)
+      state=next.state
+    }
+    assert.equal(state.board.method,'GAME_SELECT')
+    const playable=Object.keys(state.view.canPlayObjects.objects)
+    const land=playable.find(id=>state.view.myHand[id]?.name==='Mountain')
+    assert.ok(land,'a Mountain in hand can be played')
+    const played=await act({id:state.id,call:{type:'uuid',value:land}})
+    assert.equal(played.status,200,played.error)
+    assert.equal(played.state.view.players[0].battlefield[land]?.name,'Mountain','the land keeps its id on the battlefield')
+    assert.equal(played.undo,state.id)
+    // a click the game ignores is asked again, and an undo skips it
+    const ignored=await act({id:played.state.id,call:{type:'uuid',value:'00000000-0000-4000-8000-000000000000'}})
+    assert.equal(ignored.status,200,ignored.error)
+    assert.equal(ignored.state.type,'decision')
+    assert.equal(ignored.state.decision,played.state.decision)
+    assert.equal(ignored.undo,state.id,'the ignored click is not the action an undo returns to')
+    const back=await f.request(session+'/undo',player,{id:state.id})
+    const undone=await back.json()
+    assert.equal(back.status,200,undone.error)
+    assert.equal(undone.state.id,state.id)
+    assert.ok(undone.state.view.myHand[land],'the Mountain is back in hand')
+    const again=await act({id:state.id,call:{type:'uuid',value:land}})
+    assert.equal(again.state.id,played.state.id,'the replayed game asks the same next question')
+    // F5 passes the turn: the bot's turn comes back as steps
+    const passed=await act({id:again.state.id,call:{type:'action',value:'PASS_PRIORITY_UNTIL_NEXT_TURN'}})
+    assert.equal(passed.status,200,passed.error)
+    assert.ok(passed.state.type==='finished' || passed.state.view.turn>again.state.view.turn)
+    assert.ok((passed.state.steps??[]).length>0)
+    assert.equal((await f.request(session+'/close',player,{})).status,200)
+})
+
 test('[BOT-AC-006] exports exact reproduction inputs for a finished round only', {skip:!databaseUrl}, async t=>{
   const f=await fixture(t)
   const {id}=await (await f.request(tournaments,f.staff,{name:'Reproduction',bestOf:3,capacity:2,matchesPerPair:1})).json()

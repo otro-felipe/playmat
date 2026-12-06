@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Download, FastForward, Play, Undo2 } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { useStore } from 'zustand';
 import { DeckSerializer } from '../../core/decks/DeckSerializer';
 import type { DeckCardInfo } from '../../core/decks/types';
 import type { GameView } from '../../protocol/generated/views';
@@ -9,6 +10,8 @@ import { registerMessages, useT, type MessageKey, type Translate } from '../i18n
 import messages from '../i18n/en/botTournaments';
 import tournamentMessages from '../i18n/en/events';
 import { request, TournamentRequestError } from '../tournaments/tournamentApi';
+import { MatchErrorBoundary } from '../match/MatchErrorBoundary';
+import { MatchStage } from '../match/MatchStage';
 import { Button } from '../ui/Button';
 import { CardPreviewName } from '../ui/CardMarkdown';
 import { Dialog } from '../ui/Dialog';
@@ -16,6 +19,7 @@ import { RuleText } from './BotRuleCard';
 import { botTournamentPath, ownedBotsApi } from './botTournamentApi';
 import { replayDecisionText } from './botDecisionText';
 import { ChallengeBoard, ChallengeReplay } from './ChallengeReplay';
+import { ChallengeTable, describeCall, type BoardCall, type BoardPrompt } from './challengeTable';
 import { downloadReplay, type ChallengeFrame, type ChallengeResult, type ChallengeStep } from './challengeReplayFile';
 import { word } from './ruleWords';
 import styles from './BotChallenge.module.css';
@@ -32,13 +36,16 @@ type Option = {
 };
 type Decision = {
   type: 'decision'; id: number; decision: string; prompt?: string; view: GameView; options: Option[];
+  /** the decision as the board's prompt: answered by clicking the board */
+  board?: BoardPrompt;
   context: { source_card?: string | null; your_turn?: boolean; remaining_mana_cost?: string; enter_untapped_life?: number };
   steps?: ChallengeStep[];
 };
 type Finished = { type: 'finished'; status: 'complete' | 'incomplete'; winner: number | null; turns: number; steps?: ChallengeStep[] };
 /** `undo`: the visitor's last decision this turn, which the game can return to */
 type Session = { sessionId: string; state: Decision | Finished; undo?: number };
-type Answer = { id: number; option: string; asked: Decision; choice: string };
+/** the visitor's answer: one of the decision's options (the panel), or what the board sent */
+type Answer = { id: number; asked: Decision; choice: string } & ({ option: string; call?: never } | { call: BoardCall; option?: never });
 type Archive = { frames: ChallengeFrame[]; result: ChallengeResult };
 type DeckLine = { name: string; count: number };
 type Start = { versionId: string; first?: 0 | 1 } & ({ deckId: string } | { deck: { main: DeckLine[]; sideboard: DeckLine[]; companion?: string } });
@@ -140,7 +147,7 @@ function BotChallenge({ botId, versionId }: { botId: string; versionId: string }
 
   function receive(response: Session, answer?: Answer) {
     if (answer) {
-      marks.current.set(answer.id, log.current.length);
+      if (!marks.current.has(answer.id)) marks.current.set(answer.id, log.current.length);
       log.current.push({ view: answer.asked.view, human: { kind: answer.asked.decision, choice: answer.choice } });
     }
     const steps = response.state.steps ?? [];
@@ -177,7 +184,7 @@ function BotChallenge({ botId, versionId }: { botId: string; versionId: string }
     onSuccess: (response) => receive(response),
   });
   const action = useMutation({
-    mutationFn: ({ id, option }: Answer) => request<Session>(sessionPath + '/action', { id, option }),
+    mutationFn: ({ id, option, call }: Answer) => request<Session>(sessionPath + '/action', option !== undefined ? { id, option } : { id, call }),
     onSuccess: receive,
     async onError(error) {
       if (error instanceof TournamentRequestError && error.status === 409) await session.refetch();
@@ -219,9 +226,71 @@ function BotChallenge({ botId, versionId }: { botId: string; versionId: string }
   const name = bot.data?.name;
   const lastView = archive?.frames.at(-1)?.view;
   const finished = !step && archive && (!state || state.type === 'finished');
+
+  // The board: a live match stage fed by the challenge, for a game whose decisions come as the board's prompts.
+  const [table, setTable] = useState<ChallengeTable | null>(null);
+  const boardGame = state?.type === 'decision' && !!state.board;
+  const answer = useEffectEvent((call: BoardCall) => {
+    const asked = client.getQueryData<Session>(['bot-challenge-session', botId, sessionId])?.state;
+    if (asked?.type !== 'decision') return Promise.reject(new Error(t('botChallenge.yourAction')));
+    const choice = asked.decision === 'mulligan' && call.type === 'boolean'
+      ? t(call.value ? 'botChallenge.mulligan' : 'botChallenge.keep')
+      : describeCall(call, asked.view, { you: t('botChallenge.you'), opponent: name ?? t('botChallenge.opponent'),
+        yes: t('botChallenge.yes'), no: t('botChallenge.no'), done: t('botChallenge.done') });
+    return action.mutateAsync({ id: asked.id, call, asked, choice });
+  });
+  // a game is played on the board from its first board prompt to its result, the bot's last moves included
+  const boardId = sessionId && (boardGame || table?.gameId === sessionId) ? sessionId : '';
+  useEffect(() => {
+    if (!boardId) return;
+    const created = new ChallengeTable(boardId, {
+      answer: (call) => answer(call),
+      concede: () => setEnding(true),
+    });
+    // the table is an external system (an event bus and a game session) the board renders from
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- created and disposed with the challenge it plays
+    setTable(created);
+    return () => {
+      created.dispose();
+      setTable((current) => current === created ? null : current);
+    };
+  }, [boardId]);
+  // the bot's turn, one board at a time; then the visitor's question
+  useEffect(() => {
+    if (table && step) table.show(step.view);
+  }, [table, step]);
+  useEffect(() => {
+    if (table && !step && state?.type === 'decision' && state.board) table.ask(state.board, state.view);
+  }, [table, step, state]);
+  const onBoard = !!table && table.gameId === sessionId && (!!step || state?.type === 'decision');
+
   if (watching && archive) return <ChallengeReplay frames={archive.frames} bot={bot.data} result={archive.result}
     gameId={sessionId || 'challenge-replay'} close={() => setWatching(false)} />;
   const busy = action.isPending || undo.isPending || session.isFetching || close.isPending;
+  const endDialog = <Dialog open={ending} onOpenChange={setEnding} title={t('botChallenge.endConfirm')} returnFocusRef={endButton}
+    footer={<><Button variant="quiet" onClick={() => setEnding(false)}>{t('cup.cancel')}</Button>
+      <Button variant="decision" busy={close.isPending} onClick={() => close.mutate(true)}>{t('botChallenge.end')}</Button></>}>
+    {close.error && <p role="alert">{close.error.message}</p>}
+  </Dialog>;
+  if (onBoard && table) return <main className={styles.stage}>
+    <header className={styles.strip}>
+      <Link className={styles.back} to={botTournamentPath} aria-label={t('botCup.return')}><ArrowLeft size={18} aria-hidden="true" /></Link>
+      <h1>{name ? t('botChallenge.title', { name }) : t('botChallenge.titlePending')}</h1>
+      {step ? <BotTurn step={step} botName={name} pace={pace} choosePace={choosePace} skip={() => setQueue(null)} compact />
+        : <p className={styles.turn} aria-live="polite"><strong>{t('botChallenge.yourMove')}</strong> {t('botChallenge.boardHint')}</p>}
+      {!step && session.data?.undo !== undefined && <Button size="sm" variant="quiet" disabled={busy} busy={undo.isPending}
+        title={t('botChallenge.undoHint')} onClick={() => undo.mutate(session.data!.undo!)}>
+        <Undo2 size={16} aria-hidden="true" />{t('botChallenge.undo')}</Button>}
+      <Button ref={endButton} size="sm" onClick={() => setEnding(true)}>{t('botChallenge.end')}</Button>
+      {(action.error ?? undo.error) && <p role="alert" className={styles.stripError}>{(action.error ?? undo.error)?.message}</p>}
+    </header>
+    <div className={styles.table}>
+      <MatchErrorBoundary gameId={table.gameId} backLabel={t('botChallenge.end')} onBack={() => setEnding(true)}>
+        <ChallengeStage table={table} botName={name} onLeave={() => setEnding(true)} />
+      </MatchErrorBoundary>
+    </div>
+    {endDialog}
+  </main>;
   return <main className={state?.type === 'decision' || step || (finished && lastView) ? styles.playing : styles.page}>
     <header className={styles.header}>
       <Link className={styles.back} to={botTournamentPath}><ArrowLeft size={18} aria-hidden="true" />{t('botCup.return')}</Link>
@@ -263,20 +332,35 @@ function BotChallenge({ botId, versionId }: { botId: string; versionId: string }
       : <section className={styles.panel}>
         {bot.error ? <><p role="alert">{bot.error.message}</p><div><Button onClick={() => void bot.refetch()}>{t('cup.retry')}</Button></div></> : <p role="status">{t('cup.loading')}</p>}
       </section>}
-    <Dialog open={ending} onOpenChange={setEnding} title={t('botChallenge.endConfirm')} returnFocusRef={endButton}
-      footer={<><Button variant="quiet" onClick={() => setEnding(false)}>{t('cup.cancel')}</Button>
-        <Button variant="decision" busy={close.isPending} onClick={() => close.mutate(true)}>{t('botChallenge.end')}</Button></>}>
-      {close.error && <p role="alert">{close.error.message}</p>}
-    </Dialog>
+    {endDialog}
   </main>;
 }
 
+/** The live board of a challenge: the visitor's seat below, the bot's above, played with the mouse. */
+function ChallengeStage({ table, botName, onLeave }: { table: ChallengeTable; botName?: string; onLeave(): void }) {
+  const t = useT();
+  const state = useStore(table.session.store);
+  if (!state.view) return <p className={styles.waiting} role="status">{t('cup.loading')}</p>;
+  return <MatchStage session={table.session} state={state} onLeave={onLeave} leaveLabel={t('botChallenge.end')}
+    seatDisplayNames={{ You: t('botChallenge.you'), 'Ruleset Bot': botName ?? t('botChallenge.opponent') }} />;
+}
+
 /** The bot's turn played back at a readable pace: what it did, a speed, and a way to skip to the visitor's next prompt. */
-function BotTurn({ step, botName, pace, choosePace, skip }: {
-  step: ChallengeStep; botName?: string; pace: number; choosePace(value: number): void; skip(): void;
+function BotTurn({ step, botName, pace, choosePace, skip, compact }: {
+  step: ChallengeStep; botName?: string; pace: number; choosePace(value: number): void; skip(): void; compact?: boolean;
 }) {
   const t = useT();
   const caption = stepCaption(t, step);
+  if (compact) return <aside className={styles.botStrip} aria-label={t('botChallenge.botActing', { name: botName ?? t('botChallenge.opponent') })}>
+    <p className={styles.acting} aria-live="polite"><Play size={14} aria-hidden="true" />{t('botChallenge.botActing', { name: botName ?? t('botChallenge.opponent') })}
+      {caption && <span className={styles.caption}> · <RuleText text={caption} /></span>}</p>
+    <label>{t('botChallenge.pace')}
+      <select value={pace} onChange={(event) => choosePace(Number(event.target.value))}>
+        {paces.map((value) => <option key={value} value={value}>{value}×</option>)}
+      </select>
+    </label>
+    <Button size="sm" onClick={skip}><FastForward size={16} aria-hidden="true" />{t('botChallenge.skip')}</Button>
+  </aside>;
   return <aside className={styles.decisions} aria-label={t('botChallenge.botActing', { name: botName ?? t('botChallenge.opponent') })}>
     <header aria-live="polite">
       <p className={styles.acting}><Play size={14} aria-hidden="true" />{t('botChallenge.botActing', { name: botName ?? t('botChallenge.opponent') })}</p>

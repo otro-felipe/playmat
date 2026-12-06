@@ -21,6 +21,9 @@ const optionFields = ['id','type','action_kind','card','player','zone','controll
 const decisionFields = ['id','seat','decision','rule_id','turn','step','observation','options','chosen','fallback','excluded_by',
   'overridden','guarded']
 const observationFields = [...contextFields,'own_hand','lands_in_hand','stack','archetype_evidence']
+/** The board's prompts (the game host's callbacks), which the visitor answers by clicking the board */
+const boardMethods = new Set(['GAME_SELECT','GAME_TARGET','GAME_ASK','GAME_CHOOSE_ABILITY','GAME_CHOOSE_PILE',
+  'GAME_CHOOSE_CHOICE','GAME_PLAY_MANA','GAME_PLAY_XMANA','GAME_GET_AMOUNT','GAME_GET_MULTI_AMOUNT'])
 const select = (data,fields) => Object.fromEntries(fields.filter(key=>Object.hasOwn(data,key)).map(key=>[key,data[key]]))
 const unavailable = () => new ProductError(503,'The challenge engine is unavailable')
 
@@ -63,8 +66,11 @@ function seatMessage(message) {
       || typeof option.type!=='string' || ids.has(option.id)) throw unavailable()
     ids.add(option.id)
   }
+  const {board} = message
+  if (board!==undefined && (!object(board) || !boardMethods.has(board.method) || !object(board.data))) throw unavailable()
   return {type:'decision',id:message.id,decision:message.decision,
     ...(typeof message.prompt==='string'&&{prompt:message.prompt.slice(0,1000)}),
+    ...(board&&{board:{method:board.method,data:board.data}}),
     view:publicView(view),
     context:object(context)?select(context,contextFields):{},options:options.map(option=>select(option,optionFields))}
 }

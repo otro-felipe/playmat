@@ -10,6 +10,17 @@ vi.mock('../spectator/SpectatorScreen', () => ({
   </div>,
 }));
 
+vi.mock('../match/MatchStage', () => ({
+  MatchStage: ({ session, state, onLeave }: { session: { respond(command: unknown): Promise<void> }; state: { prompt: { message: string } | null; view: { players?: { life?: number }[] } | null }; onLeave(): void }) =>
+    <div aria-label="Match board">
+      <p>{state.prompt?.message ?? 'No prompt'}</p>
+      <p>Bot life {state.view?.players?.[1]?.life}</p>
+      <button onClick={() => void session.respond({ type: 'boolean', value: true })}>Board yes</button>
+      <button onClick={() => void session.respond({ type: 'uuid', id: 'mountain-id' })}>Board Mountain</button>
+      <button onClick={onLeave}>Board leave</button>
+    </div>,
+}));
+
 const endpoint = '/api/playtesting/ruleset-bots/black/challenge';
 const metadata = { botId: 'black', name: 'Luna', archetype: 'Mono-Black Control', versionId: 'final', format: 'Pioneer' };
 const state = (id: number, type: 'decision' | 'finished' = 'decision') => type === 'finished'
@@ -142,4 +153,52 @@ test('[BOT-WEB-17] the bot\'s turn plays back at a pace, an action this turn can
   expect((await view.findByText('Burn the face'))).toBeTruthy();
   fireEvent.click(view.getByRole('button', { name: 'Back to the result' }));
   expect(await view.findByRole('button', { name: 'Download replay (JSON)' })).toBeTruthy();
+});
+
+test('[BOT-WEB-18] a board decision is played on the match stage: its clicks are calls, undo and the bot\'s turn stay', async () => {
+  const table = (life: number) => ({ turn: 1, myPlayerId: 'human', players: [{ playerId: 'human', name: 'You', life: 20 }, { playerId: 'bot', name: 'Ruleset Bot', life }],
+    myHand: { 'mountain-id': { id: 'mountain-id', name: 'Mountain' } } });
+  const decision = (id: number, method: string, message: string, extra: object = {}) => ({ type: 'decision', id, decision: id === 1 ? 'mulligan' : 'priority',
+    context: { your_turn: true }, view: table(20), options: [], board: { method, data: { message } }, ...extra });
+  const steps = [{ view: table(17), decision: { id: 9, actor: 'Luna', actor_seat: 1, kind: 'priority', selected: 'Swamp', chosen: { id: 'a', type: 'card', card: 'Swamp' }, provenance: { kind: 'fallback' } } }];
+  const posts: [string, unknown][] = [];
+  const view = renderChallenge((path, init) => {
+    if (init?.method === 'POST') posts.push([path.replace(endpoint, ''), callBody(init)]);
+    if (path.includes('/decks?')) return Response.json({ error: 'Sign in' }, { status: 401 });
+    if (path === endpoint + '?versionId=final') return Response.json(metadata);
+    if (path.endsWith('/close')) return Response.json({ closed: true });
+    if (path.endsWith('/practice/undo')) return Response.json({ sessionId: 'practice', state: decision(2, 'GAME_SELECT', 'Play spells and abilities.') });
+    if (path.endsWith('/practice/action')) {
+      const actions = posts.filter(([sent]) => sent.endsWith('/action')).length;
+      if (actions === 1) return Response.json({ sessionId: 'practice', state: decision(2, 'GAME_SELECT', 'Play spells and abilities.') });
+      if (actions === 2) return Response.json({ sessionId: 'practice', state: decision(3, 'GAME_SELECT', 'Mountain played.'), undo: 2 });
+      return Response.json({ sessionId: 'practice', state: decision(4, 'GAME_SELECT', 'Your second turn.', { steps }) });
+    }
+    return Response.json({ sessionId: 'practice', state: decision(1, 'GAME_ASK', 'Mulligan down to 6 cards?') });
+  });
+  await view.findByRole('heading', { name: 'Play against Luna' });
+  fireEvent.change(view.getByRole('textbox', { name: 'Pioneer deck list' }), { target: { value: '60 Mountain' } });
+  fireEvent.click(view.getByRole('button', { name: 'Start game' }));
+  expect(await view.findByText('Mulligan down to 6 cards?')).toBeTruthy();
+  expect(view.queryByRole('button', { name: 'Keep hand' })).toBeNull();
+  fireEvent.click(view.getByRole('button', { name: 'Board yes' }));
+  await view.findByText('Play spells and abilities.');
+  fireEvent.click(view.getByRole('button', { name: 'Board Mountain' }));
+  await view.findByText('Mountain played.');
+  fireEvent.click(view.getByRole('button', { name: /Undo my last action/ }));
+  await view.findByText('Play spells and abilities.');
+  fireEvent.click(view.getByRole('button', { name: 'Board Mountain' }));
+  // the bot's turn plays back on the board, then the next decision is asked there
+  expect(await view.findByRole('button', { name: 'Skip ahead' })).toBeTruthy();
+  expect(await view.findByText('Bot life 17')).toBeTruthy();
+  fireEvent.click(view.getByRole('button', { name: 'Skip ahead' }));
+  expect(await view.findByText('Your second turn.')).toBeTruthy();
+  expect(posts.filter(([sent]) => sent.startsWith('/practice/'))).toEqual([
+    ['/practice/action', { id: 1, call: { type: 'boolean', value: true } }],
+    ['/practice/action', { id: 2, call: { type: 'uuid', value: 'mountain-id' } }],
+    ['/practice/undo', { id: 2 }],
+    ['/practice/action', { id: 2, call: { type: 'uuid', value: 'mountain-id' } }],
+  ]);
+  fireEvent.click(view.getByRole('button', { name: 'Board leave' }));
+  expect(await view.findByRole('dialog', { name: 'End this challenge?' })).toBeTruthy();
 });

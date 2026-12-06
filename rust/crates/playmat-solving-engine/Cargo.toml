@@ -12,5 +12,6 @@ path = "src/main.rs"
 [dependencies]
 playmat-ai = { path = "../playmat-ai" }
 playmat-engine = { path = "../playmat-engine" }
+playmat-host = { path = "../playmat-host" }
 serde.workspace = true
 serde_json.workspace = true
