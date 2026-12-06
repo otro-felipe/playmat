@@ -173,6 +173,8 @@ function BotChallenge({ botId, versionId }: { botId: string; versionId: string }
   function resetSession(keep: boolean) {
     if (keep && log.current.length && !archive) setArchive({ frames: log.current, result: { status: 'ended', winner: null } });
     if (!keep) forget();
+    // a game ended during the bot's turn stops playing it back: its steps are already in the replay
+    setQueue(null);
     rememberSession(storageKey, '');
     setSessionId('');
     setEnding(false);

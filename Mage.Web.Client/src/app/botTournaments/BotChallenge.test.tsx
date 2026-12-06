@@ -202,3 +202,24 @@ test('[BOT-WEB-18] a board decision is played on the match stage: its clicks are
   fireEvent.click(view.getByRole('button', { name: 'Board leave' }));
   expect(await view.findByRole('dialog', { name: 'End this challenge?' })).toBeTruthy();
 });
+
+test('[BOT-WEB-18] ending the game while the bot\'s turn plays back stops the playback and shows the result', async () => {
+  const table = (life: number) => ({ turn: 2, myPlayerId: 'human', players: [{ playerId: 'human', name: 'You', life: 20 }, { playerId: 'bot', name: 'Ruleset Bot', life }] });
+  const steps = [{ view: table(19) }, { view: table(18) }, { view: table(17) }];
+  const view = renderChallenge((path) => {
+    if (path.includes('/decks?')) return Response.json({ error: 'Sign in' }, { status: 401 });
+    if (path === endpoint + '?versionId=final') return Response.json(metadata);
+    if (path.endsWith('/close')) return Response.json({ closed: true });
+    return Response.json({ sessionId: 'practice', state: { type: 'decision', id: 4, decision: 'priority', context: {}, view: table(17), options: [],
+      board: { method: 'GAME_SELECT', data: { message: 'Your turn.' } }, steps } });
+  });
+  await view.findByRole('heading', { name: 'Play against Luna' });
+  fireEvent.change(view.getByRole('textbox', { name: 'Pioneer deck list' }), { target: { value: '60 Mountain' } });
+  fireEvent.click(view.getByRole('button', { name: 'Start game' }));
+  await view.findByRole('button', { name: 'Skip ahead' });
+  fireEvent.click(view.getByRole('button', { name: 'End game' }));
+  fireEvent.click(within(await view.findByRole('dialog', { name: 'End this challenge?' })).getByRole('button', { name: 'End game' }));
+  expect(await view.findByRole('heading', { name: 'You ended the game' })).toBeTruthy();
+  expect(view.queryByRole('button', { name: 'Skip ahead' })).toBeNull();
+  expect(view.getByText(/3 moments recorded/)).toBeTruthy();
+});
