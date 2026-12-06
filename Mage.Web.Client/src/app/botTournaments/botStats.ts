@@ -103,6 +103,13 @@ export function heat(rate: number | null) {
   return `color-mix(in srgb, ${hue} ${strength}%, var(--mat-900))`;
 }
 
+/** A cell's background for a change in win rate: green where it rose, red where it fell, full at 25 points. */
+export function deltaHeat(delta: number) {
+  const strength = Math.round(Math.min(1, Math.abs(delta) / .25) * 46);
+  if (!strength) return undefined;
+  return `color-mix(in srgb, ${delta > 0 ? 'var(--sage)' : 'var(--oxblood-lit)'} ${strength}%, var(--mat-900))`;
+}
+
 /** `--tint`, `--tint-end` and `--tint-gradient` in the bot's archetype colors, for surfaces drawn in them. */
 export function archetypeTint(archetype: string): CSSProperties {
   return archetypeStyle(archetypeIdentity(archetypeMarkName(archetype)).colors);

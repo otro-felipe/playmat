@@ -1,29 +1,30 @@
-import { useState } from 'react';
+import { useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useT } from '../i18n';
+import { ArchetypeMark } from '../ui/Archetype';
 import { CardPreviewName } from '../ui/CardMarkdown';
 import { BotIdentity } from './BotArchetype';
 import { RuleCard, type RuleKind } from './BotRuleCard';
 import type { FrozenRound, FrozenVersion } from './botTournamentApi';
-import { archetypeTint } from './botStats';
+import { archetypeLabel, archetypeMarkName, archetypeTint, deltaHeat } from './botStats';
 import { earlierRules } from './ruleWords';
 import {
-  aboutArchetype, chanceMargin, engineBuild, gameTally, matchupShifts, ruleChanges, shift, versionChanges,
-  type CardChange, type MatchupShift, type RuleChange, type VersionChanges, type Zone,
+  changeGroups, gameTally, groupAgainst, matchupDelta, ruleChanges, shift, versionChanges,
+  type CardChange, type ChangeGroup, type Series, type VersionChanges, type Zone, type ZoneChange,
 } from './roundChanges';
 import styles from './BotTournaments.module.css';
 
-const SHOWN_SHIFTS = 8;
 const percent = (value: number) => `${Math.round(value * 100)}%`;
-const points = (value: number) => `${value > 0 ? '+' : value < 0 ? '−' : '±'}${Math.abs(Math.round(value * 100))}`;
+const points = (value: number) => `${Math.round(value * 100) > 0 ? '+' : Math.round(value * 100) < 0 ? '−' : '±'}${Math.abs(Math.round(value * 100))}`;
+const direction = (delta: number) => Math.round(delta * 100) > 0 ? 'up' : Math.round(delta * 100) < 0 ? 'down' : 'flat';
 const kindOf = (zone: Zone): RuleKind => zone === 'sideboard' ? 'sideboard' : zone === 'profiles' ? 'profile' : 'rule';
-type Bot = { version: FrozenVersion; prior?: FrozenVersion; changes?: VersionChanges };
-type Opponent = { botId: string; name: string; archetype?: string };
+type Bot = { version: FrozenVersion; prior?: FrozenVersion; changes?: VersionChanges; groups: ChangeGroup[] };
+const deckChanges = (changes?: VersionChanges) => changes ? changes.main.length + changes.sideboardCards.length : 0;
 
 function Counts({ changes }: { changes?: VersionChanges }) {
   const t = useT();
-  if (!changes?.total) return <small className={styles.muted}>{t('botChanges.unchanged')}</small>;
+  if (!changes?.total) return null;
   const rules = ruleChanges(changes);
-  const cards = changes.main.length + changes.sideboardCards.length;
+  const cards = deckChanges(changes);
   return <span className={styles.changeCounts}>
     {(['added', 'changed', 'removed'] as const).map((kind) => {
       const count = rules.filter((change) => change.kind === kind).length;
@@ -34,9 +35,8 @@ function Counts({ changes }: { changes?: VersionChanges }) {
 }
 
 function Rate({ before, after }: { before: number; after: number }) {
-  const delta = after - before;
-  return <span className={styles.rateShift} data-direction={Math.round(delta * 100) > 0 ? 'up' : Math.round(delta * 100) < 0 ? 'down' : 'flat'}>
-    {percent(before)} → <strong>{percent(after)}</strong> <small>{points(delta)}</small>
+  return <span className={styles.rateShift} data-direction={direction(after - before)}>
+    {percent(before)} → <strong>{percent(after)}</strong> <small>{points(after - before)}</small>
   </span>;
 }
 
@@ -45,150 +45,207 @@ function CardChanges({ cards }: { cards: CardChange[] }) {
     <span key={name} data-change={count > 0 ? 'added' : 'removed'}>{count > 0 ? '+' : '−'}{Math.abs(count)} <CardPreviewName card={{ name }} /></span>)}</span>;
 }
 
-/** One changed rule as it reads everywhere: When / If / Does with its JSON, and the version it replaced. */
-function ChangedRule({ change, version, cards }: { change: RuleChange & { zone: Zone }; version: FrozenVersion; cards: { name: string }[] }) {
+/** One changed rule as it reads everywhere (When / If / Does, with its JSON); a rewritten one shows now and before. */
+function ChangedRule({ change, bot }: { change: ZoneChange; bot: Bot }) {
   const t = useT();
+  const { version, prior } = bot;
   const kind = kindOf(change.zone);
+  const cards = [...version.deck.main, ...version.deck.sideboard];
   const earlier = change.zone === 'rules' && change.kind !== 'removed' ? earlierRules(version.ruleset.rules ?? [], change.item) : [];
-  return <div className={styles.changedRule} data-kind={change.kind}>
-    {change.kind === 'removed' && <small className={styles.changeBadge} data-change="removed">{t('botChanges.removed')}</small>}
-    <RuleCard data={change.item} cards={cards} kind={kind} earlier={earlier}
-      change={change.kind === 'removed' ? undefined : change.kind} />
-    {change.before && <details className={styles.priorRule}>
-      <summary>{t('botChanges.previous')}</summary>
-      <RuleCard data={change.before} cards={cards} kind={kind} />
-    </details>}
+  if (change.kind !== 'changed') return <div className={styles.changedRule} data-kind={change.kind}>
+    <small className={styles.changeBadge} data-change={change.kind}>{t(change.kind === 'added' ? 'botChanges.added' : 'botChanges.removed')}</small>
+    <RuleCard data={change.item} cards={cards} kind={kind} earlier={earlier} />
+  </div>;
+  return <div className={styles.changedRule} data-kind="changed">
+    <div className={styles.ruleVersions}>
+      <div data-side="now">
+        <small className={styles.changeBadge} data-change="added">{t('botChanges.now')} · v{version.number}</small>
+        <RuleCard data={change.item} cards={cards} kind={kind} earlier={earlier} />
+      </div>
+      <div data-side="before">
+        <small className={styles.changeBadge} data-change="removed">{t('botChanges.before')}{prior ? ` · v${prior.number}` : ''}</small>
+        <RuleCard data={change.before!} cards={cards} kind={kind} />
+      </div>
+    </div>
   </div>;
 }
 
-/** A bot's side of a matchup: the changes written for this opponent first, then the rest folded away. */
-function BotSide({ bot, opponent }: { bot: Bot; opponent: Opponent }) {
+/** A collapsible group of changes: the general ones, or those written against one archetype (in its colours). */
+function Group({ title, archetype, count, children }: { title: string; archetype?: string | null; count: number; children: ReactNode }) {
+  return <details className={styles.changeGroup} open style={archetype ? archetypeTint(archetype) : undefined} data-archetype={!!archetype}>
+    <summary>
+      {archetype && <ArchetypeMark name={archetypeMarkName(archetype)} size="sm" />}
+      <span>{title}</span> <small>{count}</small>
+    </summary>
+    <div className={styles.ruleList}>{children}</div>
+  </details>;
+}
+
+function GeneralGroup({ bot }: { bot: Bot }) {
   const t = useT();
-  const { version, changes } = bot;
-  const cards = [...version.deck.main, ...version.deck.sideboard];
-  const rules = changes ? ruleChanges(changes) : [];
-  const archetype = opponent.archetype ?? '';
-  const relevant = archetype ? rules.filter((change) => aboutArchetype(change.item, archetype) || (change.before && aboutArchetype(change.before, archetype))) : [];
-  const other = rules.filter((change) => !relevant.includes(change));
-  return <section className={styles.changeSide} style={archetypeTint(version.archetype)} aria-label={version.name}>
-    <header><BotIdentity bot={version} size="md" />
-      {bot.prior && <small>{t('botChanges.version', { from: bot.prior.number, to: version.number })}</small>}</header>
-    {!changes?.total ? <p className={styles.muted}>{t('botChanges.noRuleChanges')}</p> : <>
-      <h4>{t('botChanges.against', { archetype: opponent.name })} <small>{relevant.length}</small></h4>
-      {relevant.length ? <div className={styles.ruleList}>{relevant.map((change) =>
-        <ChangedRule key={change.zone + change.id} change={change} version={version} cards={cards} />)}</div>
-        : <p className={styles.muted}>{t('botChanges.noneAgainst', { archetype: opponent.name })}</p>}
-      {(changes.main.length > 0 || changes.sideboardCards.length > 0) && <div className={styles.deckChange}>
-        <h4>{t('botChanges.deck')}</h4>
-        {changes.main.length > 0 && <p><strong>{t('botCup.mainDeck')}</strong> <CardChanges cards={changes.main} /></p>}
-        {changes.sideboardCards.length > 0 && <p><strong>{t('botCup.deckSideboard')}</strong> <CardChanges cards={changes.sideboardCards} /></p>}
-      </div>}
-      {other.length > 0 && <details className={styles.otherChanges}>
-        <summary>{t('botChanges.other', { count: other.length })}</summary>
-        <div className={styles.ruleList}>{other.map((change) =>
-          <ChangedRule key={change.zone + change.id} change={change} version={version} cards={cards} />)}</div>
-      </details>}
+  const general = bot.groups[0]?.changes ?? [];
+  const { changes } = bot;
+  const cards = deckChanges(changes);
+  if (!changes || (!general.length && !cards)) return null;
+  return <Group title={t('botChanges.general')} count={general.length + cards}>
+    {cards > 0 && <div className={styles.deckChange}>
+      {changes.main.length > 0 && <p><strong>{t('botCup.mainDeck')}</strong> <CardChanges cards={changes.main} /></p>}
+      {changes.sideboardCards.length > 0 && <p><strong>{t('botCup.deckSideboard')}</strong> <CardChanges cards={changes.sideboardCards} /></p>}
+    </div>}
+    {general.map((change) => <ChangedRule key={change.zone + change.id} change={change} bot={bot} />)}
+  </Group>;
+}
+
+function ArchetypeGroup({ bot, group }: { bot: Bot; group: ChangeGroup }) {
+  const t = useT();
+  return <Group title={t('botChanges.against', { archetype: archetypeLabel(group.archetype!) })} archetype={group.archetype} count={group.changes.length}>
+    {group.changes.map((change) => <ChangedRule key={change.zone + change.id} change={change} bot={bot} />)}
+  </Group>;
+}
+
+function BotHeader({ bot, children }: { bot: Bot; children?: ReactNode }) {
+  const t = useT();
+  return <header className={styles.changeHeader} style={archetypeTint(bot.version.archetype)}>
+    <BotIdentity bot={bot.version} size="md" />
+    {children}
+    {bot.prior && <small>{t('botChanges.version', { from: bot.prior.number, to: bot.version.number })}</small>}
+  </header>;
+}
+
+/** Everything one bot rewrote: the general changes, then one group per archetype it wrote against. */
+function BotChanges({ bot }: { bot: Bot }) {
+  const t = useT();
+  return <section className={styles.botChanges} aria-label={bot.version.name}>
+    <BotHeader bot={bot} />
+    {!bot.changes?.total ? <p className={styles.muted}>{t('botChanges.noRuleChanges')}</p> : <>
+      <GeneralGroup bot={bot} />
+      {bot.groups.slice(1).map((group) => <ArchetypeGroup key={group.archetype} bot={bot} group={group} />)}
     </>}
   </section>;
 }
 
-function Verdict({ item, bots, engineChanged }: { item: MatchupShift; bots: Map<string, Bot>; engineChanged: boolean }) {
+/** One bot's side of a matchup: what it wrote against this opponent, and its general changes. */
+function FaceSide({ bot, opponent, current, previous }: { bot: Bot; opponent: Bot; current: FrozenRound; previous: FrozenRound }) {
   const t = useT();
-  const changed = [item.bot, item.opponent].filter((id) => bots.get(id)?.changes?.total);
-  const games = Math.round((item.before.games + item.after.games) / 2);
-  const key = !changed.length ? (engineChanged ? 'botChanges.verdictEngine' : 'botChanges.verdictNone')
-    : item.clear ? 'botChanges.verdictClear' : 'botChanges.verdictChance';
-  return <p className={styles.verdict} data-clear={item.clear}>{t(key, { games })}</p>;
+  const moved = matchupDelta(current, previous, bot.version.botId, opponent.version.botId);
+  const against = groupAgainst(bot.groups, opponent.version.archetype);
+  const general = (bot.groups[0]?.changes.length ?? 0) > 0 || deckChanges(bot.changes) > 0;
+  return <section className={styles.botChanges} aria-label={bot.version.name}>
+    <BotHeader bot={bot}>{moved && <span><small>{t('botChanges.gameRate')}</small> <Rate before={moved.from} after={moved.to} /></span>}</BotHeader>
+    {!against && !general ? <p className={styles.muted}>{t('botChanges.unchanged')}</p> : <>
+      {against ? <ArchetypeGroup bot={bot} group={against} />
+        : <p className={styles.muted}>{t('botChanges.noneAgainst', { archetype: archetypeLabel(opponent.version.archetype) })}</p>}
+      <GeneralGroup bot={bot} />
+    </>}
+  </section>;
+}
+
+/** Each bot's change in games won against each other bot since the previous round; a cell opens the face-off. */
+function DeltaMatrix({ bots, current, previous, chosen, pick }: {
+  bots: Bot[]; current: FrozenRound; previous: FrozenRound; chosen: [string, string] | null; pick(row: string, column: string): void;
+}) {
+  const t = useT();
+  return <div className={styles.tableScroll}>
+    <table className={styles.matrix}>
+      <thead><tr>
+        <td />
+        {bots.map(({ version: column }) => <th key={column.botId} scope="col" title={column.name}>
+          <span className={styles.matrixColumn}><ArchetypeMark name={archetypeMarkName(column.archetype)} size="sm" /><span>{column.name}</span></span>
+        </th>)}
+        <th scope="col">{t('botChanges.overall')}</th>
+      </tr></thead>
+      <tbody>{bots.map(({ version: row }) => {
+        const before = gameTally(previous.pairings, row.botId);
+        const after = gameTally(current.pairings, row.botId);
+        const overall = before && after ? shift(before, after) : null;
+        return <tr key={row.botId}>
+          <th scope="row"><BotIdentity bot={row} /></th>
+          {bots.map(({ version: column }) => {
+            if (column.botId === row.botId) return <td key={column.botId} className={styles.mirror} aria-hidden="true" />;
+            const moved = matchupDelta(current, previous, row.botId, column.botId);
+            if (!moved) return <td key={column.botId} className={styles.mirror}>—</td>;
+            return <td key={column.botId} style={{ '--heat': deltaHeat(moved.delta) } as CSSProperties}>
+              <button type="button" aria-pressed={chosen?.[0] === row.botId && chosen[1] === column.botId}
+                onClick={() => pick(row.botId, column.botId)}
+                aria-label={t('botChanges.cell', { bot: row.name, opponent: column.name, from: percent(moved.from), to: percent(moved.to), delta: points(moved.delta) })}>
+                <strong>{points(moved.delta)}</strong>
+                <small>{percent(moved.from)} → {percent(moved.to)}</small>
+              </button>
+            </td>;
+          })}
+          <td className={styles.overall}>{overall && <Rate before={overall.from} after={overall.to} />}</td>
+        </tr>;
+      })}</tbody>
+    </table>
+  </div>;
+}
+
+function MatchupLine({ current, previous, bot, opponent }: { current: FrozenRound; previous: FrozenRound; bot: string; opponent: string }) {
+  const t = useT();
+  const moved = matchupDelta(current, previous, bot, opponent);
+  if (!moved) return null;
+  const record = ({ wins, losses, draws }: Series) => `${wins}–${losses}${draws ? `–${draws}` : ''}`;
+  return <p className={styles.muted}>{t('botChanges.games', { before: moved.before.games, after: moved.after.games })}
+    {moved.series && <> · {t('botChanges.series', { before: record(moved.series.before), after: record(moved.series.after) })}</>}</p>;
 }
 
 /**
- * What changed between two rounds, read from the results back to the rules: the matchups that moved most, whether
- * chance or the engine could explain each, and the rules each side rewrote, the ones aimed at that opponent first.
+ * What changed between two rounds: each bot's rewritten rules (general, then by the archetype they target), how
+ * every matchup's games won moved, and a matchup's two sides face to face.
  */
-export function RoundChanges({ current, previous, entries = [] }: {
-  current: FrozenRound; previous: FrozenRound; entries?: Opponent[];
-}) {
+export function RoundChanges({ current, previous }: { current: FrozenRound; previous: FrozenRound }) {
   const t = useT();
-  const [botFilter, setBotFilter] = useState('');
-  const [chosen, setChosen] = useState('');
-  const [all, setAll] = useState(false);
-  const bots = new Map<string, Bot>(current.versions.map((version) => {
+  const [botId, setBotId] = useState('');
+  const [chosen, setChosen] = useState<[string, string] | null>(null);
+  const faceoff = useRef<HTMLElement>(null);
+  const bots: Bot[] = current.versions.map((version) => {
     const prior = previous.versions.find((item) => item.botId === version.botId);
-    return [version.botId, { version, prior, changes: prior && versionChanges(version, prior) }];
-  }));
-  const shifts = matchupShifts(current, previous);
-  const visible = shifts.filter((item) => !botFilter || item.bot === botFilter || item.opponent === botFilter);
-  const key = (item: MatchupShift) => [item.bot, item.opponent].sort().join('|');
-  const selected = visible.find((item) => key(item) === chosen) ?? visible[0];
-  const listed = all ? visible : visible.slice(0, SHOWN_SHIFTS);
-  const engines = [engineBuild(previous.engineRevision), engineBuild(current.engineRevision)];
-  const engineChanged = !!engines[0] && !!engines[1] && engines[0] !== engines[1];
-  const perMatchup = shifts.length ? Math.round(shifts.reduce((sum, item) => sum + item.after.games, 0) / shifts.length) : 0;
-  const name = (id: string) => bots.get(id)?.version.name ?? entries.find((entry) => entry.botId === id)?.name ?? id;
-  return <section className={styles.panel} aria-labelledby="bot-changes">
-    <h2 id="bot-changes">{t('botChanges.title', { from: previous.number, to: current.number })}</h2>
-    <p className={styles.muted}>{t('botChanges.intro')}</p>
-    <div className={styles.changeContext}>
-      {engines[0] && engines[1] && <p data-changed={engineChanged}>
-        <strong>{t('botChanges.engine')}</strong> {engineChanged ? <><code>{engines[0]}</code> → <code>{engines[1]}</code> · {t('botChanges.engineChanged')}</>
-          : <>{t('botChanges.engineSame')} · <code>{engines[1]}</code></>}
-      </p>}
-      {perMatchup > 0 && <p>{t('botChanges.noise', { games: perMatchup, points: chanceMargin(perMatchup) })}
-        {shifts.length >= 5 && <> {t('botChanges.manyMatchups', { count: shifts.length })}</>}</p>}
-    </div>
+    const changes = prior && versionChanges(version, prior);
+    return { version, prior, changes, groups: changes ? changeGroups(changes) : [] };
+  });
+  const changed = bots.filter((bot) => bot.changes?.total).sort((a, b) => b.changes!.total - a.changes!.total);
+  const unchanged = bots.filter((bot) => !bot.changes?.total);
+  const selected = bots.find((bot) => bot.version.botId === botId) ?? changed[0] ?? bots[0];
+  const [left, right] = chosen?.map((id) => bots.find((bot) => bot.version.botId === id)) ?? [];
+  const item = (bot: Bot) => <li key={bot.version.botId}>
+    <button type="button" aria-pressed={bot === selected} style={archetypeTint(bot.version.archetype)} onClick={() => setBotId(bot.version.botId)}>
+      <BotIdentity bot={bot.version} />
+      <Counts changes={bot.changes} />
+    </button>
+  </li>;
+  return <>
+    <section className={styles.panel} aria-labelledby="bot-changes">
+      <h2 id="bot-changes">{t('botChanges.title', { from: previous.number, to: current.number })}</h2>
+      <p className={styles.muted}>{t('botChanges.intro', { from: previous.number })}</p>
+      <div className={styles.changeBrowser}>
+        <ul className={styles.changeBotList} aria-label={t('botChanges.bots')}>
+          {changed.map(item)}
+          {unchanged.length > 0 && <li className={styles.changeBotHeading} aria-hidden="true">{t('botChanges.unchanged')}</li>}
+          {unchanged.map(item)}
+        </ul>
+        {selected && <BotChanges bot={selected} />}
+      </div>
+    </section>
 
-    <h3>{t('botChanges.bots')}</h3>
-    <div className={styles.changeBots} role="group" aria-label={t('botChanges.bots')}>
-      {[...bots.values()].map(({ version, prior, changes }) => {
-        const before = gameTally(previous.pairings, version.botId);
-        const after = gameTally(current.pairings, version.botId);
-        const moved = before && after ? shift(before, after) : null;
-        return <button key={version.botId} type="button" aria-pressed={botFilter === version.botId} style={archetypeTint(version.archetype)}
-          data-unchanged={!changes?.total} onClick={() => { setBotFilter(botFilter === version.botId ? '' : version.botId); setChosen(''); setAll(false); }}>
-          <BotIdentity bot={version} />
-          {prior && <small>{t('botChanges.version', { from: prior.number, to: version.number })}</small>}
-          <Counts changes={changes} />
-          {moved && <span><small>{t('botChanges.gameRate')}</small> <Rate before={moved.from} after={moved.to} /></span>}
-        </button>;
-      })}
-    </div>
+    <section className={styles.panel} aria-labelledby="bot-deltas">
+      <h2 id="bot-deltas">{t('botChanges.matrix')}</h2>
+      <p className={styles.muted}>{t('botChanges.matrixHint', { from: previous.number })}</p>
+      <DeltaMatrix bots={bots} current={current} previous={previous} chosen={chosen} pick={(row, column) => {
+        setChosen([row, column]);
+        requestAnimationFrame(() => faceoff.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }));
+      }} />
+    </section>
 
-    <h3>{t('botChanges.matchups')}</h3>
-    <div className={styles.changeLayout}>
-      <ol className={styles.shiftList}>
-        {listed.map((item) => {
-          const changed = [item.bot, item.opponent].filter((id) => bots.get(id)?.changes?.total);
-          return <li key={key(item)}><button type="button" aria-pressed={item === selected} onClick={() => setChosen(key(item))}>
-            <span className={styles.shiftName}>{t('botChanges.vs', { bot: name(item.bot), opponent: name(item.opponent) })}</span>
-            <Rate before={item.from} after={item.to} />
-            <span className={styles.shiftTags}>
-              <small data-clear={item.clear}>{t(item.clear ? 'botChanges.clear' : 'botChanges.chance')}</small>
-              <small>{changed.length ? t('botChanges.changedBy', { names: changed.map(name).join(' · ') }) : t('botChanges.nobodyChanged')}</small>
-            </span>
-          </button></li>;
-        })}
-        {visible.length > SHOWN_SHIFTS && <li><button type="button" className={styles.more} onClick={() => setAll(!all)}>
-          {t(all ? 'botChanges.fewerMatchups' : 'botChanges.allMatchups', { count: visible.length })}</button></li>}
-      </ol>
-      {selected && <article className={styles.shiftDetail} aria-live="polite">
-        <header>
-          <h3>{t('botChanges.vs', { bot: name(selected.bot), opponent: name(selected.opponent) })}</h3>
-          <p><small>{t('botChanges.gameRate')}</small> <Rate before={selected.from} after={selected.to} />
-            <small> · {t('botChanges.games', { before: selected.before.games, after: selected.after.games })}</small></p>
-          {selected.series && <p><small>{t('botChanges.series', {
-            before: `${selected.series.before.wins}–${selected.series.before.games - selected.series.before.wins}`,
-            after: `${selected.series.after.wins}–${selected.series.after.games - selected.series.after.wins}` })}</small></p>}
-          <Verdict item={selected} bots={bots} engineChanged={engineChanged} />
-        </header>
+    <section ref={faceoff} className={styles.panel} aria-labelledby="bot-faceoff" aria-live="polite">
+      <h2 id="bot-faceoff">{left && right
+        ? t('botChanges.vs', { bot: left.version.name, opponent: right.version.name }) : t('botChanges.faceoff')}</h2>
+      {left && right ? <>
+        <MatchupLine current={current} previous={previous} bot={left.version.botId} opponent={right.version.botId} />
         <div className={styles.changeSides}>
-          {[selected.bot, selected.opponent].map((id, index) => {
-            const bot = bots.get(id);
-            const other = index ? selected.bot : selected.opponent;
-            const opponent = bots.get(other)?.version ?? entries.find((entry) => entry.botId === other);
-            return bot && opponent && <BotSide key={id} bot={bot} opponent={opponent} />;
-          })}
+          <FaceSide bot={left} opponent={right} current={current} previous={previous} />
+          <FaceSide bot={right} opponent={left} current={current} previous={previous} />
         </div>
-      </article>}
-    </div>
-  </section>;
+      </> : <p className={styles.muted}>{t('botChanges.pick')}</p>}
+    </section>
+  </>;
 }

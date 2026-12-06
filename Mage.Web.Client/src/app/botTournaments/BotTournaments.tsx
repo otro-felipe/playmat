@@ -352,7 +352,7 @@ function TournamentRound({ cup, round, overview, tab: wanted, choose }: {
       {tab === 'matchups' && <MatchupMatrix lines={lines} pairings={pairings} bestOf={cup.bestOf} pick={pick} />}
       {tab === 'cards' && <CardWinrates tournamentId={cup.id} roundNumber={round.number} lines={lines} />}
       {tab === 'strategies' && <Strategies versions={frozen} previous={previous.data?.versions} openChanges={() => choose('changes')} />}
-      {tab === 'changes' && (previous.data ? <RoundChanges current={data.data} previous={previous.data} entries={bots} />
+      {tab === 'changes' && (previous.data ? <RoundChanges current={data.data} previous={previous.data} />
         : <LoadState error={previous.error} retry={() => void previous.refetch()} />)}
       {tab === 'replays' && <RoundReplays tournamentId={cup.id} roundNumber={round.number} running={round.status === 'running'}
         lines={lines} filter={filter} setFilter={setFilter} open setOpen={() => undefined} />}

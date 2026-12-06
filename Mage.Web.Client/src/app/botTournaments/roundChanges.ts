@@ -22,12 +22,6 @@ export const opponentArchetype = (condition: unknown) => opponentArchetypes(cond
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-/** A rule written for one opponent: its conditions name that archetype, or (a profile) it identifies it. */
-export function aboutArchetype(rule: Rule, archetype: string) {
-  return opponentArchetypes(rule.when).some((name) => same(name, archetype))
-    || (typeof rule.archetype === 'string' && same(rule.archetype, archetype));
-}
-
 export function sameJson(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
@@ -86,7 +80,7 @@ export function versionChanges(current: FrozenVersion, previous: FrozenVersion):
     total: rules.length + profiles.length + sideboard.length + main.length + sideboardCards.length };
 }
 
-export const ruleChanges = (changes: VersionChanges) => zones.flatMap((zone) => changes[zone].map((change) => ({ zone, ...change })));
+export const ruleChanges = (changes: VersionChanges): ZoneChange[] => zones.flatMap((zone) => changes[zone].map((change) => ({ zone, ...change })));
 
 /** Games a bot won and played: in one pairing, or over the whole round. */
 export type Tally = { wins: number; games: number };
@@ -107,55 +101,63 @@ export function gameTally(pairings: readonly Pairing[], bot: string, opponent?: 
   return found && games ? { wins, games } : null;
 }
 
-export function seriesTally(pairings: readonly Pairing[], bot: string, opponent: string): Tally | null {
+/** A BO3 record: series won, lost and drawn. */
+export type Series = { wins: number; losses: number; draws: number };
+export function seriesTally(pairings: readonly Pairing[], bot: string, opponent: string): Series | null {
   const pair = pairings.find((item) => (item.a === bot && item.b === opponent) || (item.a === opponent && item.b === bot));
   if (!pair || !pair.completed) return null;
-  return { wins: pair.a === bot ? pair.aWins : pair.bWins, games: pair.aWins + pair.bWins + pair.draws };
+  const [wins, losses] = pair.a === bot ? [pair.aWins, pair.bWins] : [pair.bWins, pair.aWins];
+  return { wins, losses, draws: pair.draws };
 }
 
-/**
- * How far a win rate moved between two samples, and whether chance explains it: a two-proportion z-test, where
- * |z| ≥ 1.96 is a swing chance would give less than one time in twenty.
- */
+/** How far a win rate moved between two samples. */
 export function shift(before: Tally, after: Tally) {
   const from = before.wins / before.games;
   const to = after.wins / after.games;
-  const pooled = (before.wins + after.wins) / (before.games + after.games);
-  const error = Math.sqrt(pooled * (1 - pooled) * (1 / before.games + 1 / after.games));
-  const z = error ? (to - from) / error : 0;
-  return { from, to, delta: to - from, clear: Math.abs(z) >= 1.96 };
+  return { from, to, delta: to - from };
 }
 
-/** The swing two samples of `games` games each can show by chance alone (95%), in percentage points. */
-export const chanceMargin = (games: number) => games ? Math.round(100 * 1.96 * Math.sqrt(0.5 / games)) : 0;
+export type MatchupDelta = ReturnType<typeof shift> & { before: Tally; after: Tally; series?: { before: Series; after: Series } };
 
-export type MatchupShift = ReturnType<typeof shift> & {
-  /** the bot whose game win rate rose (or the first, when nothing moved) and its opponent */
-  bot: string; opponent: string; before: Tally; after: Tally; series?: { before: Tally; after: Tally };
-};
+/** How the games one bot won against another moved between two rounds, told from `bot`'s side. */
+export function matchupDelta(current: FrozenRound, previous: FrozenRound, bot: string, opponent: string): MatchupDelta | null {
+  const before = gameTally(previous.pairings, bot, opponent);
+  const after = gameTally(current.pairings, bot, opponent);
+  if (!before || !after) return null;
+  const seriesBefore = seriesTally(previous.pairings, bot, opponent);
+  const seriesAfter = seriesTally(current.pairings, bot, opponent);
+  return { ...shift(before, after), before, after,
+    ...(seriesBefore && seriesAfter && { series: { before: seriesBefore, after: seriesAfter } }) };
+}
 
-/** Every matchup both rounds played, told from the side that improved, the largest swing first. */
-export function matchupShifts(current: FrozenRound, previous: FrozenRound): MatchupShift[] {
-  const shifts: MatchupShift[] = [];
-  for (const pair of current.pairings) {
-    const forward = gameTally(previous.pairings, pair.a, pair.b);
-    const now = gameTally(current.pairings, pair.a, pair.b);
-    if (!forward || !now) continue;
-    // draws count for neither side, so the other side's tallies are read, not derived
-    const [bot, opponent] = shift(forward, now).delta < 0 ? [pair.b, pair.a] : [pair.a, pair.b];
-    const before = gameTally(previous.pairings, bot, opponent)!;
-    const after = gameTally(current.pairings, bot, opponent)!;
-    const seriesAfter = seriesTally(current.pairings, bot, opponent);
-    const seriesBefore = seriesTally(previous.pairings, bot, opponent);
-    shifts.push({ ...shift(before, after), bot, opponent, before, after,
-      ...(seriesAfter && seriesBefore && { series: { before: seriesBefore, after: seriesAfter } }) });
+/** The archetypes a rule is written for: those its conditions name, or the one a profile identifies. */
+function archetypesOf(rule: Rule) {
+  return [...opponentArchetypes(rule.when), ...(typeof rule.archetype === 'string' ? [rule.archetype] : [])];
+}
+
+export type ZoneChange = RuleChange & { zone: Zone };
+export type ChangeGroup = { archetype: string | null; changes: ZoneChange[] };
+
+/**
+ * A version's rule changes by the opponent they were written for: the general ones first (`archetype: null`),
+ * then one group per archetype, the busiest first. A rule naming two archetypes reads in both.
+ */
+export function changeGroups(changes: VersionChanges): ChangeGroup[] {
+  const general: ZoneChange[] = [];
+  const groups = new Map<string, ChangeGroup>();
+  for (const change of ruleChanges(changes)) {
+    const names = new Map([...archetypesOf(change.item), ...(change.before ? archetypesOf(change.before) : [])]
+      .map((name) => [name.trim().toLowerCase(), name.trim()]));
+    if (!names.size) general.push(change);
+    for (const [key, archetype] of names) {
+      const group = groups.get(key) ?? { archetype, changes: [] };
+      group.changes.push(change);
+      groups.set(key, group);
+    }
   }
-  return shifts.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+  return [{ archetype: null, changes: general }, ...[...groups.values()].sort((a, b) => b.changes.length - a.changes.length)];
 }
 
-/** The engine build a round was played on: its short commit, or the whole label when it has none. */
-export function engineBuild(revision?: string | null) {
-  if (!revision) return null;
-  const commit = /@([0-9a-f]{7,40})/i.exec(revision)?.[1];
-  return commit ? commit.slice(0, 7) : revision;
-}
+/** The group written against `archetype`, if any. */
+export const groupAgainst = (groups: ChangeGroup[], archetype: string) =>
+  groups.find((group) => group.archetype && same(group.archetype, archetype));

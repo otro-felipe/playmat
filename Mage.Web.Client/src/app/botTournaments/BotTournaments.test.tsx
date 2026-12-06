@@ -147,18 +147,21 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
   const version = (number: number) => ({ ...entries[0], versionId: `v${number}`, versionNumber: number,
     deck: { main: { Swamp: number === 6 ? 24 : 23 }, sideboard: { Duress: number === 6 ? 2 : 3 } },
     ruleset: { id: 'black', version: `v${number}`, rules: [
-      ...(number === 6 ? [{ id: 'push', title: 'Save Push' }] : []), { id: 'trade', title: 'Trade with early threats' },
+      ...(number === 6 ? [{ id: 'push', title: 'Save Push' }] : []),
+      { id: 'trade', title: 'Trade with early threats', ...(number === 6 ? { when: { opponent_is_archetype: ['Mono-Red Aggro'] } } : {}) },
     ] },
   });
+  const redVersion = (number: number) => ({ ...entries[1], versionId: `red-${number}`, versionNumber: number,
+    deck: { main: { Mountain: 20 }, sideboard: {} }, ruleset: { id: 'red', version: `v${number}`, rules: [{ id: 'burn', title: 'Burn face' }] } });
   const game = (id: number, replayAvailable: boolean) => ({ id: `g${id}`, roundNumber: 6, gameNumber: id, matchNumber: 1,
     status: 'finished', replayAvailable, winnerBotId: 'red', bots: entries.slice(0, 2).map(({ botId, name }) => ({ id: botId, name })) });
   const cardScopes: (string | null)[][] = [];
   const { view, fetcher } = mount('/tournaments/bots', (path) => {
     if (path === root) return { tournaments: [finished], viewer: null };
-    if (path.endsWith('/rounds/5')) return { ...rounds[4], versions: [version(5)], engineRevision: 'playmat-rust@aaaaaaa1:x', pairings: [
+    if (path.endsWith('/rounds/5')) return { ...rounds[4], versions: [version(5), redVersion(5)], engineRevision: 'playmat-rust@aaaaaaa1:x', pairings: [
       { a: 'black', b: 'red', aWins: 10, bWins: 15, draws: 0, completed: 25, total: 25, winner: 'red', games: { aWins: 20, bWins: 34, draws: 0 } },
     ] };
-    if (path.endsWith('/rounds/6')) return { ...rounds[5], versions: [version(6)], cardWinratesAvailable: true, engineRevision: 'playmat-rust@bbbbbbb2:y', pairings: [
+    if (path.endsWith('/rounds/6')) return { ...rounds[5], versions: [version(6), redVersion(6)], cardWinratesAvailable: true, engineRevision: 'playmat-rust@bbbbbbb2:y', pairings: [
       { a: 'black', b: 'red', aWins: 15, bWins: 9, draws: 1, completed: 25, total: 25, winner: 'black', games: { aWins: 30, bWins: 24, draws: 6 } },
       { a: 'black', b: 'green', aWins: 20, bWins: 5, draws: 0, completed: 25, total: 25, winner: 'black', games: { aWins: 42, bWins: 15, draws: 0 } },
       { a: 'red', b: 'green', aWins: 13, bWins: 12, draws: 0, completed: 25, total: 25, winner: 'red', games: { aWins: 30, bWins: 29, draws: 0 } },
@@ -205,24 +208,41 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
 
   // a strategy names its changes in one line and leads to the Changes tab, which reads them against the results
   fireEvent.click(view.getByRole('tab', { name: 'Strategies' }));
-  const since = within((await view.findByText('Since round 5')).closest('p')!);
+  const since = within((await view.findAllByText('Since round 5'))[0].closest('p')!);
   expect(since.getByText('Added 1').getAttribute('data-change')).toBe('added');
   expect(since.getByText('Deck 2')).toBeTruthy();
   fireEvent.click(since.getByRole('button', { name: 'See what changed and how it played' }));
   expect(view.getByRole('tab', { name: 'Changes' }).getAttribute('aria-selected')).toBe('true');
-  const shifts = view.getByRole('region', { name: 'Round 5 → round 6' });
-  expect(within(shifts).getByText('Engine').closest('p')!.textContent).toContain('aaaaaaa → bbbbbbb · changed for every bot');
-  const shift = within(shifts).getByRole('button', { name: /^Luna vs Red/ });
-  expect(shift.textContent).toContain('37% → 50% +13');
-  expect(shift.textContent).toContain('Within chance');
-  expect(shift.textContent).toContain('Changed: Luna');
-  const side = within(shifts).getByRole('region', { name: 'Luna' });
-  expect(within(side).getByText('Nothing written against Red: only general changes.')).toBeTruthy();
-  fireEvent.click(within(side).getByText('Other changes · 1'));
-  expect(within(side).getByText('Save Push')).toBeTruthy();
-  expect(within(side).queryByText('Trade with early threats')).toBeNull();
-  expect(within(side).getByText('+1').getAttribute('data-change')).toBe('added');
-  expect(within(side).getByText('−1').getAttribute('data-change')).toBe('removed');
+  // the bots that changed come first, each change grouped by the archetype it targets, a rewrite shown now and before
+  const list = view.getByRole('list', { name: 'Bots' });
+  expect(within(list).getAllByRole('button').map((item) => item.textContent)).toEqual([
+    expect.stringMatching(/^Luna.*Added 1.*Changed 1.*Deck 2/), expect.stringMatching(/^Red/)]);
+  expect(within(list).getByText('No changes')).toBeTruthy();
+  const lunaChanges = view.getByRole('region', { name: 'Luna' });
+  expect(within(lunaChanges).getByText('General changes')).toBeTruthy();
+  expect(within(lunaChanges).getByText('Save Push')).toBeTruthy();
+  const against = within(lunaChanges).getByText('Against Red Deck Wins').closest('details')!;
+  expect(within(against).getByText('Now · v6')).toBeTruthy();
+  expect(within(against).getByText('Before · v5')).toBeTruthy();
+  expect(within(against).getAllByText('Trade with early threats')).toHaveLength(2);
+  expect(within(lunaChanges).getByText('+1').getAttribute('data-change')).toBe('added');
+  expect(within(lunaChanges).getByText('−1').getAttribute('data-change')).toBe('removed');
+  fireEvent.click(within(list).getByRole('button', { name: /^Red/ }));
+  expect(within(view.getByRole('region', { name: 'Red' })).getByText('No changes since the previous round.')).toBeTruthy();
+  expect(view.queryByText(/chance|Engine/)).toBeNull();
+
+  // the matrix shows how each matchup moved; a cell puts both sides' changes face to face
+  expect(view.getByText('Select a matchup to analyze.')).toBeTruthy();
+  const cell = view.getByRole('button', { name: 'Luna against Red: 37% → 50% (+13)' });
+  expect(view.getByRole('button', { name: 'Red against Luna: 63% → 40% (−23)' })).toBeTruthy();
+  fireEvent.click(cell);
+  expect(cell.getAttribute('aria-pressed')).toBe('true');
+  const faceoff = view.getByRole('region', { name: 'Luna vs Red' });
+  expect(within(faceoff).getByText(/^54 → 60 games · Series 10–15 → 15–9–1/)).toBeTruthy();
+  const [lunaSide, redSide] = within(faceoff).getAllByRole('region');
+  expect(within(lunaSide).getByText('Against Red Deck Wins')).toBeTruthy();
+  expect(within(lunaSide).getByText('General changes')).toBeTruthy();
+  expect(within(redSide).getByText('No changes')).toBeTruthy();
 
   // card stats start global, read every page of the scope, and hide cards below the hand minimum
   fireEvent.click(view.getByRole('tab', { name: 'Cards' }));
