@@ -139,7 +139,8 @@ impl Policy {
             _ => self.banned.clear(),
         }
         self.last = Some((now, None));
-        playable.iter().copied().filter(|id| !self.banned.contains(id)).collect()
+        playable.iter().copied().filter(|id| !self.banned.contains(id)
+            && !(self.v2 && rules::known_terminal_spell_payment(game, seat, *id))).collect()
     }
 
     /// What was answered at the priority question `playable` was called for.
@@ -897,7 +898,8 @@ impl Policy {
             if game.has_subtype(id, "Equipment") && game.attached(id).is_none() && my_count > 0 {
                 return Answer::Obj(id);
             }
-            let animates = o.def.abilities.iter().enumerate().any(|(i, _)| ability_kind(&o.def, i).animate);
+            let animates = o.def.abilities.iter().enumerate().any(|(i, _)| ability_kind(&o.def, i).animate
+                && rules::land_animation_preserves_source(game, seat, id, i) != Some(false));
             if animates
                 && step == Some(Step::PrecombatMain)
                 && !game.has_type(id, CardType::Creature)
@@ -1004,6 +1006,50 @@ fn loyalty_ability(game: &Game, seat: Seat, source: ObjId, abilities: &[usize]) 
 mod tests {
     use super::*;
     use crate::duel::{new_duel, Deck};
+
+    #[test]
+    fn pm_sol_ac_01_the_pilot_skips_a_spell_with_only_terminal_payment_paths() {
+        let db = playmat_engine::cards();
+        let mut game = Game::new(2, 0);
+        game.active = Some(0);
+        game.priority = Some(0);
+        game.step = Some(Step::PrecombatMain);
+        for name in ["Temple Garden", "Brushland", "Starting Town"] {
+            let id = game.create_obj(db.get(name).unwrap(), 0, Zone::Hand);
+            game.move_to(id, Zone::Battlefield);
+            game.obj_mut(id).tapped = false;
+        }
+        let innocence = game.create_obj(db.get("Enduring Innocence").unwrap(), 0, Zone::Library);
+        let professor = game.create_obj(db.get("Professor of Symbology").unwrap(), 0, Zone::Library);
+        game.move_to(innocence, Zone::Hand);
+        game.move_to(professor, Zone::Hand);
+        game.player_mut(0).life = 1;
+        let mut policy = Policy::version(2);
+        assert!(rules::playable(&game, 0).contains(&innocence));
+        assert_eq!(policy.playable(&game, 0, &[innocence, professor]), [professor]);
+        game.player_mut(0).life = 3;
+        assert!(policy.playable(&game, 0, &[innocence, professor]).contains(&innocence));
+    }
+
+    #[test]
+    fn pm_sol_ac_02_the_combat_fallback_keeps_the_animated_land_untapped() {
+        let db = playmat_engine::cards();
+        let mut game = Game::new(2, 0);
+        game.active = Some(0);
+        game.priority = Some(0);
+        game.step = Some(Step::PrecombatMain);
+        game.turn = 5;
+        let vault = game.create_obj(db.get("Mutavault").unwrap(), 0, Zone::Hand);
+        game.move_to(vault, Zone::Battlefield);
+        game.obj_mut(vault).entered_turn = 1;
+        let mountain = game.create_obj(db.get("Mountain").unwrap(), 0, Zone::Hand);
+        game.move_to(mountain, Zone::Battlefield);
+        game.obj_mut(mountain).tapped = true;
+        let mut policy = Policy::version(2);
+        assert_eq!(policy.priority(&game, 0, &[vault]), Answer::Bool(false));
+        game.obj_mut(mountain).tapped = false;
+        assert_eq!(policy.priority(&game, 0, &[vault]), Answer::Obj(vault));
+    }
 
     #[test]
     fn another_priority_window_releases_a_blocker_for_later_combats() {
