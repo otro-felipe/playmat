@@ -100,3 +100,46 @@ test('[BOT-WEB-14–15] saved Pioneer decks use IDs, and closing a live challeng
   fireEvent.click(within(confirm).getByRole('button', { name: 'End game' }));
   await waitFor(() => expect(view.getByRole('button', { name: 'Start game' })).toBeTruthy());
 });
+
+test('[BOT-WEB-17] the bot\'s turn plays back at a pace, an action this turn can be undone, and the game ends in a local replay', async () => {
+  const board = (life: number) => ({ turn: 2, myPlayerId: 'human', players: [{ playerId: 'human', name: 'You', life }, { playerId: 'bot', name: 'Ruleset Bot' }],
+    myHand: { swamp: { name: 'Swamp' } } });
+  const shock = { id: 7, actor: 'Luna', actor_seat: 1, kind: 'priority', selected: 'Shock', rule_id: 'burn', title: 'Burn the face',
+    rule: { id: 'burn', title: 'Burn the face', explanation: 'Point burn at the opponent.', decision: 'priority', priority: 50, when: { opponent_life_at_most: 18 }, then: { type: 'cast', card: 'Shock' } },
+    chosen: { id: 'a', type: 'card', card: 'Shock' }, provenance: { kind: 'rule' } };
+  const steps = [{ view: board(20), decision: shock }, { view: board(18) }];
+  const posts: [string, unknown][] = [];
+  const view = renderChallenge((path, init) => {
+    if (init?.method === 'POST') posts.push([path.replace(endpoint, ''), callBody(init)]);
+    if (path.includes('/decks?')) return Response.json({ error: 'Sign in' }, { status: 401 });
+    if (path === endpoint + '?versionId=final') return Response.json(metadata);
+    if (path.endsWith('/practice/undo')) return Response.json({ sessionId: 'practice', state: state(2) });
+    if (path.endsWith('/practice/action')) return posts.filter(([sent]) => sent.endsWith('/action')).length === 1
+      ? Response.json({ sessionId: 'practice', state: state(3), undo: 2 })
+      : Response.json({ sessionId: 'practice', state: { ...state(0, 'finished'), winner: 1, steps } });
+    return Response.json({ sessionId: 'practice', state: { ...state(2), steps } });
+  });
+  await view.findByRole('heading', { name: 'Play against Luna' });
+  fireEvent.change(view.getByRole('textbox', { name: 'Pioneer deck list' }), { target: { value: '60 Swamp' } });
+  fireEvent.click(view.getByRole('button', { name: 'Start game' }));
+  const acting = await view.findByRole('complementary', { name: 'Luna is playing' });
+  expect(acting.textContent).toContain('Shock');
+  expect(acting.textContent).not.toContain('Burn the face');
+  fireEvent.click(view.getByRole('button', { name: 'Skip ahead' }));
+  fireEvent.click(await view.findByRole('button', { name: /Swamp/ }));
+  fireEvent.click(await view.findByRole('button', { name: /Undo my last action/ }));
+  await waitFor(() => expect(posts.at(-1)).toEqual(['/practice/undo', { id: 2 }]));
+  fireEvent.click(await view.findByRole('button', { name: 'Pass priority' }));
+  await view.findByRole('complementary', { name: 'Luna is playing' });
+  fireEvent.click(view.getByRole('button', { name: 'Skip ahead' }));
+  expect(await view.findByRole('heading', { name: 'You lost' })).toBeTruthy();
+  expect(view.getByText(/5 moments recorded/)).toBeTruthy();
+  fireEvent.click(view.getByRole('button', { name: 'Watch the replay' }));
+  expect(await view.findByRole('heading', { name: 'Replay · Luna' })).toBeTruthy();
+  fireEvent.change(view.getByRole('slider', { name: 'Replay position' }), { target: { value: '2' } });
+  expect((await view.findByRole('region', { name: 'Your choice' })).textContent).toContain('Pass priority');
+  fireEvent.change(view.getByRole('slider', { name: 'Replay position' }), { target: { value: '3' } });
+  expect((await view.findByText('Burn the face'))).toBeTruthy();
+  fireEvent.click(view.getByRole('button', { name: 'Back to the result' }));
+  expect(await view.findByRole('button', { name: 'Download replay (JSON)' })).toBeTruthy();
+});

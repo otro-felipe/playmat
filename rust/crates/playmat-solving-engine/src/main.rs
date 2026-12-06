@@ -584,7 +584,9 @@ impl GamePlayer<'_> {
         if guarded == Answer::Stop {
             self.error = Some(format!("no engine answer at prompt {id} ({decision})"));
         }
-        if self.trace {
+        // A human's challenge sees the bot's visible decisions as they happen, with the same record a replay keeps.
+        let bot_step = capture_frame && seat == 1 && self.human.is_some();
+        if self.trace || bot_step {
             if matches!(query, Some(Query::Priority { .. })) && game.active == Some(seat)
                 && game.step == Some(Step::PrecombatMain)
             {
@@ -613,15 +615,26 @@ impl GamePlayer<'_> {
                 overridden,
                 guarded: changed,
             };
-            if self.native_replay_live {
-                if let Some(capture) = &mut self.native_replay {
-                    if let Err(error) = capture.decision(&record) {
-                        self.error.get_or_insert_with(|| format!("could not stream decision: {error}"));
-                        self.native_replay = None;
-                    }
+            if bot_step {
+                let sent = serde_json::to_value(&record).map_err(|error| error.to_string())
+                    .and_then(|record| self.human.as_mut().map_or(Ok(()), |human| human.step(game, Some(record))));
+                if let Err(error) = sent {
+                    self.error.get_or_insert(error);
+                    return Answer::Stop;
                 }
-            } else {
-                self.decisions.push(record);
+            }
+            // without tracing, the record went to the human's seat only
+            if self.trace {
+                if self.native_replay_live {
+                    if let Some(capture) = &mut self.native_replay {
+                        if let Err(error) = capture.decision(&record) {
+                            self.error.get_or_insert_with(|| format!("could not stream decision: {error}"));
+                            self.native_replay = None;
+                        }
+                    }
+                } else {
+                    self.decisions.push(record);
+                }
             }
         }
         if capture_frame {
@@ -767,6 +780,11 @@ impl Decider for GamePlayer<'_> {
         self.observe_plays(game);
         self.observe_reveals(game);
         self.capture(game, "state", None);
+        if let Some(human) = self.human.as_mut() {
+            if let Err(error) = human.step(game, None) {
+                self.error.get_or_insert(error);
+            }
+        }
     }
 
     fn spell_mana_payment(&mut self, game: &Game, seat: Seat, spell: ObjId, cost: &ManaCost, paid: bool) {

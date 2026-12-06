@@ -120,12 +120,29 @@ function Counts({ cards, sign }: { cards: Record<string, number>; sign: '+' | 'â
 
 export type RuleKind = 'rule' | 'sideboard' | 'profile';
 
+const SHOWN_EARLIER = 4;
+
+function Earlier({ rules, cards }: { rules: Rule[]; cards?: PreviewCard[] }) {
+  const t = useT();
+  const rest = rules.length - SHOWN_EARLIER;
+  return <>
+    {rules.length === 1 ? t('botRule.earlierOne') : t('botRule.earlier', { count: rules.length })}
+    <ul className={styles.earlier}>{rules.slice(0, SHOWN_EARLIER).map((rule, index) => <li key={rule.id ?? index}>
+      <RuleText text={ruleName(rule)} cards={cards} />
+      {typeof rule.priority === 'number' && <small>{rule.priority}</small>}
+    </li>)}
+    {rest > 0 && <li className={styles.muted}>{t('botRule.earlierMore', { count: rest })}</li>}</ul>
+  </>;
+}
+
 /**
  * A strategy rule in three lines: when the bot uses it, what must be true, and what it does.
  * `matched` reads the conditions as the reason a replayed decision took this rule.
  */
-export function RuleCard({ data, cards, kind = 'rule', matched = false, change, showExplanation = true }: {
+export function RuleCard({ data, cards, kind = 'rule', matched = false, change, showExplanation = true, earlier = [] }: {
   data: Rule; cards?: PreviewCard[]; kind?: RuleKind; matched?: boolean; change?: 'added' | 'changed'; showExplanation?: boolean;
+  /** the rules tried first at the same moment (`earlierRules`); this one acts only when none of them decided */
+  earlier?: Rule[];
 }) {
   const t = useT();
   const trigger = kind === 'rule' ? data.decision : kind;
@@ -142,6 +159,7 @@ export function RuleCard({ data, cards, kind = 'rule', matched = false, change, 
     <dl className={styles.ruleLogic}>
       {trigger && <div><dt>{t('botRule.when')}</dt><dd>{word(t, 'decision', trigger)}</dd></div>}
       <div><dt>{t(matched ? 'botRule.matched' : 'botRule.if')}</dt><dd><Conditions when={data.when} /></dd></div>
+      {kind === 'rule' && !matched && earlier.length > 0 && <div><dt>{t('botRule.unless')}</dt><dd><Earlier rules={earlier} cards={cards} /></dd></div>}
       {kind === 'rule' && data.then && <div><dt>{t('botRule.then')}</dt><dd><RuleAction then={data.then} /></dd></div>}
       {kind === 'profile' && data.archetype && <div><dt>{t('botRule.then')}</dt>
         <dd>{t('botRule.identifies')} <Archetype name={data.archetype} /></dd></div>}

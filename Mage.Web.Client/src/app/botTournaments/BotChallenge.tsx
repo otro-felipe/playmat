@@ -1,20 +1,23 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft } from 'lucide-react';
-import { useRef, useState, type FormEvent } from 'react';
+import { ArrowLeft, Download, FastForward, Play, Undo2 } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { DeckSerializer } from '../../core/decks/DeckSerializer';
 import type { DeckCardInfo } from '../../core/decks/types';
 import type { GameView } from '../../protocol/generated/views';
-import { registerMessages, useT, type MessageKey } from '../i18n';
+import { registerMessages, useT, type MessageKey, type Translate } from '../i18n';
 import messages from '../i18n/en/botTournaments';
 import tournamentMessages from '../i18n/en/events';
-import { ProjectedBoard, type SpectatorSnapshot } from '../spectator/SpectatorScreen';
 import { request, TournamentRequestError } from '../tournaments/tournamentApi';
 import { Button } from '../ui/Button';
 import { CardPreviewName } from '../ui/CardMarkdown';
 import { Dialog } from '../ui/Dialog';
-import { PublicBroadcast } from '../ui/usePlayerIdentity';
+import { RuleText } from './BotRuleCard';
 import { botTournamentPath, ownedBotsApi } from './botTournamentApi';
+import { replayDecisionText } from './botDecisionText';
+import { ChallengeBoard, ChallengeReplay } from './ChallengeReplay';
+import { downloadReplay, type ChallengeFrame, type ChallengeResult, type ChallengeStep } from './challengeReplayFile';
+import { word } from './ruleWords';
 import styles from './BotChallenge.module.css';
 
 registerMessages(tournamentMessages);
@@ -30,9 +33,13 @@ type Option = {
 type Decision = {
   type: 'decision'; id: number; decision: string; prompt?: string; view: GameView; options: Option[];
   context: { source_card?: string | null; your_turn?: boolean; remaining_mana_cost?: string; enter_untapped_life?: number };
+  steps?: ChallengeStep[];
 };
-type Finished = { type: 'finished'; status: 'complete' | 'incomplete'; winner: number | null; turns: number };
-type Session = { sessionId: string; state: Decision | Finished };
+type Finished = { type: 'finished'; status: 'complete' | 'incomplete'; winner: number | null; turns: number; steps?: ChallengeStep[] };
+/** `undo`: the visitor's last decision this turn, which the game can return to */
+type Session = { sessionId: string; state: Decision | Finished; undo?: number };
+type Answer = { id: number; option: string; asked: Decision; choice: string };
+type Archive = { frames: ChallengeFrame[]; result: ChallengeResult };
 type DeckLine = { name: string; count: number };
 type Start = { versionId: string; first?: 0 | 1 } & ({ deckId: string } | { deck: { main: DeckLine[]; sideboard: DeckLine[]; companion?: string } });
 
@@ -42,6 +49,30 @@ const decisionLabels: Record<string, MessageKey> = {
   blockers: 'botChallenge.blockPrompt', cards: 'botChallenge.cardsPrompt', mode: 'botChallenge.modePrompt',
   bottom: 'botChallenge.bottomPrompt', trigger_order: 'botChallenge.triggerPrompt', amount: 'botChallenge.numberPrompt',
 };
+/** Decisions whose result the visitor sees on the board anyway; the others say only what the bot is deciding. */
+const publicDecisions = new Set(['priority', 'attackers', 'blockers', 'target', 'block_target', 'mulligan', 'ability', 'mode']);
+const paces = [0.5, 1, 2, 4];
+const paceKey = 'playmat.botChallenge.pace';
+/** How long a step stays on screen at 1×: a decision long enough to read, a board change long enough to follow. */
+const stepDelay = (step: ChallengeStep) => step.decision ? 1200 : 650;
+
+function savedPace() {
+  try {
+    const value = Number(localStorage.getItem(paceKey));
+    return paces.includes(value) ? value : 1;
+  } catch { return 1; }
+}
+
+/** What the bot did, as the visitor may know it during play: its rule and reasoning wait for the replay. */
+function stepCaption(t: Translate, step: ChallengeStep) {
+  const { decision } = step;
+  if (!decision) return '';
+  const kind = decision.kind ?? '';
+  if (!publicDecisions.has(kind)) return word(t, 'decision', kind);
+  const choices = Array.isArray(decision.chosen) ? decision.chosen : decision.chosen ? [decision.chosen] : [];
+  return replayDecisionText(t, decision, choices) || word(t, 'decision', kind);
+}
+
 const simpleOptions: Record<string, MessageKey> = {
   pass:'botChallenge.pass', keep:'botChallenge.keep', mulligan:'botChallenge.mulligan', done:'botChallenge.done',
   decline:'botChallenge.decline', yes:'botChallenge.yes', attack_all:'botChallenge.attackAll', stop:'botChallenge.done',
@@ -84,6 +115,14 @@ function BotChallenge({ botId, versionId }: { botId: string; versionId: string }
   const [sessionId, setSessionId] = useState(() => restoreSession(storageKey));
   const [ending, setEnding] = useState(false);
   const endButton = useRef<HTMLButtonElement>(null);
+  // The game as it is played, kept in this tab only: the local replay and its download.
+  const log = useRef<ChallengeFrame[]>([]);
+  /** where each of the visitor's answers starts in the log, so an undo can cut the log back to it */
+  const marks = useRef(new Map<number, number>());
+  const [queue, setQueue] = useState<{ steps: ChallengeStep[]; index: number } | null>(null);
+  const [archive, setArchive] = useState<Archive | null>(null);
+  const [watching, setWatching] = useState(false);
+  const [pace, setPace] = useState(savedPace);
   const bot = useQuery({
     queryKey: ['bot-challenge-version', botId, versionId],
     queryFn: ({ signal }) => request<Bot>(base + (versionId ? '?versionId=' + encodeURIComponent(versionId) : ''), undefined, signal),
@@ -99,56 +138,125 @@ function BotChallenge({ botId, versionId }: { botId: string; versionId: string }
     retry: false,
   });
 
-  function receive(response: Session) {
+  function receive(response: Session, answer?: Answer) {
+    if (answer) {
+      marks.current.set(answer.id, log.current.length);
+      log.current.push({ view: answer.asked.view, human: { kind: answer.asked.decision, choice: answer.choice } });
+    }
+    const steps = response.state.steps ?? [];
+    log.current.push(...steps);
+    setQueue(steps.length ? { steps, index: 0 } : null);
+    if (response.state.type === 'finished') {
+      const { status, winner, turns } = response.state;
+      setArchive({ frames: log.current, result: { status, winner, turns } });
+    }
     client.setQueryData(['bot-challenge-session', botId, response.sessionId], response);
     rememberSession(storageKey, response.sessionId);
     setSessionId(response.sessionId);
   }
 
-  function resetSession() {
+  function forget() {
+    log.current = [];
+    marks.current = new Map();
+    setQueue(null);
+    setArchive(null);
+    setWatching(false);
+  }
+
+  function resetSession(keep: boolean) {
+    if (keep && log.current.length && !archive) setArchive({ frames: log.current, result: { status: 'ended', winner: null } });
+    if (!keep) forget();
     rememberSession(storageKey, '');
     setSessionId('');
     setEnding(false);
   }
 
-  const start = useMutation({ mutationFn: (body: Start) => request<Session>(base, body), onSuccess: receive });
+  const start = useMutation({
+    mutationFn: (body: Start) => request<Session>(base, body),
+    onMutate: forget,
+    onSuccess: (response) => receive(response),
+  });
   const action = useMutation({
-    mutationFn: (body: { id: number; option: string }) => request<Session>(sessionPath + '/action', body),
+    mutationFn: ({ id, option }: Answer) => request<Session>(sessionPath + '/action', { id, option }),
     onSuccess: receive,
     async onError(error) {
       if (error instanceof TournamentRequestError && error.status === 409) await session.refetch();
     },
   });
-  const close = useMutation({
-    mutationFn: () => request<{ closed: boolean }>(sessionPath + '/close', {}),
-    onSuccess: resetSession,
-    onError(error) {
-      if (error instanceof TournamentRequestError && [404, 410].includes(error.status)) resetSession();
+  const undo = useMutation({
+    mutationFn: (id: number) => request<Session>(sessionPath + '/undo', { id }),
+    onSuccess(response, id) {
+      const at = marks.current.get(id);
+      if (at !== undefined) {
+        log.current = log.current.slice(0, at);
+        for (const [mark, position] of marks.current) if (position >= at) marks.current.delete(mark);
+      }
+      receive(response);
     },
   });
+  const close = useMutation<{ closed: boolean }, Error, boolean>({
+    // the variable says whether the game's replay stays to watch: yes when the visitor ends a game, no for a new one
+    mutationFn: () => request<{ closed: boolean }>(sessionPath + '/close', {}),
+    onSuccess: (_, keep) => resetSession(keep),
+    onError(error, keep) {
+      if (error instanceof TournamentRequestError && [404, 410].includes(error.status)) resetSession(keep);
+    },
+  });
+
+  const step = queue?.steps[queue.index];
+  useEffect(() => {
+    if (!step) return;
+    const timer = window.setTimeout(() => setQueue((current) => current && current.index + 1 < current.steps.length
+      ? { ...current, index: current.index + 1 } : null), stepDelay(step) / pace);
+    return () => window.clearTimeout(timer);
+  }, [step, pace]);
+  function choosePace(value: number) {
+    setPace(value);
+    try { localStorage.setItem(paceKey, String(value)); } catch { /* the pace still applies to this page */ }
+  }
+
   const state = session.data?.state;
   const name = bot.data?.name;
-  return <main className={state?.type === 'decision' ? styles.playing : styles.page}>
+  const lastView = archive?.frames.at(-1)?.view;
+  const finished = !step && archive && (!state || state.type === 'finished');
+  if (watching && archive) return <ChallengeReplay frames={archive.frames} bot={bot.data} result={archive.result}
+    gameId={sessionId || 'challenge-replay'} close={() => setWatching(false)} />;
+  const busy = action.isPending || undo.isPending || session.isFetching || close.isPending;
+  return <main className={state?.type === 'decision' || step || (finished && lastView) ? styles.playing : styles.page}>
     <header className={styles.header}>
       <Link className={styles.back} to={botTournamentPath}><ArrowLeft size={18} aria-hidden="true" />{t('botCup.return')}</Link>
       <div><h1>{name ? t('botChallenge.title', { name }) : t('botChallenge.titlePending')}</h1>
         {bot.data && <p>{bot.data.format} · {bot.data.archetype}</p>}</div>
       {state?.type === 'decision' && <Button ref={endButton} onClick={() => setEnding(true)}>{t('botChallenge.end')}</Button>}
     </header>
-    {state?.type === 'decision' ? <DecisionBoard state={state} sessionId={sessionId} botName={name}
-      disabled={action.isPending || session.isFetching || close.isPending} error={action.error?.message}
-      choose={(option) => action.mutate({ id: state.id, option })} />
+    {step ? <div className={styles.game}>
+      <div className={styles.board}><ChallengeBoard view={step.view} gameId={sessionId} botName={name} /></div>
+      <BotTurn step={step} botName={name} pace={pace} choosePace={choosePace} skip={() => setQueue(null)} />
+    </div>
+      : state?.type === 'decision' ? <div className={styles.game}>
+        <div className={styles.board}><ChallengeBoard view={state.view} gameId={sessionId} botName={name} /></div>
+        <DecisionPanel state={state} botName={name} disabled={busy}
+          error={action.error?.message ?? undo.error?.message}
+          undo={session.data?.undo !== undefined ? () => undo.mutate(session.data!.undo!) : undefined} undoing={undo.isPending}
+          choose={(option, choice) => action.mutate({ id: state.id, option, asked: state, choice })} />
+      </div>
+      : finished && lastView ? <div className={styles.game}>
+        <div className={styles.board}><ChallengeBoard view={lastView} gameId={sessionId || 'challenge-result'} botName={name} /></div>
+        <ResultPanel result={archive.result} frames={archive.frames.length} busy={close.isPending} error={close.error?.message}
+          watch={() => setWatching(true)} download={() => downloadReplay(bot.data, archive.result, archive.frames)}
+          again={() => sessionId ? close.mutate(false) : resetSession(false)} />
+      </div>
       : state?.type === 'finished' ? <section className={styles.panel} aria-label={t('botChallenge.result')}>
         <h2>{t(state.status === 'incomplete' ? 'botChallenge.incomplete'
           : state.winner === 0 ? 'botChallenge.won' : state.winner === 1 ? 'botChallenge.lost' : 'botChallenge.draw')}</h2>
         <p>{t('botChallenge.turns', { count: state.turns })}</p>
-        <div><Button onClick={() => close.mutate()} busy={close.isPending}>{t('botChallenge.newGame')}</Button></div>
+        <div><Button onClick={() => close.mutate(false)} busy={close.isPending}>{t('botChallenge.newGame')}</Button></div>
         {close.error && <p role="alert">{close.error.message}</p>}
       </section>
       : sessionId ? <section className={styles.panel}>
         {session.error ? <><p role="alert">{session.error.message}</p><div className={styles.actions}>
           <Button onClick={() => void session.refetch()}>{t('cup.retry')}</Button>
-          <Button variant="quiet" onClick={resetSession}>{t('botChallenge.chooseDeck')}</Button>
+          <Button variant="quiet" onClick={() => resetSession(false)}>{t('botChallenge.chooseDeck')}</Button>
         </div></> : <p role="status">{t('cup.loading')}</p>}
       </section>
       : bot.data ? <ChallengeSetup bot={bot.data} busy={start.isPending} error={start.error?.message} begin={start.mutate} />
@@ -157,10 +265,53 @@ function BotChallenge({ botId, versionId }: { botId: string; versionId: string }
       </section>}
     <Dialog open={ending} onOpenChange={setEnding} title={t('botChallenge.endConfirm')} returnFocusRef={endButton}
       footer={<><Button variant="quiet" onClick={() => setEnding(false)}>{t('cup.cancel')}</Button>
-        <Button variant="decision" busy={close.isPending} onClick={() => close.mutate()}>{t('botChallenge.end')}</Button></>}>
+        <Button variant="decision" busy={close.isPending} onClick={() => close.mutate(true)}>{t('botChallenge.end')}</Button></>}>
       {close.error && <p role="alert">{close.error.message}</p>}
     </Dialog>
   </main>;
+}
+
+/** The bot's turn played back at a readable pace: what it did, a speed, and a way to skip to the visitor's next prompt. */
+function BotTurn({ step, botName, pace, choosePace, skip }: {
+  step: ChallengeStep; botName?: string; pace: number; choosePace(value: number): void; skip(): void;
+}) {
+  const t = useT();
+  const caption = stepCaption(t, step);
+  return <aside className={styles.decisions} aria-label={t('botChallenge.botActing', { name: botName ?? t('botChallenge.opponent') })}>
+    <header aria-live="polite">
+      <p className={styles.acting}><Play size={14} aria-hidden="true" />{t('botChallenge.botActing', { name: botName ?? t('botChallenge.opponent') })}</p>
+      {caption && <h2><RuleText text={caption} /></h2>}
+    </header>
+    <div className={styles.actions}>
+      <label>{t('botChallenge.pace')}
+        <select value={pace} onChange={(event) => choosePace(Number(event.target.value))}>
+          {paces.map((value) => <option key={value} value={value}>{value}×</option>)}
+        </select>
+      </label>
+      <Button onClick={skip}><FastForward size={16} aria-hidden="true" />{t('botChallenge.skip')}</Button>
+    </div>
+  </aside>;
+}
+
+function ResultPanel({ result, frames, busy, error, watch, download, again }: {
+  result: ChallengeResult; frames: number; busy: boolean; error?: string; watch(): void; download(): void; again(): void;
+}) {
+  const t = useT();
+  const outcome = result.status === 'ended' ? 'ended' : result.status === 'incomplete' ? 'incomplete'
+    : result.winner === 0 ? 'won' : result.winner === 1 ? 'lost' : 'draw';
+  return <aside className={styles.decisions} aria-label={t('botChallenge.result')}>
+    <header className={styles.result} data-outcome={outcome} aria-live="assertive">
+      <h2>{t(`botChallenge.${outcome}`)}</h2>
+      {result.turns !== undefined && <p>{t('botChallenge.turns', { count: result.turns })}</p>}
+    </header>
+    <div className={styles.options}>
+      <Button variant="decision" onClick={watch}><Play size={16} aria-hidden="true" />{t('botChallenge.viewReplay')}</Button>
+      <Button onClick={download}><Download size={16} aria-hidden="true" />{t('botChallenge.downloadReplay')}</Button>
+      <Button variant="quiet" busy={busy} onClick={again}>{t('botChallenge.newGame')}</Button>
+    </div>
+    <p>{t('botChallenge.replayNote')} {t('botChallenge.frames', { count: frames })}</p>
+    {error && <p role="alert">{error}</p>}
+  </aside>;
 }
 
 function ChallengeSetup({ bot, busy, error, begin }: {
@@ -245,18 +396,12 @@ function ChallengeSetup({ bot, busy, error, begin }: {
   </form>;
 }
 
-function DecisionBoard({ state, sessionId, botName, disabled, error, choose }: {
-  state: Decision; sessionId: string; botName?: string; disabled: boolean; error?: string; choose(option: string): void;
+function DecisionPanel({ state, botName, disabled, error, choose, undo, undoing }: {
+  state: Decision; botName?: string; disabled: boolean; error?: string; choose(option: string, choice: string): void;
+  undo?: () => void; undoing: boolean;
 }) {
   const t = useT();
-  const { view, context } = state;
-  const humanId = view.myPlayerId ?? view.players?.[0]?.playerId;
-  const players = (view.players ?? []).flatMap(({ playerId, name }) => playerId && name
-    ? [{ playerId, name, displayName: playerId === humanId ? t('botChallenge.you') : botName }] : []);
-  players.sort((a, b) => Number(b.playerId === humanId) - Number(a.playerId === humanId));
-  const safeView = { ...view, opponentHands: undefined, watchedHands: undefined };
-  const frame: SpectatorSnapshot = { gameId: sessionId, role: 'spectator', status: 'playing', view: safeView,
-    players, hands: humanId ? { [humanId]: view.myHand ?? {} } : {}, chat: [], lines: [] };
+  const { context } = state;
   function optionLabel(option: Option, ordinal: number) {
     if (option.mode?.text) return option.mode.text;
     if (option.type === 'ability' && option.card) return t('botChallenge.useAbility', { card: option.card, index: (option.index ?? 0) + 1 });
@@ -278,26 +423,25 @@ function DecisionBoard({ state, sessionId, botName, disabled, error, choose }: {
     if (optionLabels.has(label)) repeated.add(label);
     optionLabels.add(label);
   }
-  return <div className={styles.game}>
-    <div className={styles.board}><PublicBroadcast.Provider value>
-      <ProjectedBoard frame={frame} gameId={sessionId} />
-    </PublicBroadcast.Provider></div>
-    <aside className={styles.decisions} aria-label={t('botChallenge.yourAction')}>
-      <header aria-live="polite"><h2>{t(decisionLabels[state.decision] ?? 'botChallenge.yourAction')}</h2>
-        {state.prompt && <p>{state.prompt}</p>}
-        {context.source_card && <p><CardPreviewName card={{ name: context.source_card }} /></p>}
-        {context.remaining_mana_cost && <p>{t('botChallenge.remainingMana', { cost: context.remaining_mana_cost })}</p>}
-        {context.enter_untapped_life != null && !state.prompt && <p>{t('botChallenge.enterUntapped', { count: context.enter_untapped_life })}</p>}
-      </header>
-      {error && <p role="alert">{error}</p>}
-      <div className={styles.options} aria-busy={disabled}>
-        {options.map(({ option, title, hint }, ordinal) => <Button key={option.id} disabled={disabled}
-          onClick={() => choose(option.id)}>
-          <span>{title}</span>
-          {hint && <small>{hint}</small>}
-          {repeated.has(`${title} ${hint ?? ''}`) && <small>{t('botChallenge.numberedChoice', { index: ordinal + 1 })}</small>}
-        </Button>)}
-      </div>
-    </aside>
-  </div>;
+  return <aside className={styles.decisions} aria-label={t('botChallenge.yourAction')}>
+    <header aria-live="polite"><h2>{t(decisionLabels[state.decision] ?? 'botChallenge.yourAction')}</h2>
+      {state.prompt && <p>{state.prompt}</p>}
+      {context.source_card && <p><CardPreviewName card={{ name: context.source_card }} /></p>}
+      {context.remaining_mana_cost && <p>{t('botChallenge.remainingMana', { cost: context.remaining_mana_cost })}</p>}
+      {context.enter_untapped_life != null && !state.prompt && <p>{t('botChallenge.enterUntapped', { count: context.enter_untapped_life })}</p>}
+    </header>
+    {error && <p role="alert">{error}</p>}
+    <div className={styles.options} aria-busy={disabled}>
+      {options.map(({ option, title, hint }, ordinal) => <Button key={option.id} disabled={disabled}
+        onClick={() => choose(option.id, option.card ? `[[${title}]]` : title)}>
+        <span>{title}</span>
+        {hint && <small>{hint}</small>}
+        {repeated.has(`${title} ${hint ?? ''}`) && <small>{t('botChallenge.numberedChoice', { index: ordinal + 1 })}</small>}
+      </Button>)}
+    </div>
+    {undo && <div className={styles.undo}>
+      <Button variant="quiet" disabled={disabled} busy={undoing} onClick={undo}><Undo2 size={16} aria-hidden="true" />{t('botChallenge.undo')}</Button>
+      <small>{t('botChallenge.undoHint')}</small>
+    </div>}
+  </aside>;
 }

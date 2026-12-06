@@ -3,9 +3,10 @@ import { clientKey, createConcurrencyLimit } from './limits.mjs'
 import { getDeck, isUuid, normalizeFormat, ProductError } from './decks.mjs'
 import { conflict, integer, invalid, normalizeBotDeck, notFound, object, pilotFormat, versionDetails } from './bot-tournaments-model.mjs'
 import { startChallengeProcess } from './bot-challenge-engine.mjs'
+import { explainDecision } from '../bot-worker/replay.mjs'
 
 const root = '/api/playtesting/ruleset-bots'
-const path = /^\/api\/playtesting\/ruleset-bots\/([^/]+)\/challenge(?:\/([^/]+)(?:\/(action|close))?)?$/
+const path = /^\/api\/playtesting\/ruleset-bots\/([^/]+)\/challenge(?:\/([^/]+)(?:\/(action|close|undo))?)?$/
 const cookieName = 'playmat_challenge'
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/
 const digest = input => createHash('sha256').update(input).digest('hex')
@@ -60,6 +61,25 @@ export function createBotChallengeRoutes({pool,resolveActor,validateDeck,body,se
     session.engine = null
     session.release()
   }
+  const watchEngine = (session,engine) => {
+    void engine.exited.then(()=>{ if (session.engine===engine) closeSession(session) })
+  }
+  /** The bot's decisions in a step list, explained as a replay explains them: rule, title and provenance. */
+  const explain = (session,state) => {
+    if (!state.steps) return state
+    const players = [state.steps[0].view.myPlayerId,state.steps[0].view.players[1].playerId]
+    return {...state,steps:state.steps.map(step=>step.decision
+      ? {...step,decision:explainDecision(step.decision,session.bots,players)} : step)}
+  }
+  /** The human's last decision this turn, which an undo returns to: a misclick is fixed within the turn it happened. */
+  const undoTarget = session => {
+    const last = session.history.at(-1)
+    return session.state?.type==='decision' && last && last.turn===session.state.view.turn ? last.id : null
+  }
+  const payload = session => {
+    const undo = undoTarget(session)
+    return {sessionId:session.id,state:session.state,...(undo!==null&&{undo})}
+  }
   const closeSession = session => {
     sessions.delete(session.id)
     stopEngine(session)
@@ -88,14 +108,53 @@ export function createBotChallengeRoutes({pool,resolveActor,validateDeck,body,se
   async function advance(session,input) {
     session.busy = true
     try {
-      session.state = await session.engine.step(input)
+      const previous = session.state
+      session.state = explain(session,await session.engine.step(input))
+      if (previous?.type==='decision' && input.option!==undefined)
+        session.history.push({id:input.id,option:input.option,turn:previous.view.turn})
       const now = Date.now()
       session.expiresAt = Math.min(session.createdAt+lifeTime,now+(session.state.type==='finished'?terminalTime:idleTime))
       if (session.state.type==='finished') stopEngine(session)
-      return {sessionId:session.id,state:session.state}
+      return payload(session)
     } catch (error) {
       closeSession(session)
       throw error
+    } finally {
+      session.busy = false
+    }
+  }
+
+  /**
+   * Back to the human's last decision: the engine is deterministic for a seed, so a new process replays the same game
+   * with every earlier answer and stops where that decision is asked again. The old process keeps the game until the
+   * new one arrives there, so a failed undo changes nothing.
+   */
+  async function undo(session) {
+    session.busy = true
+    const kept = session.history.slice(0,-1)
+    const target = session.history.at(-1)
+    const engine = startChallengeProcess(binary,{responseTimeout})
+    try {
+      let state = await engine.step(session.request)
+      for (const choice of kept) {
+        if (state.type!=='decision' || state.id!==choice.id) throw conflict('The game could not be replayed to that action')
+        state = await engine.step({id:choice.id,option:choice.option})
+      }
+      if (state.type!=='decision' || state.id!==target.id) throw conflict('The game could not be replayed to that action')
+      const old = session.engine
+      session.engine = engine
+      watchEngine(session,engine)
+      old.close()
+      session.history = kept
+      // the replayed answers' steps were already played back: only the decision returns
+      const {steps:_replayed,...decision} = state
+      session.state = decision
+      session.steps = (session.steps??0)+kept.length
+      session.expiresAt = Math.min(session.createdAt+lifeTime,Date.now()+idleTime)
+      return payload(session)
+    } catch (error) {
+      engine.close()
+      throw error instanceof ProductError ? error : conflict('The game could not be replayed to that action')
     } finally {
       session.busy = false
     }
@@ -117,13 +176,17 @@ export function createBotChallengeRoutes({pool,resolveActor,validateDeck,body,se
       await validateDeck(pool,null,validatorDeck(human.deck),pilotFormat)
       const token = challengeToken(req)??randomBytes(32).toString('base64url')
       const now = Date.now()
-      session = {id:randomUUID(),botId:row.bot_id,token:digest(token),createdAt:now,expiresAt:now+idleTime,
-        engine:startChallengeProcess(binary,{responseTimeout}),release}
-      void session.engine.exited.then(()=>{ if (session.engine) closeSession(session) })
-      sessions.set(session.id,session)
-      const result = await advance(session,{seed:randomInt(2**47),first:input.first??randomInt(2),
+      const request = {seed:randomInt(2**47),first:input.first??randomInt(2),
         decks:[engineDeck(human.deck),engineDeck(version.deck)],rulesets:[humanRuleset,version.ruleset],
-        archetypes:[human.archetype,row.archetype],turn_cap:150,open_archetypes:true})
+        archetypes:[human.archetype,row.archetype],turn_cap:150,open_archetypes:true}
+      const rules = ruleset => new Map((ruleset.rules??[]).map(rule=>[rule.id,rule]))
+      session = {id:randomUUID(),botId:row.bot_id,token:digest(token),createdAt:now,expiresAt:now+idleTime,
+        engine:startChallengeProcess(binary,{responseTimeout}),release,request,history:[],
+        bots:[{name:'You',ruleset:humanRuleset,rules:new Map(),versionId:null},
+          {name:row.name,ruleset:version.ruleset,rules:rules(version.ruleset),versionId:row.id}]}
+      watchEngine(session,session.engine)
+      sessions.set(session.id,session)
+      const result = await advance(session,request)
       if (res.destroyed) { closeSession(session); return }
       res.setHeader('Set-Cookie',cookieName+'='+token+'; Path='+root+'; Max-Age=3600; HttpOnly; SameSite=Strict'
         +(insecureCookie?'':'; Secure'))
@@ -152,7 +215,7 @@ export function createBotChallengeRoutes({pool,resolveActor,validateDeck,body,se
     const token = challengeToken(req)
     if (!session || session.botId!==botId.toLowerCase() || !token || digest(token)!==session.token) throw notFound('Challenge')
     if (session.expiresAt<=Date.now()) { closeSession(session); throw notFound('Challenge') }
-    if (!operation && req.method==='GET') send(res,200,{sessionId,state:session.state})
+    if (!operation && req.method==='GET') send(res,200,payload(session))
     else if (operation==='close' && req.method==='POST') {
       closeSession(session)
       send(res,200,{closed:true})
@@ -166,6 +229,12 @@ export function createBotChallengeRoutes({pool,resolveActor,validateDeck,body,se
       session.steps = (session.steps??0)+1
       if (session.steps>maxSteps) { closeSession(session); throw new ProductError(410,'The challenge reached its action limit') }
       send(res,200,await advance(session,{id:input.id,option:input.option}))
+    } else if (operation==='undo' && req.method==='POST') {
+      const input = await body(req,'json',512)
+      if (!object(input) || Object.keys(input).length!==1 || !integer(input.id,0,Number.MAX_SAFE_INTEGER))
+        throw invalid('Provide the decision ID to return to')
+      if (session.busy || !session.engine || undoTarget(session)!==input.id) throw conflict('That action can no longer be undone')
+      send(res,200,await undo(session))
     } else throw new ProductError(405,'Use GET or POST on a challenge route')
     return true
   }

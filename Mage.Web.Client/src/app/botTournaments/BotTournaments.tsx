@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowUpRight, Bot, Clock3, Grid3x3, Layers, ListChecks, Play, Swords, Trophy } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Bot, Clock3, GitCompareArrows, Grid3x3, Layers, ListChecks, Play, Swords, Trophy } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { formatDate, formatNumber, registerMessages, useT } from '../i18n';
@@ -16,6 +16,7 @@ import {
 } from './botTournamentApi';
 import { BotIdentity, ChallengeLink } from './BotArchetype';
 import { archetypeLabel, archetypeMarkName, archetypeTint, modeLabel, noOutcomes, roundLines, winRate, type BotLine } from './botStats';
+import { RoundChanges } from './BotRoundChanges';
 import { Strategies } from './BotTournamentRules';
 import {
   CardWinrates, MatchupMatrix, RateMeter, RoundLeaderboard, RoundReplays, type ReplayFilter,
@@ -272,7 +273,7 @@ function standingLines(standings: Standing[]): BotLine[] {
   }));
 }
 
-const tabIcons = { overview: Trophy, matchups: Grid3x3, cards: Layers, strategies: ListChecks, replays: Play } as const;
+const tabIcons = { overview: Trophy, matchups: Grid3x3, cards: Layers, strategies: ListChecks, changes: GitCompareArrows, replays: Play } as const;
 type Tab = keyof typeof tabIcons;
 const isTab = (value: string | null): value is Tab => !!value && value in tabIcons;
 
@@ -303,7 +304,7 @@ function RoundTabs({ tab, tabs, choose }: { tab: Tab; tabs: Tab[]; choose(tab: T
   </div>;
 }
 
-/** One round, split into tabs: overview, matchups, cards, strategies and replays. */
+/** One round, split into tabs: overview, matchups, cards, strategies, changes since the previous round, and replays. */
 function TournamentRound({ cup, round, overview, tab: wanted, choose }: {
   cup: TournamentDetail; round: RoundSummary; overview: ReactNode; tab: Tab; choose(tab: Tab): void;
 }) {
@@ -314,10 +315,11 @@ function TournamentRound({ cup, round, overview, tab: wanted, choose }: {
     queryFn: async ({ signal }) => normalizeRound(await request<FrozenRoundResponse>(roundEndpoint(cup.id, round.number), undefined, signal)),
     refetchInterval: round.status === 'running' ? 5000 : false,
   });
+  const hasPrevious = cup.rounds.some(({ number }) => number === round.number - 1);
   const previous = useQuery({
     queryKey: ['bot-round', cup.id, round.number - 1],
     queryFn: async ({ signal }) => normalizeRound(await request<FrozenRoundResponse>(roundEndpoint(cup.id, round.number - 1), undefined, signal)),
-    enabled: wanted === 'strategies' && cup.rounds.some(({ number }) => number === round.number - 1)
+    enabled: (wanted === 'strategies' || wanted === 'changes') && hasPrevious
       && (cup.source !== 'local' || !!data.data?.versions.length),
   });
   if (!data.data) return <>{overview}<LoadState error={data.error} retry={() => void data.refetch()} /></>;
@@ -327,7 +329,8 @@ function TournamentRound({ cup, round, overview, tab: wanted, choose }: {
   const final = round.kind === 'final' && cup.status === 'finished' && cup.standings.length > 0;
   const lines = roundLines(pairings, bots, final ? new Map(cup.standings.map(({ botId, rank }) => [botId, rank])) : undefined);
   const cards = !!pairings.length && (data.data.cardWinratesAvailable ?? (cup.source === 'local' && frozen.length > 0));
-  const tabs: Tab[] = ['overview', ...pairings.length ? ['matchups' as const] : [], ...cards ? ['cards' as const] : [], 'strategies', 'replays'];
+  const tabs: Tab[] = ['overview', ...pairings.length ? ['matchups' as const] : [], ...cards ? ['cards' as const] : [], 'strategies',
+    ...hasPrevious && frozen.length ? ['changes' as const] : [], 'replays'];
   const tab = tabs.includes(wanted) ? wanted : 'overview';
   function pick(bot: string, opponent: string) {
     setFilter({ bot, opponent });
@@ -348,7 +351,9 @@ function TournamentRound({ cup, round, overview, tab: wanted, choose }: {
       </>}
       {tab === 'matchups' && <MatchupMatrix lines={lines} pairings={pairings} bestOf={cup.bestOf} pick={pick} />}
       {tab === 'cards' && <CardWinrates tournamentId={cup.id} roundNumber={round.number} lines={lines} />}
-      {tab === 'strategies' && <Strategies versions={frozen} previous={previous.data?.versions} />}
+      {tab === 'strategies' && <Strategies versions={frozen} previous={previous.data?.versions} openChanges={() => choose('changes')} />}
+      {tab === 'changes' && (previous.data ? <RoundChanges current={data.data} previous={previous.data} entries={bots} />
+        : <LoadState error={previous.error} retry={() => void previous.refetch()} />)}
       {tab === 'replays' && <RoundReplays tournamentId={cup.id} roundNumber={round.number} running={round.status === 'running'}
         lines={lines} filter={filter} setFilter={setFilter} open setOpen={() => undefined} />}
     </div>

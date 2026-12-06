@@ -530,6 +530,11 @@ lines.on('line',line=>{
    if (input.first===1) setTimeout(()=>process.exit(0),250)
  } else {
    if (input.id!==5 || input.option!=='pass') process.exit(3)
+   const board={myPlayerId:'P0',players:[{playerId:'P0',life:20},{playerId:'P1',life:0}],myHand:{},opponentHands:{P1:['test hidden']}}
+   console.log(JSON.stringify({type:'step',view:board,decision:{id:9,seat:1,decision:'priority',rule_id:null,
+     observation:{own_hand:['Bot card'],opponent_life:3,secret:'test hidden'},options:[{id:'a',type:'cast',card:'Shock'}],
+     chosen:{id:'a',type:'cast',card:'Shock'},fallback:true,excluded_by:[]}}))
+   console.log(JSON.stringify({type:'step',view:board}))
    console.log(JSON.stringify({type:'finished',status:'complete',winner:1,turns:10}))
    lines.close()
  }
@@ -551,7 +556,7 @@ lines.on('line',line=>{
   assert.equal((await f.request(challenge,{}, {deck:{main:[],sideboard:[]}})).status,400)
   assert.equal((await f.request(challenge,{}, {deckId:'library-deck'})).status,401)
   const started=await f.request(challenge,{}, {deck,versionId:bot.versionId,first:0})
-  assert.equal(started.status,201)
+  assert.equal(started.status,201,started.status===201?'':await started.clone().text())
   const cookie=started.headers.get('set-cookie')
   assert.ok(Boolean(cookie?.includes('HttpOnly') && cookie?.includes('SameSite=Strict')))
   const owner={Cookie:cookie.split(';')[0]}
@@ -567,8 +572,16 @@ lines.on('line',line=>{
   assert.equal((await f.request(session+'/action',owner,{id:6,option:'pass'})).status,409)
   assert.equal((await f.request(session+'/action',owner,{id:5,option:'not-emitted'})).status,400)
   assert.deepEqual((await (await f.request(session,owner)).json()).state,state)
-  assert.deepEqual((await (await f.request(session+'/action',owner,{id:5,option:'pass'})).json()).state,
-    {type:'finished',status:'complete',winner:1,turns:10})
+  const {steps,...finished}=(await (await f.request(session+'/action',owner,{id:5,option:'pass'})).json()).state
+  assert.deepEqual(finished,{type:'finished',status:'complete',winner:1,turns:10})
+  assert.equal(steps.length,2,'the bot\'s decision and the board after it')
+  assert.ok(!JSON.stringify(steps).includes('test hidden'))
+  assert.deepEqual(steps[1].view.opponentHands,{})
+  assert.equal(steps[1].decision,undefined)
+  assert.equal(steps[0].decision.actor,'Waste Not')
+  assert.equal(steps[0].decision.selected,'Shock')
+  assert.equal(steps[0].decision.provenance.kind,'base_policy')
+  assert.deepEqual(steps[0].decision.context.opponent_life,3)
   assert.equal((await f.request(session+'/action',owner,{id:5,option:'pass'})).status,409)
   assert.equal((await f.request(session+'/close',owner,{})).status,200)
   assert.equal((await f.request(session,owner)).status,404)
@@ -620,6 +633,60 @@ test('[BOT-CHALLENGE-AC-002] a saved Pioneer deck can answer prompts from the re
       assert.notEqual(next.state.id,state.id)
       state=next.state
     }
+    assert.equal((await f.request(session+'/close',player,{})).status,200)
+})
+
+test('[BOT-CHALLENGE-AC-003] the real challenge streams the bot\'s turn and undoes the visitor\'s last action this turn',
+  {skip:!databaseUrl||!challengeEngine},async t=>{
+    const f=await fixture(t,{botChallenge:{binary:challengeEngine}})
+    const input=localTournament()
+    input.version=2
+    input.rounds.at(-1).versions=input.bots.map(({id,archetype})=>({botId:id,
+      deck:{main:id==='red'?[{name:'Mountain',count:56},{name:'Shock',count:4}]:[{name:'Swamp',count:60}],sideboard:[]},
+      ruleset:{id,archetype,version:'final',rules:[{id:'keep',title:'Keep seven',explanation:'Keep.',decision:'mulligan',priority:5,then:{type:'keep'}}]},
+    }))
+    const imported=await (await f.request(tournaments+'/import',f.staff,input)).json()
+    const tournament=await (await f.request(tournaments+'/'+imported.tournamentId)).json()
+    const red=tournament.entries.find(entry=>entry.name!=='Waste Not')
+    const challenge=botRoute+'/'+red.botId+'/challenge'
+    const deck={main:[{name:'Island',count:60}],sideboard:[]}
+    const started=await f.request(challenge,{}, {deck,versionId:red.versionId,first:0})
+    const reply=await started.json()
+    assert.equal(started.status,201,reply.error)
+    const player={Cookie:started.headers.get('set-cookie').split(';')[0]}
+    const session=challenge+'/'+reply.sessionId
+    let current=reply, decisions=0, boards=0, undone=false
+    for (let prompt=0;prompt<40 && current.state.type==='decision';prompt++) {
+      const {state}=current
+      for (const step of state.steps??[]) {
+        assert.deepEqual(step.view.opponentHands,{})
+        if (step.decision) {
+          decisions++
+          assert.equal(step.decision.actor_seat,1)
+          assert.ok(step.decision.provenance.kind)
+        } else boards++
+      }
+      const option=state.options.find(option=>['keep','pass'].includes(option.type)) ?? state.options[0]
+      const action=await f.request(session+'/action',player,{id:state.id,option:option.id})
+      const next=await action.json()
+      assert.equal(action.status,200,next.error)
+      if (!undone && next.undo===state.id && next.state.type==='decision') {
+        const back=await f.request(session+'/undo',player,{id:state.id})
+        const returned=await back.json()
+        assert.equal(back.status,200,returned.error)
+        assert.equal(returned.state.id,state.id)
+        assert.equal(returned.state.steps,undefined)
+        assert.deepEqual(returned.state.options.map(option=>option.id),state.options.map(option=>option.id))
+        const again=await (await f.request(session+'/action',player,{id:state.id,option:option.id})).json()
+        assert.equal(again.state.id,next.state.id,'the replayed game asks the same next question')
+        assert.equal((await f.request(session+'/undo',player,{id:next.state.id})).status,409)
+        undone=true
+      }
+      current=next
+    }
+    assert.ok(decisions>0,'the bot\'s mulligan and turns arrive as decisions')
+    assert.ok(boards>0,'committed boards arrive between prompts')
+    assert.ok(undone,'an action within the turn could be undone')
     assert.equal((await f.request(session+'/close',player,{})).status,200)
 })
 

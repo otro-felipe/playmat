@@ -39,7 +39,7 @@ function publicStackTargets(stack) {
   })
 }
 
-function explainDecision(decision, bots, players) {
+export function explainDecision(decision, bots, players) {
   const { chosen, options, seat, observation } = decision
   const bot = bots[seat]
   const rule = bot.rules.get(decision.rule_id)
