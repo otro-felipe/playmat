@@ -1013,3 +1013,234 @@
 @media (max-width: 520px) {
   .facts > span + span::before { content: none; }
 }
+
+/* Tabs: one round, one section at a time. */
+.tabs {
+  position: relative;
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--ink-ghost);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: 650 0.95rem/1 var(--font-print);
+  cursor: pointer;
+  transition: color var(--dur-quick) var(--ease-lift), border-color var(--dur-quick) var(--ease-lift);
+}
+
+.tab:hover { color: var(--ink-strong); }
+.tab[aria-selected='true'] { border-bottom-color: var(--decision); color: var(--decision-strong); }
+.tab:focus-visible { outline: 2px solid var(--decision); outline-offset: -2px; }
+
+.tabPanel {
+  display: grid;
+  gap: 1.5rem;
+  min-width: 0;
+}
+
+/* Strategies: bot picker beside the chosen bot's rules. */
+.strategyLayout {
+  display: grid;
+  grid-template-columns: minmax(12rem, 15rem) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.strategyBots {
+  display: grid;
+  gap: .4rem;
+  position: sticky;
+  top: 0;
+}
+
+.strategyBots button {
+  display: grid;
+  gap: .25rem;
+  justify-items: start;
+  min-height: 44px;
+  padding: .55rem .65rem;
+  border: 1px solid var(--ink-ghost);
+  border-radius: 6px;
+  background: var(--mat-950);
+  color: var(--ink);
+  text-align: start;
+  cursor: pointer;
+  transition: transform var(--dur-quick) var(--ease-lift), border-color var(--dur-quick) var(--ease-lift);
+}
+
+.strategyBots button:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--tint) 60%, var(--ink-ghost)); }
+.strategyBots button:active { transform: translateY(0); }
+.strategyBots button[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--tint) 80%, var(--ink-ghost));
+  background: linear-gradient(100deg, color-mix(in srgb, var(--tint) 16%, var(--mat-950)), var(--mat-950) 80%);
+}
+.strategyBots small { color: var(--ink-soft); }
+
+.strategy {
+  display: grid;
+  gap: .8rem;
+  min-width: 0;
+}
+
+.strategyHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .65rem;
+  padding: .75rem;
+  border-radius: 6px;
+  background: linear-gradient(100deg, color-mix(in srgb, var(--tint) 18%, var(--mat-900)), var(--mat-900) 70%);
+}
+
+.strategyHead h3 { margin: 0; }
+.strategyHead p { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; margin: 0; color: var(--ink-soft); }
+.download { display: inline-flex; align-items: center; gap: .3rem; min-height: 44px; }
+
+.groupPicker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+
+.groupPicker button {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  min-height: 44px;
+  padding: 0 .8rem;
+  border: 1px solid var(--ink-ghost);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform var(--dur-quick) var(--ease-lift), border-color var(--dur-quick) var(--ease-lift);
+}
+
+.groupPicker button:hover { transform: translateY(-2px); border-color: var(--decision); }
+.groupPicker button:active { transform: translateY(0); }
+.groupPicker button[aria-pressed='true'] { border-color: var(--decision); background: color-mix(in srgb, var(--decision) 16%, transparent); color: var(--decision-strong); }
+.groupPicker small { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+
+.ruleSearch {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 44px;
+  padding-inline: .7rem;
+  border: 1px solid var(--ink-ghost);
+  border-radius: 6px;
+  color: var(--ink-soft);
+}
+
+.ruleSearch input {
+  flex: 1;
+  min-width: 0;
+  min-height: 42px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  outline: none;
+}
+
+.ruleSearch:focus-within { border-color: var(--decision); }
+
+.ruleSection { display: grid; gap: .45rem; }
+.ruleSection h4 { margin: .35rem 0 0; font-size: 1rem; }
+.ruleList { display: grid; gap: .5rem; }
+
+/* A rule: When / If / Does, in words. */
+.strategy .ruleCard {
+  border: 1px solid var(--ink-ghost);
+  border-inline-start: 3px solid var(--brass);
+  border-radius: 6px;
+  padding: .7rem .8rem;
+}
+
+.ruleCard[data-rule-change='added'] { border-inline-start-color: var(--sage); }
+.ruleCard[data-rule-change='changed'] { border-inline-start-color: var(--brass-ink); }
+.ruleCard > p { margin: 0 0 .45rem; color: var(--ink-soft); }
+
+.changeBadge {
+  padding: .1rem .45rem;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-weight: 650;
+}
+
+.ruleLogic {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: .35rem .8rem;
+  margin: 0;
+}
+
+.ruleLogic > div { display: contents; }
+.ruleLogic dt {
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  padding-top: .1rem;
+}
+.ruleLogic dd { margin: 0; min-width: 0; }
+
+.conditions, .conditions ul {
+  display: grid;
+  gap: .2rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.conditions li { min-width: 0; }
+.conditions > li:not(.conditionGroup)::before { content: '•'; margin-inline-end: .4rem; color: var(--brass); }
+.conditionGroup > ul { margin-top: .2rem; padding-inline-start: .7rem; border-inline-start: 2px solid var(--ink-ghost); }
+.conditionGroup > ul > li:not(.conditionGroup)::before { content: '–'; margin-inline-end: .4rem; color: var(--ink-soft); }
+
+.groupLabel {
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--brass-ink);
+}
+.groupLabel[data-group='not'] { color: var(--oxblood-lit); }
+
+.fact { display: inline; }
+.factLabel { color: var(--ink-soft); margin-inline-end: .3rem; }
+.factOperator { margin-inline-end: .25rem; font-weight: 700; }
+.factValue { font-weight: 600; }
+.inline { display: inline; }
+.ruleArchetype { display: inline-flex; align-items: center; gap: .3rem; vertical-align: middle; }
+.ruleAction { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .4rem; }
+.ruleAction > strong { color: var(--decision-strong); }
+
+/* In the replay, the rule that decided sits right under the action. */
+.decision .ruleCard {
+  border: 1px solid color-mix(in srgb, var(--decision-seat-color) 40%, var(--ink-ghost));
+  border-radius: 6px;
+  padding: .6rem .7rem;
+}
+
+@media (max-width: 760px) {
+  .strategyLayout { grid-template-columns: minmax(0, 1fr); }
+  .strategyBots { position: static; display: flex; overflow-x: auto; }
+  .strategyBots button { flex: none; min-width: 12rem; }
+  .ruleLogic { grid-template-columns: minmax(0, 1fr); gap: .1rem; }
+  .ruleLogic dd { margin-bottom: .35rem; }
+}

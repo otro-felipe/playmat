@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowUpRight, Bot, Clock3, Swords, Trophy } from 'lucide-react';
-import { useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { ArrowLeft, ArrowUpRight, Bot, Clock3, Grid3x3, Layers, ListChecks, Play, Swords, Trophy } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { formatDate, formatNumber, registerMessages, useT } from '../i18n';
 import messages from '../i18n/en/botTournaments';
@@ -16,7 +16,7 @@ import {
 } from './botTournamentApi';
 import { BotIdentity, ChallengeLink } from './BotArchetype';
 import { archetypeLabel, archetypeMarkName, archetypeTint, modeLabel, noOutcomes, roundLines, winRate, type BotLine } from './botStats';
-import { FrozenVersions } from './BotTournamentRules';
+import { Strategies } from './BotTournamentRules';
 import {
   CardWinrates, MatchupMatrix, RateMeter, RoundLeaderboard, RoundReplays, type ReplayFilter,
 } from './BotRoundStatistics';
@@ -272,10 +272,43 @@ function standingLines(standings: Standing[]): BotLine[] {
   }));
 }
 
-function TournamentRound({ cup, round }: { cup: TournamentDetail; round: RoundSummary }) {
+const tabIcons = { overview: Trophy, matchups: Grid3x3, cards: Layers, strategies: ListChecks, replays: Play } as const;
+type Tab = keyof typeof tabIcons;
+const isTab = (value: string | null): value is Tab => !!value && value in tabIcons;
+
+function RoundTabs({ tab, tabs, choose }: { tab: Tab; tabs: Tab[]; choose(tab: Tab): void }) {
+  const t = useT();
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // on a narrow screen the bar scrolls sideways: keep the chosen tab in sight without moving the page
+    const bar = list.current, chosen = bar?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (bar && chosen && (chosen.offsetLeft < bar.scrollLeft || chosen.offsetLeft + chosen.offsetWidth > bar.scrollLeft + bar.clientWidth))
+      bar.scrollLeft = chosen.offsetLeft - (bar.clientWidth - chosen.offsetWidth) / 2;
+  }, [tab]);
+  return <div ref={list} className={styles.tabs} role="tablist" aria-label={t('botCup.tabs')}>
+    {tabs.map((name) => {
+      const Icon = tabIcons[name];
+      return <button key={name} type="button" role="tab" id={'bot-tab-' + name} aria-controls={'bot-panel-' + name}
+        aria-selected={tab === name} tabIndex={tab === name ? 0 : -1} className={styles.tab} onClick={() => choose(name)}
+        onKeyDown={(event) => {
+          const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+          if (!step) return;
+          const next = tabs[(tabs.indexOf(name) + step + tabs.length) % tabs.length];
+          choose(next);
+          document.getElementById('bot-tab-' + next)?.focus();
+        }}>
+        <Icon size={16} aria-hidden="true" />{t(`botCup.tab.${name}`)}
+      </button>;
+    })}
+  </div>;
+}
+
+/** One round, split into tabs: overview, matchups, cards, strategies and replays. */
+function TournamentRound({ cup, round, overview, tab: wanted, choose }: {
+  cup: TournamentDetail; round: RoundSummary; overview: ReactNode; tab: Tab; choose(tab: Tab): void;
+}) {
   const t = useT();
   const [filter, setFilter] = useState<ReplayFilter>({ bot: '', opponent: '' });
-  const [replays, setReplays] = useState(false);
   const data = useQuery({
     queryKey: ['bot-round', cup.id, round.number],
     queryFn: async ({ signal }) => normalizeRound(await request<FrozenRoundResponse>(roundEndpoint(cup.id, round.number), undefined, signal)),
@@ -284,39 +317,48 @@ function TournamentRound({ cup, round }: { cup: TournamentDetail; round: RoundSu
   const previous = useQuery({
     queryKey: ['bot-round', cup.id, round.number - 1],
     queryFn: async ({ signal }) => normalizeRound(await request<FrozenRoundResponse>(roundEndpoint(cup.id, round.number - 1), undefined, signal)),
-    enabled: cup.rounds.some(({ number }) => number === round.number - 1) && (cup.source !== 'local' || !!data.data?.versions.length),
+    enabled: wanted === 'strategies' && cup.rounds.some(({ number }) => number === round.number - 1)
+      && (cup.source !== 'local' || !!data.data?.versions.length),
   });
-  if (!data.data) return <LoadState error={data.error} retry={() => void data.refetch()} />;
+  if (!data.data) return <>{overview}<LoadState error={data.error} retry={() => void data.refetch()} /></>;
   const frozen = data.data.versions;
   const { pairings } = data.data;
   const bots = cup.entries.length ? cup.entries : frozen;
   const final = round.kind === 'final' && cup.status === 'finished' && cup.standings.length > 0;
   const lines = roundLines(pairings, bots, final ? new Map(cup.standings.map(({ botId, rank }) => [botId, rank])) : undefined);
+  const cards = !!pairings.length && (data.data.cardWinratesAvailable ?? (cup.source === 'local' && frozen.length > 0));
+  const tabs: Tab[] = ['overview', ...pairings.length ? ['matchups' as const] : [], ...cards ? ['cards' as const] : [], 'strategies', 'replays'];
+  const tab = tabs.includes(wanted) ? wanted : 'overview';
   function pick(bot: string, opponent: string) {
     setFilter({ bot, opponent });
-    setReplays(true);
-    requestAnimationFrame(() => document.getElementById('bot-replays')?.scrollIntoView({ block: 'start' }));
+    choose('replays');
   }
   return <>
-    <div className={styles.roundMeter}>
-      <progress max={Math.max(1, round.totalJobs)} value={round.completedJobs}
-        aria-label={t('botCup.progress', { count: round.completedJobs, total: round.totalJobs })} />
-      <span>{t('botCup.progress', { count: round.completedJobs, total: round.totalJobs })}</span>
+    <RoundTabs tab={tab} tabs={tabs} choose={choose} />
+    <div className={styles.tabPanel} role="tabpanel" id={'bot-panel-' + tab} aria-labelledby={'bot-tab-' + tab}>
+      {tab === 'overview' && <>
+        {overview}
+        {round.completedJobs < round.totalJobs && <div className={styles.roundMeter}>
+          <progress max={Math.max(1, round.totalJobs)} value={round.completedJobs}
+            aria-label={t('botCup.progress', { count: round.completedJobs, total: round.totalJobs })} />
+          <span>{t('botCup.progress', { count: round.completedJobs, total: round.totalJobs })}</span>
+        </div>}
+        {pairings.length ? <RoundLeaderboard lines={lines} bestOf={cup.bestOf} final={final} />
+          : <p className={styles.muted}>{t('botCup.roundEmpty')}</p>}
+      </>}
+      {tab === 'matchups' && <MatchupMatrix lines={lines} pairings={pairings} bestOf={cup.bestOf} pick={pick} />}
+      {tab === 'cards' && <CardWinrates tournamentId={cup.id} roundNumber={round.number} lines={lines} />}
+      {tab === 'strategies' && <Strategies versions={frozen} previous={previous.data?.versions} />}
+      {tab === 'replays' && <RoundReplays tournamentId={cup.id} roundNumber={round.number} running={round.status === 'running'}
+        lines={lines} filter={filter} setFilter={setFilter} open setOpen={() => undefined} />}
     </div>
-    {!!pairings.length && <RoundLeaderboard lines={lines} bestOf={cup.bestOf} final={final} />}
-    {!!pairings.length && <MatchupMatrix lines={lines} pairings={pairings} bestOf={cup.bestOf} pick={pick} />}
-    {!!pairings.length && (data.data.cardWinratesAvailable ?? (cup.source === 'local' && frozen.length > 0)) &&
-      <CardWinrates tournamentId={cup.id} roundNumber={round.number} lines={lines} />}
-    <RoundReplays tournamentId={cup.id} roundNumber={round.number} running={round.status === 'running'} lines={lines}
-      filter={filter} setFilter={setFilter} open={replays} setOpen={setReplays} />
-    {(frozen.length > 0 || cup.source !== 'local') && <FrozenVersions versions={frozen} previous={previous.data?.versions} />}
   </>;
 }
 
 export function BotTournamentScreen() {
   const { id = '' } = useParams();
   const t = useT();
-  const [search] = useSearchParams();
+  const [search, setSearch] = useSearchParams();
   const cupQuery = useQuery({
     queryKey: ['bot-tournament', id],
     queryFn: ({ signal }) => request<TournamentDetail>(tournamentEndpoint(id), undefined, signal),
@@ -330,6 +372,15 @@ export function BotTournamentScreen() {
   const versions = new Map(cup.status === 'finished' && cup.source === 'local'
     ? cup.entries.flatMap(({ botId, versionId }) => versionId ? [[botId, versionId] as const] : []) : []);
   const finished = cup.status === 'finished' && cup.standings.length > 0;
+  const tab = isTab(search.get('tab')) ? search.get('tab') as Tab : 'overview';
+  const choose = (next: Tab) => setSearch((params) => {
+    if (next === 'overview') params.delete('tab'); else params.set('tab', next);
+    return params;
+  }, { replace: true });
+  const overview = finished && <>
+    <Champion cup={cup} versions={versions} />
+    <ChallengeBots bots={cup.standings} versions={versions} />
+  </>;
   return <Frame detail>
     <header className={styles.head}>
       <TournamentStatus cup={cup} />
@@ -343,16 +394,18 @@ export function BotTournamentScreen() {
         {t('botCup.preparationDeadline', { time: formatDate(deadline, { dateStyle: 'medium', timeStyle: 'short' }) })}
       </time>
     </p>}
-    {finished && <Champion cup={cup} versions={versions} />}
-    {finished && <ChallengeBots bots={cup.standings} versions={versions} />}
     {cup.viewer?.isAdmin && (cup.status === 'draft' || cup.status === 'open') && <ManageRegistration cup={cup} />}
     {round && <nav aria-label={t('botCup.rounds')} className={styles.rounds}>
-        {cup.rounds.map((item) => <Link key={item.number} to={publishedRoundPath(cup.id, item.number)}
+        {cup.rounds.map((item) => <Link key={item.number}
+          to={publishedRoundPath(cup.id, item.number) + (tab === 'overview' ? '' : '&tab=' + tab)}
           aria-current={item.number === round.number ? 'page' : undefined}>
           {item.kind === 'final' ? t('botCup.final') : t('botCup.round', { number: item.number })}
         </Link>)}
       </nav>}
-    {!round && finished && <RoundLeaderboard lines={standingLines(cup.standings)} bestOf={cup.bestOf} final />}
-    {round ? <TournamentRound key={round.number} cup={cup} round={round} /> : <p className={styles.muted}>{t('botCup.roundEmpty')}</p>}
+    {round ? <TournamentRound key={round.number} cup={cup} round={round} overview={overview} tab={tab} choose={choose} /> : <>
+      {overview}
+      {finished ? <RoundLeaderboard lines={standingLines(cup.standings)} bestOf={cup.bestOf} final />
+        : <p className={styles.muted}>{t('botCup.roundEmpty')}</p>}
+    </>}
   </Frame>;
 }

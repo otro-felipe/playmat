@@ -57,7 +57,11 @@ test('[BOT-WEB-02] observers can open frozen rules and replays without enrollmen
   const version = {
     botId: 'black', versionId: 'v1', name: 'Luna', archetype: 'Waste Not', number: 1,
     deck: { main: [{ name: 'Swamp', count: 24 }], sideboard: [{ name: 'Duress', count: 4 }] },
-    ruleset: { id: 'waste-not', version: '1', rules: [{ id: 'push', title: 'Save Push' }] },
+    ruleset: { id: 'waste-not', version: '1', rules: [{
+      id: 'push', title: 'Save Push', decision: 'target', priority: 5,
+      when: { all: [{ hand_has: 'Fatal Push' }, { any: [{ step: 'combat_damage' }, { your_turn: false }] }] },
+      then: { type: 'prefer', card: 'Fatal Push' },
+    }] },
   };
   const { view, fetcher } = mount('/tournaments/bots/pilot', (path) => {
     if (path.includes('/rounds/1/games')) return {
@@ -70,9 +74,16 @@ test('[BOT-WEB-02] observers can open frozen rules and replays without enrollmen
       rounds: [{ number: 1, kind: 'practice', status: 'running', completedJobs: 10, totalJobs: 150 }],
     };
   });
-  await view.findByText('Save Push');
+  fireEvent.click(await view.findByRole('tab', { name: 'Strategies' }));
+  // a rule reads as When / If / Does, with nested groups spelled out
+  const rule = (await view.findByText('Save Push')).closest('article')!;
+  const logic = within(rule);
+  expect(logic.getByText('When').nextElementSibling?.textContent).toBe('Choosing a target');
+  expect(logic.getByText('If').nextElementSibling?.textContent).toMatch(/^In hand:Fatal Push.*Any of.*Step:combat damage.*Your turn:no$/);
+  expect(logic.getByText('Does').nextElementSibling?.textContent).toMatch(/^Prefer.*Fatal Push/);
+  expect(logic.getByText('Priority 5')).toBeTruthy();
   expect(fetcher.mock.calls.some(([url]) => url.includes('/games?'))).toBe(false);
-  fireEvent.click(view.getByRole('button', { name: 'Show replays' }));
+  fireEvent.click(view.getByRole('tab', { name: 'Replays' }));
   expect((await view.findByRole('link', { name: /Luna.*Red/i })).getAttribute('href')).toBe('/tournaments/bots/pilot/replay/g1');
   expect(view.queryByRole('button', { name: 'Open registration' })).toBeNull();
   expect(view.queryByRole('button', { name: 'Enroll bot' })).toBeNull();
@@ -107,11 +118,13 @@ test('[BOT-WEB-07] an imported tournament shows local pairings and replay availa
   fireEvent.click(await view.findByRole('link', { name: /Local Pioneer/ }));
   await view.findByRole('heading', { name: imported.name });
   expect(view.getByText('Run locally')).toBeTruthy();
+  fireEvent.click(await view.findByRole('tab', { name: 'Matchups' }));
   expect(await view.findByRole('button', { name: /^Luna against Red: 68% \(17–8\)/ })).toBeTruthy();
   expect(view.getByRole('button', { name: /^Red against Luna: 32% \(8–17\)/ })).toBeTruthy();
   // no per-game results in this round: the count offers BO3 series only
   expect(view.queryByRole('option', { name: 'Games' })).toBeNull();
-  fireEvent.click(view.getByRole('button', { name: 'Show replays' }));
+  expect(view.queryByRole('tab', { name: 'Cards' })).toBeNull();
+  fireEvent.click(view.getByRole('tab', { name: 'Replays' }));
   expect((await view.findByRole('link', { name: /Luna.*Game 1/i })).getAttribute('href')).toBe('/tournaments/bots/local/replay/g1');
   expect(view.getByText('Replay awaiting upload')).toBeTruthy();
   expect(view.queryByRole('link', { name: /Game 2/i })).toBeNull();
@@ -182,11 +195,13 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
   expect(within(luna).getByText('72–39–6')).toBeTruthy();
 
   // the matrix counts BO3 series by default and games on request
+  fireEvent.click(view.getByRole('tab', { name: 'Matchups' }));
   expect(view.getByRole('button', { name: /^Luna against Red: 60% \(15–9–1\)/ })).toBeTruthy();
   fireEvent.change(view.getByRole('combobox', { name: 'Count' }), { target: { value: 'games' } });
   expect(view.getByRole('button', { name: /^Luna against Red: 50% \(30–24–6\)/ })).toBeTruthy();
   expect(view.getByRole('button', { name: /^The Rock against Red: 49\.2% \(29–30\)/ })).toBeTruthy();
 
+  fireEvent.click(view.getByRole('tab', { name: 'Strategies' }));
   const changes = await view.findByText('Changes from the previous round');
   fireEvent.click(changes);
   const delta = within(changes.closest('details')!);
@@ -196,6 +211,7 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
   expect(delta.getByText('−1').getAttribute('data-change')).toBe('removed');
 
   // card stats start global, read every page of the scope, and hide cards below the hand minimum
+  fireEvent.click(view.getByRole('tab', { name: 'Cards' }));
   const winrates = await view.findByRole('region', { name: 'Card win rates' });
   const card = await within(winrates).findByRole('row', { name: /Fatal Push/ });
   expect(cardScopes[0]).toEqual([null, null]);
@@ -213,8 +229,8 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
 
   // replays load on demand, and a matrix cell filters them to its matchup
   expect(fetcher.mock.calls.some(([path]) => path.includes('/games?'))).toBe(false);
-  fireEvent.click(view.getByRole('button', { name: 'Show replays' }));
-  const replays = view.getByRole('region', { name: 'Replays' });
+  fireEvent.click(view.getByRole('tab', { name: 'Replays' }));
+  let replays = view.getByRole('region', { name: 'Replays' });
   expect((await within(replays).findByRole('link', { name: /Game 1/ })).getAttribute('href')).toBe('/tournaments/bots/pilot/replay/g1');
   expect(within(replays).getAllByRole('img', { name: 'Won' }).length).toBeGreaterThan(0);
   expect(within(replays).queryByRole('link', { name: /Game 2/ })).toBeNull();
@@ -222,7 +238,10 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
   fireEvent.click(within(replays).getByRole('button', { name: 'More games' }));
   expect(await within(replays).findByRole('link', { name: /Game 3/ })).toBeTruthy();
   expect(within(replays).getAllByRole('link', { name: /Game 1/ })).toHaveLength(1);
+  fireEvent.click(view.getByRole('tab', { name: 'Matchups' }));
   fireEvent.click(view.getByRole('button', { name: /^Luna against Red/ }));
+  expect(view.getByRole('tab', { name: 'Replays' }).getAttribute('aria-selected')).toBe('true');
+  replays = view.getByRole('region', { name: 'Replays' });
   await waitFor(() => expect(fetcher.mock.calls.some(([path]) => path.includes('/games?')
     && path.includes('botId=black') && path.includes('opponentBotId=red'))).toBe(true));
   expect((within(replays).getByRole('combobox', { name: 'Bot' }) as HTMLSelectElement).value).toBe('black');
@@ -324,7 +343,8 @@ test('[BOT-WEB-16] ward separately explains accepting the cost and selecting the
   const ward = { reason: 'ward', stage: 'offer', source_controller: 'opponent', affected_card: 'Go for the Throat',
     costs: [{ kind: 'discard', amount: 1 }] } as const;
   const base = { actor: 'Luna', kind: 'yes_no', context: { source_card: 'Graveyard Trespasser', choice_context: ward },
-    rule: { id: 'keep-removal', title: 'Keep the spell on the stack', explanation: 'Trade an excess land for the removal spell.' } };
+    rule: { id: 'keep-removal', title: 'Keep the spell on the stack', explanation: 'Trade an excess land for the removal spell.',
+      decision: 'yes_no', when: { ward: true, lands_in_hand_at_least: 2 }, then: { type: 'choose', value: true } } };
   const view = render(<DecisionCard decision={{ ...base, chosen: { type: 'yes', value: true }, selected: 'yes' }} />);
   expect(view.getByRole('heading', { name: 'Pay ward' })).toBeTruthy();
   expect(view.getByText('Discard 1 card')).toBeTruthy();
@@ -334,6 +354,9 @@ test('[BOT-WEB-16] ward separately explains accepting the cost and selecting the
   const explanation = view.getByText('Trade an excess land for the removal spell.');
   const cost = view.getByText('Ward cost');
   expect(explanation.compareDocumentPosition(cost) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // the rule that decided says why it applied: the conditions read as the reason
+  expect(view.getByText('Because').nextElementSibling?.textContent).toMatch(/≥\s*2/);
+  expect(view.queryByText('If')).toBeNull();
   fireEvent.click(view.getByRole('button', { name: 'Show rule JSON' }));
   const ruleJson = view.getByRole('dialog', { name: 'Keep the spell on the stack' });
   expect(ruleJson.textContent).toContain('"id": "keep-removal"');
