@@ -1,8 +1,22 @@
-use crate::observation::{ChoiceContext, CombatDefender, CombatPermanent, Observation, OptionView, PublicCard, SelectionView};
+use crate::observation::{ChoiceContext, CombatDefender, CombatPermanent, Observation, OptionView, PublicCard, PublicTarget, SelectionView};
 use playmat_engine::{decide::Answer, rules::PriorityActionKind};
 use playmat_engine::state::{ExileReduction, ResourceCost, ResourceReason, ResourceStage, SelectionKind};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub type CardGroups = BTreeMap<String, Vec<String>>;
+
+fn group_position(groups: &CardGroups, group: &str, card: Option<&str>) -> Option<usize> {
+    let card = card?;
+    groups.get(group)?.iter().position(|member| member == card)
+}
+
+fn validate_group(groups: &CardGroups, group: Option<&str>) -> Result<(), String> {
+    match group {
+        Some(name) if !groups.contains_key(name) => Err(format!("unknown card group '{name}'")),
+        _ => Ok(()),
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct Ruleset {
@@ -12,12 +26,28 @@ pub struct Ruleset {
     pub rules: Vec<Rule>,
     #[serde(default)]
     pub profiles: Vec<ProfileRule>,
+    #[serde(default)]
+    pub card_groups: CardGroups,
 }
 
 impl Ruleset {
     pub fn validate(&mut self) -> Result<(), String> {
         if self.id.trim().is_empty() || self.archetype.trim().is_empty() || self.version.is_null() {
             return Err("each ruleset needs an id, version, and archetype".into());
+        }
+        for (name, members) in &self.card_groups {
+            if name.trim().is_empty() || name.trim() != name || members.is_empty() {
+                return Err(format!("invalid or empty card group '{name}'"));
+            }
+            let mut seen = BTreeSet::new();
+            for card in members {
+                if card.trim().is_empty() || card.trim() != card {
+                    return Err(format!("blank or untrimmed card name in group '{name}'"));
+                }
+                if !seen.insert(card) {
+                    return Err(format!("duplicate card '{card}' in group '{name}'"));
+                }
+            }
         }
         let mut ids = BTreeSet::new();
         for rule in &self.rules {
@@ -40,9 +70,9 @@ impl Ruleset {
                 ));
             }
             rule.response
-                .validate()
+                .validate_with_groups(&self.card_groups)
+                .and_then(|()| rule.when.validate(&self.card_groups))
                 .map_err(|error| format!("rule '{}': {error}", rule.id))?;
-            rule.when.validate()?;
         }
         for profile in &self.profiles {
             if profile.archetype().trim().is_empty() {
@@ -51,7 +81,7 @@ impl Ruleset {
             if profile.when.has_profile_dependency() {
                 return Err("a profile cannot depend on another inferred archetype".into());
             }
-            profile.when.validate()?;
+            profile.when.validate(&self.card_groups)?;
         }
         self.rules
             .sort_by_key(|rule| std::cmp::Reverse(rule.priority));
@@ -70,9 +100,9 @@ impl Ruleset {
         let mut matches = BTreeSet::new();
         let mut evidence = BTreeSet::new();
         for profile in &self.profiles {
-            if profile.when.matches(view, &[]) {
+            if profile.when.matches(view, &[], &self.card_groups) {
                 let mut matched_evidence = BTreeSet::new();
-                profile.when.record_evidence(view, &mut matched_evidence);
+                profile.when.record_evidence(view, &mut matched_evidence, &self.card_groups);
                 if !matched_evidence.is_empty() {
                     matches.insert(profile.archetype().to_string());
                     evidence.extend(matched_evidence);
@@ -168,6 +198,8 @@ pub struct Condition {
     step: Option<String>,
     your_turn: Option<bool>,
     on_play: Option<bool>,
+    turn_at_least: Option<u32>,
+    turn_at_most: Option<u32>,
     revolt: Option<bool>,
     announcing_x: Option<bool>,
     mana_cost_generic_only: Option<bool>,
@@ -181,6 +213,7 @@ pub struct Condition {
     opponent_hand_count_at_most: Option<usize>,
     stack_empty: Option<bool>,
     stack_top: Option<CardFilter>,
+    stack_has: Option<CardFilter>,
     source_card: Option<String>,
     choice_context: Option<ChoiceFilter>,
     selection: Option<SelectionFilter>,
@@ -195,10 +228,15 @@ pub struct Condition {
 }
 
 impl Condition {
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self, groups: &CardGroups) -> Result<(), String> {
         if let Some(step) = &self.step {
             if playmat_engine::state::Step::parse(step).is_none() && step != "PREGAME" {
                 return Err(format!("unknown engine step '{step}'"));
+            }
+        }
+        if let (Some(min), Some(max)) = (self.turn_at_least, self.turn_at_most) {
+            if min > max {
+                return Err("turn_at_least cannot exceed turn_at_most".into());
             }
         }
         if self.enter_untapped_life.is_some_and(|life| life <= 0) {
@@ -211,8 +249,22 @@ impl Condition {
                 }
             }
         }
+        for filter in [
+            self.stack_top.as_ref(),
+            self.stack_has.as_ref(),
+            self.opponent_has_played.as_ref(),
+            self.opponent_has_revealed.as_ref(),
+            self.battlefield_count.as_ref().map(|count| &count.filter),
+            self.graveyard_count.as_ref().map(|count| &count.filter),
+        ].into_iter().flatten() {
+            filter.validate_groups(groups)?;
+        }
         if let Some(power) = &self.battlefield_power {
             power.validate()?;
+            power.filter.validate_groups(groups)?;
+        }
+        if let Some(selector) = &self.has_option {
+            selector.validate_groups(groups)?;
         }
         for nested in self
             .all
@@ -220,7 +272,7 @@ impl Condition {
             .chain(self.any.iter().flatten())
             .chain(self.not.iter().map(Box::as_ref))
         {
-            nested.validate()?;
+            nested.validate(groups)?;
         }
         Ok(())
     }
@@ -235,22 +287,24 @@ impl Condition {
                 .any(Self::has_profile_dependency)
     }
 
-    pub fn matches(&self, view: &Observation, options: &[OptionView]) -> bool {
+    pub fn matches(&self, view: &Observation, options: &[OptionView], groups: &CardGroups) -> bool {
         self.all
             .iter()
-            .all(|condition| condition.matches(view, options))
+            .all(|condition| condition.matches(view, options, groups))
             && self.any.as_ref().is_none_or(|group| {
                 group
                     .iter()
-                    .any(|condition| condition.matches(view, options))
+                    .any(|condition| condition.matches(view, options, groups))
             })
             && self
                 .not
                 .as_ref()
-                .is_none_or(|condition| !condition.matches(view, options))
+                .is_none_or(|condition| !condition.matches(view, options, groups))
             && self.step.as_ref().is_none_or(|step| step == view.step)
             && self.your_turn.is_none_or(|answer| answer == view.your_turn)
             && self.on_play.is_none_or(|answer| answer == view.on_play)
+            && self.turn_at_least.is_none_or(|min| view.turn >= min)
+            && self.turn_at_most.is_none_or(|max| view.turn <= max)
             && self.revolt.is_none_or(|answer| answer == view.revolt)
             && self.announcing_x.is_none_or(|answer| answer == view.announcing_x.unwrap_or(false))
             && self.mana_cost_generic_only.is_none_or(|generic| {
@@ -291,7 +345,10 @@ impl Condition {
             && self
                 .stack_top
                 .as_ref()
-                .is_none_or(|filter| view.stack.last().is_some_and(|card| filter.matches(card)))
+                .is_none_or(|filter| view.stack.last().is_some_and(|card| filter.matches(card, groups)))
+            && self.stack_has.as_ref().is_none_or(|filter| {
+                view.stack.iter().any(|card| filter.matches(card, groups))
+            })
             && self
                 .source_card
                 .as_ref()
@@ -308,11 +365,11 @@ impl Condition {
             && self
                 .opponent_has_played
                 .as_ref()
-                .is_none_or(|filter| view.opponent_played.iter().any(|card| filter.matches(card)))
+                .is_none_or(|filter| view.opponent_played.iter().any(|card| filter.matches(card, groups)))
             && self.opponent_has_revealed.as_ref().is_none_or(|filter| {
                 view.opponent_revealed
                     .iter()
-                    .any(|card| filter.matches(card))
+                    .any(|card| filter.matches(card, groups))
             })
             && self
                 .opponent_is_archetype
@@ -321,19 +378,19 @@ impl Condition {
             && self
                 .battlefield_count
                 .as_ref()
-                .is_none_or(|condition| condition.matches(&view.battlefield))
-            && self.battlefield_power.as_ref().is_none_or(|condition| condition.matches(view))
+                .is_none_or(|condition| condition.matches(&view.battlefield, groups))
+            && self.battlefield_power.as_ref().is_none_or(|condition| condition.matches(view, groups))
             && self
                 .graveyard_count
                 .as_ref()
-                .is_none_or(|condition| condition.matches(&view.graveyard))
+                .is_none_or(|condition| condition.matches(&view.graveyard, groups))
             && self
                 .has_option
                 .as_ref()
-                .is_none_or(|selector| options.iter().any(|option| selector.matches(option)))
+                .is_none_or(|selector| options.iter().any(|option| selector.matches(option, groups)))
     }
 
-    fn record_evidence(&self, view: &Observation, found: &mut BTreeSet<String>) {
+    fn record_evidence(&self, view: &Observation, found: &mut BTreeSet<String>, groups: &CardGroups) {
         for (filter, cards) in [
             (&self.opponent_has_played, &view.opponent_played),
             (&self.opponent_has_revealed, &view.opponent_revealed),
@@ -342,14 +399,14 @@ impl Condition {
                 found.extend(
                     cards
                         .iter()
-                        .filter(|card| filter.matches(card))
+                        .filter(|card| filter.matches(card, groups))
                         .filter_map(|card| card.card.clone()),
                 );
             }
         }
         for condition in self.all.iter().chain(self.any.iter().flatten()) {
-            if condition.matches(view, &[]) {
-                condition.record_evidence(view, found);
+            if condition.matches(view, &[], groups) {
+                condition.record_evidence(view, found, groups);
             }
         }
     }
@@ -380,10 +437,10 @@ struct CountFilter {
 }
 
 impl CountFilter {
-    fn matches(&self, cards: &[PublicCard]) -> bool {
+    fn matches(&self, cards: &[PublicCard], groups: &CardGroups) -> bool {
         let count = cards
             .iter()
-            .filter(|card| self.filter.matches(card))
+            .filter(|card| self.filter.matches(card, groups))
             .count();
         self.at_least.is_none_or(|min| count >= min) && self.at_most.is_none_or(|max| count <= max)
     }
@@ -419,9 +476,9 @@ impl BattlefieldPowerFilter {
         Ok(())
     }
 
-    fn matches(&self, view: &Observation) -> bool {
+    fn matches(&self, view: &Observation, groups: &CardGroups) -> bool {
         let power: u64 = view.battlefield.iter()
-            .filter(|card| self.filter.matches(card))
+            .filter(|card| self.filter.matches(card, groups))
             .filter_map(|card| card.power)
             .map(|power| power.max(0) as u64)
             .sum();
@@ -492,9 +549,42 @@ impl CombatDefenderFilter {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+enum StackTargetFilter {
+    Player { player: Option<String> },
+    Card {
+        card: Option<String>,
+        card_group: Option<String>,
+        zone: Option<String>,
+        controller: Option<String>,
+    },
+}
+
+impl StackTargetFilter {
+    fn matches(&self, target: &PublicTarget, groups: &CardGroups) -> bool {
+        match (self, target) {
+            (Self::Player { player }, PublicTarget::Player { player: actual }) => {
+                player.as_deref().is_none_or(|value| value == *actual)
+            }
+            (Self::Card { card, card_group, zone, controller }, PublicTarget::Card {
+                card: actual, zone: actual_zone, controller: actual_controller,
+            }) => {
+                card.as_ref().is_none_or(|name| actual.as_ref() == Some(name))
+                    && card_group.as_deref().is_none_or(|group| group_position(groups, group, actual.as_deref()).is_some())
+                    && zone.as_deref().is_none_or(|value| value == *actual_zone)
+                    && controller.as_deref().is_none_or(|value| value == *actual_controller)
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CardFilter {
     card: Option<String>,
+    card_group: Option<String>,
+    target: Option<StackTargetFilter>,
     #[serde(rename = "type")]
     card_type: Option<String>,
     controller: Option<String>,
@@ -521,11 +611,25 @@ pub struct CardFilter {
 }
 
 impl CardFilter {
-    fn matches(&self, card: &PublicCard) -> bool {
+    fn validate_groups(&self, groups: &CardGroups) -> Result<(), String> {
+        validate_group(groups, self.card_group.as_deref())?;
+        if let Some(StackTargetFilter::Card { card_group, .. }) = &self.target {
+            validate_group(groups, card_group.as_deref())?;
+        }
+        Ok(())
+    }
+
+    fn matches(&self, card: &PublicCard, groups: &CardGroups) -> bool {
         let combat = card.combat.as_ref();
         self.card
             .as_ref()
             .is_none_or(|name| card.card.as_ref() == Some(name))
+            && self.card_group.as_deref().is_none_or(|group| {
+                group_position(groups, group, card.card.as_deref()).is_some()
+            })
+            && self.target.as_ref().is_none_or(|filter| {
+                card.targets.iter().any(|target| filter.matches(target, groups))
+            })
             && self
                 .card_type
                 .as_ref()
@@ -689,6 +793,7 @@ impl ModeFilter {
 pub struct Selector {
     pub id: Option<String>,
     pub card: Option<String>,
+    card_group: Option<String>,
     pub player: Option<String>,
     pub zone: Option<String>,
     pub controller: Option<String>,
@@ -712,12 +817,24 @@ pub struct Selector {
 }
 
 impl Selector {
-    pub fn matches(&self, option: &OptionView) -> bool {
+    fn validate_groups(&self, groups: &CardGroups) -> Result<(), String> {
+        validate_group(groups, self.card_group.as_deref())?;
+        if let Some(filter) = &self.battlefield {
+            filter.validate_groups(groups)?;
+        }
+        Ok(())
+    }
+
+    pub fn matches(&self, option: &OptionView, groups: &CardGroups) -> bool {
         (!matches!(option.answer, Answer::PriorityAbility(_, _)) || self.action_kind.is_some() || self.id.is_some())
-            && self.id.as_ref().is_none_or(|id| id == &option.id)
+            && self.matches_fields(option, groups)
+    }
+
+    fn matches_fields(&self, option: &OptionView, groups: &CardGroups) -> bool {
+        self.id.as_ref().is_none_or(|id| id == &option.id)
             && self.action_kind.is_none_or(|kind| Some(kind) == option.action_kind)
             && self.battlefield.as_ref().is_none_or(|filter| {
-                option.battlefield.as_ref().is_some_and(|card| filter.matches(card))
+                option.battlefield.as_ref().is_some_and(|card| filter.matches(card, groups))
             })
             && self.mode.as_ref().is_none_or(|filter| option.mode.as_ref().is_some_and(|mode| filter.matches(mode)))
             && self.mana_affordable.is_none_or(|value| option.mana_affordable == Some(value))
@@ -748,6 +865,9 @@ impl Selector {
                 .card
                 .as_ref()
                 .is_none_or(|card| Some(card) == option.card.as_ref())
+            && self.card_group.as_deref().is_none_or(|group| {
+                group_position(groups, group, option.card.as_deref()).is_some()
+            })
             && self
                 .player
                 .as_deref()
@@ -775,6 +895,9 @@ pub struct Response {
     #[serde(rename = "type", alias = "action")]
     kind: String,
     card: Option<String>,
+    card_group: Option<String>,
+    #[serde(default)]
+    rank: Vec<ConditionalRank>,
     player: Option<String>,
     zone: Option<String>,
     controller: Option<String>,
@@ -795,6 +918,26 @@ pub struct Response {
     same_name_on_battlefield_targeted_by_opponent: Option<bool>,
     option_id: Option<String>,
     pick: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConditionalRank {
+    #[serde(default)]
+    when: Condition,
+    option: Selector,
+}
+
+#[derive(Serialize)]
+pub struct Preference {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rank: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    card_group: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_position: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_option_id: Option<String>,
 }
 
 impl Response {
@@ -820,17 +963,22 @@ impl Response {
             | "decline" | "defer" => {}
             other => return Err(format!("unsupported response type '{other}'")),
         }
-        if self
-            .pick
-            .as_deref()
-            .is_some_and(|value| !matches!(value, "first" | "last"))
+        if self.pick.as_deref().is_some_and(|value| !matches!(value, "first" | "last" | "group_order")) {
+            return Err("pick must be first, last or group_order".into());
+        }
+        if self.pick.as_deref() == Some("group_order")
+            && (self.card_group.is_none() || !matches!(self.kind.as_str(), "choose" | "select" | "prefer"))
         {
-            return Err("pick must be first or last".into());
+            return Err("pick group_order needs choose, select or prefer and a card_group selector".into());
+        }
+        if !self.rank.is_empty() && !matches!(self.kind.as_str(), "choose" | "select" | "prefer") {
+            return Err("rank is only supported by choose, select and prefer".into());
         }
         if matches!(
             self.kind.as_str(),
             "choose" | "select" | "prefer" | "exclude"
         ) && self.card.is_none()
+            && self.card_group.is_none()
             && self.player.is_none()
             && self.zone.is_none()
             && self.controller.is_none()
@@ -857,6 +1005,16 @@ impl Response {
         Ok(())
     }
 
+    pub fn validate_with_groups(&self, groups: &CardGroups) -> Result<(), String> {
+        self.validate()?;
+        self.selector().validate_groups(groups)?;
+        for rank in &self.rank {
+            rank.when.validate(groups)?;
+            rank.option.validate_groups(groups)?;
+        }
+        Ok(())
+    }
+
     pub fn is_defer(&self) -> bool {
         self.kind == "defer"
     }
@@ -865,13 +1023,11 @@ impl Response {
         self.kind == "exclude"
     }
 
-    pub fn matching<'a>(
-        &self,
-        options: impl IntoIterator<Item = &'a OptionView>,
-    ) -> Vec<&'a OptionView> {
-        let selector = Selector {
+    fn selector(&self) -> Selector {
+        Selector {
             id: self.option_id.clone(),
             card: self.card.clone(),
+            card_group: self.card_group.clone(),
             player: self.player.clone(),
             zone: self.zone.clone(),
             controller: self.controller.clone(),
@@ -891,28 +1047,79 @@ impl Response {
             same_name_on_battlefield_at_least: self.same_name_on_battlefield_at_least,
             same_name_on_battlefield_at_most: self.same_name_on_battlefield_at_most,
             same_name_on_battlefield_targeted_by_opponent: self.same_name_on_battlefield_targeted_by_opponent,
-        };
-        options
-            .into_iter()
+        }
+    }
+
+    pub fn matching<'a>(
+        &self,
+        options: impl IntoIterator<Item = &'a OptionView>,
+        groups: &CardGroups,
+    ) -> Vec<&'a OptionView> {
+        let selector = self.selector();
+        options.into_iter()
             .filter(|option| match self.kind.as_str() {
                 "pass" | "keep" | "mulligan" | "done" | "decline" => option.kind == self.kind,
                 "defer" => false,
-                _ => selector.matches(option),
+                _ => selector.matches(option, groups),
             })
             .collect()
     }
 
+    pub fn select_ranked<'a>(
+        &self,
+        options: impl IntoIterator<Item = &'a OptionView>,
+        decision: &str,
+        view: &Observation,
+        offered: &[OptionView],
+        groups: &CardGroups,
+    ) -> Option<(&'a OptionView, Option<Preference>)> {
+        let mut choices = self.matching(options, groups);
+        // Conditions are ordered. A matching condition with no eligible option leaves the next
+        // preference available. All choices are still drawn from the engine's offered answers.
+        let rank = self.rank.iter().enumerate().find_map(|(index, rank)| {
+            (rank.when.matches(view, offered, groups)
+                && choices.iter().any(|option| rank.option.matches_fields(option, groups)))
+                .then_some((index + 1, &rank.option))
+        });
+        if let Some((_, selector)) = rank {
+            choices.retain(|option| selector.matches_fields(option, groups));
+        }
+        let position = |option: &OptionView| {
+            self.card_group.as_deref().and_then(|group| group_position(groups, group, option.card.as_deref()))
+        };
+        if self.pick.as_deref() == Some("group_order") {
+            // Stable ties preserve offer order for equivalent copies of a named card.
+            choices.sort_by_key(|option| position(option));
+        }
+        let selected = self.pick_match(&choices, decision)?;
+        let preference = (rank.is_some() || self.card_group.is_some()).then(|| Preference {
+            rank: rank.map(|(index, _)| index),
+            card_group: self.card_group.clone(),
+            group_position: position(selected).map(|index| index + 1),
+            next_option_id: if self.pick.as_deref() == Some("last") {
+                choices.iter().rev().find(|option| option.id != selected.id)
+            } else {
+                choices.iter().find(|option| option.id != selected.id)
+            }.map(|option| option.id.clone()),
+        });
+        Some((selected, preference))
+    }
+
+    #[cfg(test)]
     pub fn select<'a>(
         &self,
         options: impl IntoIterator<Item = &'a OptionView>,
         decision: &str,
     ) -> Option<&'a OptionView> {
-        let matches = self.matching(options);
-        match matches.as_slice() {
+        self.pick_match(&self.matching(options, &CardGroups::new()), decision)
+    }
+
+    fn pick_match<'a>(&self, matches: &[&'a OptionView], decision: &str) -> Option<&'a OptionView> {
+        match matches {
             [] => None,
             [only] => Some(only),
             [first, .., last] => match self.pick.as_deref() {
-                Some("first") => Some(first),
+                Some("first" | "group_order") => Some(first),
                 Some("last") => Some(last),
                 _ if matches!(decision, "priority" | "bottom")
                     && first.zone == Some("hand")
@@ -975,7 +1182,7 @@ mod tests {
             (Some(7), (false, true, false)), (Some(8), (true, false, false)),
         ] {
             card.mana_value = value;
-            assert_eq!((even.matches(&card), odd.matches(&card), bounded.matches(&card)), expected);
+            assert_eq!((even.matches(&card, &CardGroups::new()), odd.matches(&card, &CardGroups::new()), bounded.matches(&card, &CardGroups::new())), expected);
         }
     }
 }

@@ -60,6 +60,7 @@ pub(super) fn run(db: &CardDb, input: &mut impl BufRead, output: &mut impl Write
         Err(_) => return write_json_line(output, &json!({"type":"error","error":"invalid challenge request"})),
     };
     request.decision_override = None;
+    request.strategy_override = None;
     request.trace = false;
     request.native_replay = false;
     request.native_replay_stream = false;

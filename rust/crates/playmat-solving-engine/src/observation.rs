@@ -429,6 +429,8 @@ pub struct SelectionView {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Observation {
+    #[serde(skip)]
+    pub turn: u32,
     pub step: &'static str,
     pub your_turn: bool,
     pub on_play: bool,
@@ -512,6 +514,7 @@ impl Observation {
                 .and_then(|item| PublicCard::stack(game, seat, item).card),
         });
         Self {
+            turn: game.turn,
             step: if pregame {
                 "PREGAME"
             } else {

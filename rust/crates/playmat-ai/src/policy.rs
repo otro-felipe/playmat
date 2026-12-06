@@ -130,6 +130,17 @@ impl Policy {
 
     /// The playable objects less those that came straight back last time. Call once per priority question.
     pub fn playable(&mut self, game: &Game, seat: Seat, playable: &[ObjId]) -> Vec<ObjId> {
+        self.playable_with_payment_vetoes(game, seat, playable, |_| {})
+    }
+
+    /// Report proven terminal spell payments while filtering the bot's candidates.
+    pub fn playable_with_payment_vetoes(
+        &mut self,
+        game: &Game,
+        seat: Seat,
+        playable: &[ObjId],
+        mut terminal_payment: impl FnMut(ObjId),
+    ) -> Vec<ObjId> {
         self.tried_blockers.clear();
         self.blocker = None;
         let now = progress(game, seat);
@@ -139,8 +150,16 @@ impl Policy {
             _ => self.banned.clear(),
         }
         self.last = Some((now, None));
-        playable.iter().copied().filter(|id| !self.banned.contains(id)
-            && !(self.v2 && rules::known_terminal_spell_payment(game, seat, *id))).collect()
+        playable.iter().copied().filter(|id| {
+            if self.banned.contains(id) {
+                return false;
+            }
+            if self.v2 && rules::known_terminal_spell_payment(game, seat, *id) {
+                terminal_payment(*id);
+                return false;
+            }
+            true
+        }).collect()
     }
 
     /// What was answered at the priority question `playable` was called for.
@@ -351,10 +370,20 @@ fn attack(game: &Game, seat: Seat, creatures: &[ObjId]) -> Answer {
 /// A mana source that makes a color still owed, else any; Cancel when none helps.
 fn pay(game: &Game, seat: Seat, cost: &str, sources: &[ObjId]) -> Answer {
     let owed = ManaCost::parse(cost).unwrap_or_default();
-    if let Some(kind) = rules::floating_mana_payment_types(game, seat, &owed).first() {
+    let preferred = pay_preference(game, seat, &owed, sources);
+    let source = match preferred {
+        Answer::Obj(source) => Some(source),
+        Answer::Bool(false) => None,
+        _ => return preferred,
+    };
+    rules::mana_source_reserving_colors(game, seat, &owed, sources, source).map_or(preferred, Answer::Obj)
+}
+
+fn pay_preference(game: &Game, seat: Seat, owed: &ManaCost, sources: &[ObjId]) -> Answer {
+    if let Some(kind) = rules::floating_mana_payment_types(game, seat, owed).first() {
         return Answer::ManaType((*kind).into());
     }
-    if let Some((source, _)) = rules::hybrid_mana_choice(game, seat, &owed, sources, None) {
+    if let Some((source, _)) = rules::hybrid_mana_choice(game, seat, owed, sources, None) {
         return Answer::Obj(source);
     }
     let spendable = rules::spendable_mana_types(game, seat);
@@ -1026,7 +1055,12 @@ mod tests {
         game.player_mut(0).life = 1;
         let mut policy = Policy::version(2);
         assert!(rules::playable(&game, 0).contains(&innocence));
-        assert_eq!(policy.playable(&game, 0, &[innocence, professor]), [professor]);
+        let mut vetoes = Vec::new();
+        assert_eq!(
+            policy.playable_with_payment_vetoes(&game, 0, &[innocence, professor], |id| vetoes.push(id)),
+            [professor],
+        );
+        assert_eq!(vetoes, [innocence]);
         game.player_mut(0).life = 3;
         assert!(policy.playable(&game, 0, &[innocence, professor]).contains(&innocence));
     }

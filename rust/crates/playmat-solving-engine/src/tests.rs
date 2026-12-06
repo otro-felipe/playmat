@@ -323,7 +323,7 @@ fn priority_rules_can_play_or_channel_the_same_legendary_land() {
                     )).unwrap();
                     let observed = Observation::current(game, seat, 0, 0, false, Some(query),
                         &BTreeMap::new(), &BTreeMap::new(), None);
-                    assert!(typed_rule.when.matches(&observed, &options));
+                    assert!(typed_rule.when.matches(&observed, &options, &ruleset::CardGroups::new()));
                     let candidate = typed_rule.response.select(&options, "priority")
                         .expect("each action is offered once");
                     let serial = serde_json::to_value(candidate).unwrap();
@@ -726,7 +726,7 @@ fn a_ruleset_can_distinguish_combat_targets_and_track_blockers() {
         {"battlefield_count":{"filter":{"blocking":{"permanent_id":direct["permanent_id"]}},"at_least":2}},
         {"battlefield_count":{"filter":{"blocking":{"permanent_id":other["permanent_id"]}},"at_least":1}}
     ]})).unwrap();
-    assert!(condition.matches(&observation(0), &options));
+    assert!(condition.matches(&observation(0), &options, &ruleset::CardGroups::new()));
 
     game.move_to(anonymous, Zone::Graveyard);
     game.move_to(anonymous, Zone::Battlefield);
@@ -779,14 +779,14 @@ fn battlefield_power_sums_visible_attackers_against_the_player_and_checks_curren
     let observe = |game: &Game| Observation::current(game, 0, 0, 0, false, None,
         &BTreeMap::new(), &BTreeMap::new(), references.during(game));
     let view = observe(&game);
-    assert!(incoming.matches(&view, &[]), "two actual attackers can sum to lethal, even with a negative-power attacker");
-    assert!(!opponent_life.matches(&view, &[]));
-    assert!(walker_power.matches(&view, &[]));
+    assert!(incoming.matches(&view, &[], &ruleset::CardGroups::new()), "two actual attackers can sum to lethal, even with a negative-power attacker");
+    assert!(!opponent_life.matches(&view, &[], &ruleset::CardGroups::new()));
+    assert!(walker_power.matches(&view, &[], &ruleset::CardGroups::new()));
     game.player_mut(0).life = 4;
-    assert!(!incoming.matches(&observe(&game), &[]), "the bound reads life at the current prompt");
+    assert!(!incoming.matches(&observe(&game), &[], &ruleset::CardGroups::new()), "the bound reads life at the current prompt");
     game.step = Some(Step::PostcombatMain);
     let absent = condition(json!({"filter":filter,"at_most":0}));
-    assert!(absent.matches(&observe(&game), &[]), "an empty cohort sums to zero");
+    assert!(absent.matches(&observe(&game), &[], &ruleset::CardGroups::new()), "an empty cohort sums to zero");
 }
 
 #[test]
@@ -2231,7 +2231,7 @@ fn legendary_discard_keeps_the_backup_of_the_land_actually_targeted_by_field_of_
         let query = Query::Cards { objs: vec![backup, nonlegendary, absent, same_name_creature], required: true };
         let observed = Observation::current(game, 0, 0, 0, false, Some(&query),
             &BTreeMap::new(), &BTreeMap::new(), None);
-        if preference.when.matches(&observed, options) {
+        if preference.when.matches(&observed, options, &ruleset::CardGroups::new()) {
             return preference.response.select(options, "cards").map(|choice| choice.answer.clone());
         }
         None
@@ -2550,7 +2550,7 @@ fn colorless_production_is_visible_from_the_mana_ability_and_matchable_by_rules(
         "type":"choose", "battlefield":{"produces_all":["C"]}, "pick":"first"
     })).unwrap();
     assert_eq!(colorless.select(&options, "mana").unwrap().answer, Answer::Obj(mutavault));
-    assert_eq!(colorless.matching(&options).len(), 2);
+    assert_eq!(colorless.matching(&options, &ruleset::CardGroups::new()).len(), 2);
 
     let mut restricted = Game::new(2, 0);
     restricted.turn = 3;
@@ -2605,11 +2605,11 @@ fn mana_prompt_reports_mox_colors_and_respects_the_current_spending_purpose() {
     greed.response.validate().unwrap();
     let view = Observation::current(&game, 0, 0, 0, false, Some(&query),
         &BTreeMap::new(), &BTreeMap::new(), None);
-    assert!(!greed.when.matches(&view, &options(&game)));
+    assert!(!greed.when.matches(&view, &options(&game), &ruleset::CardGroups::new()));
 
     let greasefang = add(&mut game, "Greasefang, Okiba Boss", Zone::Battlefield);
     assert_eq!(serialized(&game)[0]["spendable_mana"], json!(["W", "B"]));
-    assert!(greed.when.matches(&view, &options(&game)));
+    assert!(greed.when.matches(&view, &options(&game), &ruleset::CardGroups::new()));
     assert_eq!(greed.response.select(&options(&game), "mana").unwrap().answer, Answer::Obj(mox));
     let face_down = add(&mut game, "Ainok Survivalist", Zone::Stack);
     game.obj_mut(face_down).face_down = true;
@@ -3079,4 +3079,191 @@ fn manabase_keeps_black_duals_distinct_and_reports_colorless_restrictions_and_om
     assert_eq!(partial["unsupported_sources"], json!(["Fabled Passage", "restricted_mana_pool"]));
     assert_eq!(partial["pool"]["R"], 0);
     assert_eq!(partial["coverage"], "partial");
+}
+
+#[test]
+fn sol_ac_101_prioritizes_offered_group_members_with_ranked_land_context() {
+    let mut request = game_request(vec![
+        rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),
+        rule("land", "priority", 100, json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true}),
+            json!({"type":"choose","card_group":"mana-base","action_kind":"play_land","pick":"group_order",
+                "rank":[{"when":{"battlefield_count":{"filter":{"type":"land","controller":"self"},"at_most":2}},
+                         "option":{"card_group":"fastlands","action_kind":"play_land"}}]})),
+        rule("wait", "priority", 10, json!({}), json!({"type":"pass"})),
+    ]);
+    request["decks"][0]["main"] = json!({"Brushland":15,"Temple Garden":15,"Starting Town":15,"Razorverge Thicket":15});
+    request["rulesets"][0]["card_groups"] = json!({
+        "mana-base":["Brushland","Temple Garden","Starting Town","Razorverge Thicket"],
+        "fastlands":["Razorverge Thicket"],
+    });
+    request["turn_cap"] = json!(9);
+    let game = simulate(request);
+    let decisions = game["decisions"].as_array().unwrap();
+    let first = decisions.iter().find(|row| row["rule_id"] == "land").expect("land rule selected");
+    assert_eq!(first["chosen"]["card"], "Razorverge Thicket");
+    assert_eq!(first["preference"]["rank"], 1);
+    assert_eq!(first["preference"]["card_group"], "mana-base");
+    assert_eq!(first["preference"]["group_position"], 4);
+    assert!(first["options"].as_array().unwrap().iter().any(|option| option["card"] == "Brushland"));
+    let late = decisions.iter().find(|row| row["rule_id"] == "land" && row["turn"] == 7)
+        .expect("fourth land play");
+    assert_eq!(late["chosen"]["card"], "Brushland");
+    assert_eq!(late["preference"]["group_position"], 1);
+    assert!(late["preference"].get("rank").is_none());
+}
+
+#[test]
+fn sol_ac_102_rejects_invalid_group_definitions_and_references() {
+    let db = playmat_engine::cards();
+    let request = game_request(vec![rule("land", "priority", 100,
+        json!({"has_option":{"card_group":"missing"}}),
+        json!({"type":"choose","card_group":"lands","pick":"group_order"}))]);
+    let mut ruleset = request["rulesets"][0].clone();
+    ruleset["card_groups"] = json!({"lands":["Brushland","Brushland"]});
+    let validate = |ruleset: &serde_json::Value| {
+        handle(&db, &json!({"validate_ruleset":ruleset}).to_string(), &mut Vec::new()).err().unwrap()
+    };
+    let repeated = validate(&ruleset);
+    assert!(repeated.contains("lands") && repeated.contains("duplicate"), "{repeated}");
+    ruleset["card_groups"] = json!({"lands":["Brushland"]});
+    let missing = validate(&ruleset);
+    assert!(missing.contains("missing") && missing.contains("unknown"), "{missing}");
+}
+
+#[test]
+fn sol_ac_103_casts_after_manland_commitment_or_before_accelerator_mana() {
+    let main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true});
+    let count = |group: &str| json!({"battlefield_count":{"filter":{
+        "card_group":group,"controller":"opponent","type":"creature"
+    },"at_least":1}});
+    let group = |name: &str| json!({"type":"choose","card_group":name,"controller":"opponent","pick":"group_order"});
+    let push = json!({"type":"choose","card_group":"cheap-removal","action_kind":"cast_spell","pick":"group_order"});
+    let mut request = game_request(vec![
+        rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),
+        rule("land", "priority", 500, main.clone(), json!({"type":"choose","card":"Swamp","pick":"first"})),
+        rule("mana-immediate", "priority", 400, count("accelerators"), push.clone()),
+        rule("land-committed", "priority", 350, count("manlands"), push),
+        rule("mana-target", "target", 400, json!({"source_card":"Fatal Push"}), group("accelerators")),
+        rule("land-target", "target", 350, json!({"source_card":"Fatal Push"}), group("manlands")),
+        rule("wait", "priority", 10, json!({}), json!({"type":"pass"})),
+    ]);
+    request["rulesets"][0]["card_groups"] = json!({
+        "cheap-removal":["Fatal Push"],"accelerators":["Elvish Mystic"],"manlands":["Mutavault"],
+    });
+    request["rulesets"][1]["rules"] = json!([
+        rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),
+        rule("land", "priority", 500, main.clone(), json!({"type":"choose","action_kind":"play_land","pick":"first"})),
+        rule("elf", "priority", 400, main, json!({"type":"choose","card":"Elvish Mystic","pick":"first"})),
+        rule("animate", "priority", 300, json!({"your_turn":true,"step":"BEGIN_COMBAT","stack_empty":true,
+            "battlefield_count":{"filter":{"controller":"self","card":"Mutavault","type":"creature"},"at_most":0}
+        }), json!({"type":"choose","card":"Mutavault","action_kind":"activate_ability","pick":"first"})),
+        rule("pay-with-forest", "mana", 300, json!({"source_card":"Mutavault"}),
+            json!({"type":"choose","card":"Forest","pick":"first"})),
+        rule("wait", "priority", 10, json!({}), json!({"type":"pass"})),
+    ]);
+    request["decks"][0]["main"] = json!({"Swamp":40,"Fatal Push":20});
+    request["decks"][1]["main"] = json!({"Forest":30,"Mutavault":30});
+    request["turn_cap"] = json!(12);
+    let game = simulate(request.clone());
+    let decisions = game["decisions"].as_array().unwrap();
+    assert!(!decisions.iter().any(|row| row["rule_id"] == "mana-immediate"));
+    let wait = decisions.iter().find(|row| row["seat"] == 0 && row["rule_id"] == "wait"
+        && row["observation"]["stack"].as_array().unwrap().iter().any(|item| item["kind"] == "ability" && item["card"] == "Mutavault"))
+        .expect("wait while the animation ability is pending");
+    let cast = decisions.iter().find(|row| row["rule_id"] == "land-committed").expect("Push after animation");
+    assert_eq!(cast["step"], "BEGIN_COMBAT");
+    assert!(wait["id"].as_u64().unwrap() < cast["id"].as_u64().unwrap());
+    let push_targets = |rows: &[serde_json::Value], card| rows.iter().any(|row| {
+        row["observation"]["stack"].as_array().unwrap().iter().any(|item| {
+            item["card"] == "Fatal Push" && item["targets"].as_array().is_some_and(|targets| {
+                targets.iter().any(|target| target["card"] == card)
+            })
+        })
+    });
+    assert!(push_targets(decisions, "Mutavault"));
+
+    request["decks"][1]["main"] = json!({"Forest":30,"Elvish Mystic":30});
+    let game = simulate(request);
+    let decisions = game["decisions"].as_array().unwrap();
+    let elf = decisions.iter().find(|row| row["rule_id"] == "mana-immediate").expect("immediate accelerator removal");
+    assert_eq!(elf["step"], "PRECOMBAT_MAIN");
+    assert!(push_targets(decisions, "Elvish Mystic"));
+    assert!(!decisions.iter().any(|row| row["rule_id"] == "land-committed"));
+}
+
+#[test]
+fn sol_ac_104_recognizes_a_public_spell_target_beneath_a_trigger() {
+    let primary = json!({"your_turn":true,"step":"PRECOMBAT_MAIN","stack_empty":true});
+    let mut request = game_request(vec![
+        rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),
+        rule("land", "priority", 500, primary.clone(), json!({"type":"choose","card":"Swamp","pick":"first"})),
+        rule("respond", "priority", 400, json!({
+            "stack_has":{"controller":"opponent","kind":"spell","card_group":"burn",
+                "target":{"type":"player","player":"self"}},
+            "stack_top":{"controller":"opponent","kind":"ability","card":"Soul-Scar Mage"},
+        }), json!({"type":"choose","card":"Fatal Push","pick":"first"})),
+        rule("target-mage", "target", 400, json!({"source_card":"Fatal Push"}),
+            json!({"type":"choose","card":"Soul-Scar Mage","controller":"opponent","pick":"first"})),
+        rule("wait", "priority", 10, json!({}), json!({"type":"pass"})),
+    ]);
+    request["rulesets"][0]["card_groups"] = json!({"burn":["Play with Fire"]});
+    request["rulesets"][1]["rules"] = json!([
+        rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),
+        rule("land", "priority", 500, primary.clone(), json!({"type":"choose","card":"Mountain","pick":"first"})),
+        rule("mage", "priority", 400, json!({"all":[primary.clone(),{"battlefield_count":{
+            "filter":{"card":"Soul-Scar Mage","controller":"self"},"at_most":0
+        }}]}), json!({"type":"choose","card":"Soul-Scar Mage","pick":"first"})),
+        rule("burn", "priority", 300, json!({"all":[primary,{"battlefield_count":{
+            "filter":{"card":"Soul-Scar Mage","controller":"self"},"at_least":1
+        }}]}), json!({"type":"choose","card":"Play with Fire","pick":"first"})),
+        rule("target-player", "target", 400, json!({"source_card":"Play with Fire"}),
+            json!({"type":"choose","player":"opponent"})),
+        rule("wait", "priority", 10, json!({}), json!({"type":"pass"})),
+    ]);
+    request["decks"][0]["main"] = json!({"Swamp":40,"Fatal Push":20});
+    request["decks"][1]["main"] = json!({"Mountain":35,"Soul-Scar Mage":10,"Play with Fire":15});
+    request["turn_cap"] = json!(7);
+    let game = simulate(request);
+    let decisions = game["decisions"].as_array().unwrap();
+    let response = decisions.iter().find(|row| row["rule_id"] == "respond").expect("spell found under prowess");
+    assert_eq!(response["chosen"]["card"], "Fatal Push");
+    let stack = response["observation"]["stack"].as_array().unwrap();
+    assert_eq!(stack.first().unwrap()["card"], "Play with Fire");
+    assert_eq!(stack.last().unwrap()["card"], "Soul-Scar Mage");
+    assert_eq!(stack.first().unwrap()["targets"][0], json!({"type":"player","player":"self"}));
+}
+
+#[test]
+fn sol_ac_105_switches_strategy_only_at_the_assigned_anchor() {
+    let main = json!({"your_turn":true,"step":"PRECOMBAT_MAIN"});
+    let mut request = game_request(vec![
+        rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),
+        rule("mountain", "priority", 100, main.clone(),
+             json!({"type":"choose","action_kind":"play_land","card":"Mountain","pick":"first"})),
+    ]);
+    request["decks"][0]["main"] = json!({"Mountain":30,"Swamp":30});
+    request["turn_cap"] = json!(7);
+    let original = simulate(request.clone());
+    let baseline = original["decisions"].as_array().unwrap();
+    let at = baseline.iter().position(|row| row["rule_id"] == "mountain" && row["turn"] == 3
+        && row["options"].as_array().unwrap().iter().any(|option| option["card"] == "Swamp"))
+        .expect("second turn land options");
+    request["strategy_override"] = json!({"decision_id": baseline[at]["id"], "seat": 0, "ruleset": {
+        "id":"red", "version":"candidate", "archetype":"burn", "rules":[
+            rule("swamp", "priority", 100, main,
+                json!({"type":"choose","action_kind":"play_land","card":"Swamp","pick":"first"})),
+        ],
+    }});
+    let result = simulate(request.clone());
+    let actual = result["decisions"].as_array().unwrap();
+    assert_eq!(actual[..at], baseline[..at]);
+    assert_eq!(actual[at]["rule_id"], "swamp");
+    assert_eq!(actual[at]["chosen"]["card"], "Swamp");
+    assert_eq!(result["strategy_override_applied"], true);
+    assert!(original.get("strategy_override_applied").is_none());
+
+    request["strategy_override"]["decision_id"] = json!(9999);
+    let missed = simulate(request);
+    assert_eq!(missed["status"], "error");
+    assert_eq!(missed["strategy_override_applied"], false);
 }

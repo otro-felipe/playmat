@@ -4043,14 +4043,7 @@ pub fn known_terminal_spell_payment(game: &Game, seat: Seat, source: ObjId) -> b
 }
 
 fn simple_payment_can_preserve_life(game: &Game, seat: Seat, source: ObjId, cost: &ManaCost) -> Option<bool> {
-    let pips = cost.colored.iter().sum::<u32>() + cost.colorless;
-    if cost.x != 0 || cost.mana_value() != pips + cost.generic || cost.phyrexian != [0; 5]
-        || cost.mana_value() > 8
-        || !game.player(seat).conditional_pool.is_empty()
-        || cards::any_replacement(game, cards::EventType::TappedForMana)
-        || cards::any_replacement(game, cards::EventType::DamagePlayer)
-        || game.any_static(|_, _, effect| matches!(effect, EffectDef::BloodletterOfAclazotzEffect))
-    {
+    if !understood_life_payment(game, seat, cost) {
         return None;
     }
     let previous = game.paying_for.replace(Some(source));
@@ -4068,27 +4061,7 @@ fn simple_payment_can_preserve_life(game: &Game, seat: Seat, source: ObjId, cost
     for (id, abilities) in sources {
         let mut choices = Vec::new();
         for (index, mana) in abilities {
-            let ability = &game.obj(id).def.abilities[index];
-            let options = single_mana_options(game, seat, id, index, mana);
-            if options.is_empty() {
-                return None;
-            }
-            let loss = match (ability.mana_costs(), ability.mana_effects()) {
-                ([], []) => 0,
-                ([CostDef::PayLifeCost { amount }], []) => *amount,
-                ([], [EffectDef::DamageControllerEffect { amount }]) => {
-                    let target = Target::Player(seat);
-                    let (prevention, shields) = preventions(game, id, target, false);
-                    if prevention > 0 || !shields.is_empty()
-                        || game.has_ability(id, &AbilityDef::LifelinkAbility)
-                        || game.player_protected_from(seat, id)
-                    {
-                        return None;
-                    }
-                    amount.fixed()?
-                }
-                _ => return None,
-            };
+            let (options, loss) = life_payment_modes(game, seat, id, index, mana)?;
             choices.extend(options.into_iter().map(|mana| (mana, loss)));
         }
         groups.push(choices);
@@ -4098,20 +4071,186 @@ fn simple_payment_can_preserve_life(game: &Game, seat: Seat, source: ObjId, cost
         return None;
     }
 
-    fn affordable(groups: &[Vec<(Mana, i32)>], cost: &ManaCost, budget: i32) -> bool {
-        if cost.mana_value() == 0 {
-            return true;
-        }
-        if groups.len() < cost.mana_value() as usize {
-            return false;
-        }
-        let Some((choices, rest)) = groups.split_first() else { return false };
-        choices.iter().any(|(mana, loss)| *loss <= budget && cost_after_single_mana(cost, *mana)
-            .is_some_and(|remaining| affordable(rest, &remaining, budget - loss)))
-            || affordable(rest, cost, budget)
-    }
+    Some(minimum_life_payment(&groups, cost, game.player(seat).life - 1).is_some())
+}
 
-    Some(affordable(&groups, cost, game.player(seat).life - 1))
+fn understood_life_payment(game: &Game, seat: Seat, cost: &ManaCost) -> bool {
+    let pips = cost.colored.iter().sum::<u32>() + cost.colorless;
+    cost.x == 0 && cost.mana_value() == pips + cost.generic && cost.phyrexian == [0; 5]
+        && cost.mana_value() <= 8
+        && game.player(seat).conditional_pool.is_empty()
+        && !cards::any_replacement(game, cards::EventType::TappedForMana)
+        && !cards::any_replacement(game, cards::EventType::DamagePlayer)
+        && !game.any_static(|_, _, effect| matches!(effect, EffectDef::BloodletterOfAclazotzEffect))
+}
+
+fn life_payment_modes(
+    game: &Game,
+    seat: Seat,
+    id: ObjId,
+    index: usize,
+    mana: Mana,
+) -> Option<(Vec<Mana>, i32)> {
+    let ability = &game.obj(id).def.abilities[index];
+    let modes = single_mana_options(game, seat, id, index, mana);
+    if modes.is_empty() {
+        return None;
+    }
+    let loss = match (ability.mana_costs(), ability.mana_effects()) {
+        ([], []) => 0,
+        ([CostDef::PayLifeCost { amount }], []) => *amount,
+        ([], [EffectDef::DamageControllerEffect { amount }]) => {
+            let target = Target::Player(seat);
+            let (prevention, shields) = preventions(game, id, target, false);
+            if prevention > 0 || !shields.is_empty()
+                || game.has_ability(id, &AbilityDef::LifelinkAbility)
+                || game.player_protected_from(seat, id)
+            {
+                return None;
+            }
+            amount.fixed()?
+        }
+        _ => return None,
+    };
+    Some((modes, loss))
+}
+
+/// Each known direct source supplies at most one unit. Bound the search by the life budget and stop
+/// once a cheaper path cannot exist.
+fn minimum_life_payment(groups: &[Vec<(Mana, i32)>], cost: &ManaCost, budget: i32) -> Option<i32> {
+    if budget < 0 || groups.len() < cost.mana_value() as usize {
+        return None;
+    }
+    if cost.mana_value() == 0 {
+        return Some(0);
+    }
+    let (choices, rest) = groups.split_first()?;
+    let mut cheapest = None;
+    for (mana, loss) in choices {
+        let Some(remaining) = cost_after_single_mana(cost, *mana) else { continue };
+        let ceiling = cheapest.map_or(budget, |known: i32| known - 1);
+        if let Some(additional) = minimum_life_payment(rest, &remaining, ceiling - loss) {
+            cheapest = Some(additional + loss);
+            if cheapest == Some(0) {
+                return cheapest;
+            }
+        }
+    }
+    minimum_life_payment(rest, cost, cheapest.map_or(budget, |known| known - 1)).or(cheapest)
+}
+
+struct FixedBotManaSource {
+    id: ObjId,
+    choices: Vec<(usize, Mana, i32)>,
+}
+
+fn fixed_bot_mana_sources(game: &Game, seat: Seat, unpaid: &ManaCost) -> Option<Vec<FixedBotManaSource>> {
+    if game.player(seat).mana_pool.total() != 0
+        || !understood_life_payment(game, seat, unpaid)
+        || !special_mana_actions(game, seat, unpaid).is_empty()
+        || cards::cant_lose_or_win(game, seat, false)
+    {
+        return None;
+    }
+    let spendable = mana_sources_with_kinds(game, seat);
+    if spendable.is_empty() || spendable.len() > 12 {
+        return None;
+    }
+    spendable.iter().map(|(id, abilities)| {
+        let mut choices = Vec::new();
+        for (index, mana, _) in abilities {
+            let (modes, loss) = life_payment_modes(game, seat, *id, *index, *mana)?;
+            // With multiple distinct missing colors the engine can ask for an arbitrary color.
+            // Leave that choice to the normal policy until it has a planner of its own.
+            if modes.len() > 1 && unpaid.colored.iter().filter(|pips| **pips > 0).count() > 1 {
+                return None;
+            }
+            choices.extend(modes.into_iter().map(|mana| (*index, mana, loss)));
+        }
+        Some(FixedBotManaSource { id: *id, choices })
+    }).collect()
+}
+
+impl FixedBotManaSource {
+    fn least_payment(
+        &self,
+        sources: &[Self],
+        unpaid: &ManaCost,
+        offered: &dyn Fn(usize) -> bool,
+        budget: i32,
+    ) -> Option<i32> {
+        let others: Vec<_> = sources.iter().filter(|source| source.id != self.id)
+            .map(|source| source.choices.iter().map(|(_, mana, loss)| (*mana, *loss)).collect())
+            .collect();
+        self.choices.iter().filter(|(index, _, _)| offered(*index)).filter_map(|(_, mana, loss)| {
+            let remaining = cost_after_single_mana(unpaid, *mana)?;
+            minimum_life_payment(&others, &remaining, budget - loss).map(|future| future + loss)
+        }).min()
+    }
+}
+
+/// Bot-only repair of a mana-source preference. A replacement must have a complete known payment
+/// and improve on the incumbent's minimum life cost or restore a missing color assignment.
+pub fn mana_source_reserving_colors(
+    game: &Game,
+    seat: Seat,
+    unpaid: &ManaCost,
+    offered: &[ObjId],
+    preferred: Option<ObjId>,
+) -> Option<ObjId> {
+    if offered.len() < 2 {
+        return None;
+    }
+    let sources = fixed_bot_mana_sources(game, seat, unpaid)?;
+    let available = if game.java_prompt_protocol { payment_abilities(game, seat) }
+        else { mana_sources_with_kinds(game, seat) };
+    let budget = game.player(seat).life - 1;
+    let assess = |source: &FixedBotManaSource| -> Option<i32> {
+        let (_, abilities) = available.iter().find(|(id, _)| *id == source.id)?;
+        if !empty_handler_mana_abilities(game, source.id).is_empty() {
+            return None;
+        }
+        let mut allowed = auto_pay_abilities(abilities, unpaid);
+        if !game.java_prompt_protocol && allowed.len() == 1 && abilities.len() > 1 {
+            let indexes: Vec<_> = abilities.iter().map(|(index, _, _)| *index).collect();
+            if reserve_mana_ability(game, seat, unpaid, source.id, &indexes, allowed[0].0).is_some() {
+                allowed = abilities.clone();
+            }
+        }
+        source.least_payment(&sources, unpaid, &|index| allowed.iter().any(|item| item.0 == index), budget)
+    };
+    let incumbent = preferred.and_then(|id| sources.iter().find(|source| source.id == id)).and_then(assess);
+    if incumbent == Some(0) {
+        return None;
+    }
+    offered.iter().filter_map(|id| sources.iter().find(|source| source.id == *id))
+        .filter_map(|source| assess(source).map(|loss| (source.id, loss)))
+        .filter(|(_, loss)| incumbent.is_none_or(|current| *loss < current))
+        .min_by_key(|(_, loss)| *loss).map(|(source, _)| source)
+}
+
+fn bot_mana_ability_repair(
+    game: &Game,
+    seat: Seat,
+    unpaid: &ManaCost,
+    source: ObjId,
+    offered: &[usize],
+    preferred: usize,
+) -> Option<usize> {
+    if offered.len() < 2 {
+        return None;
+    }
+    let sources = fixed_bot_mana_sources(game, seat, unpaid)?;
+    let payer = sources.iter().find(|payer| payer.id == source)?;
+    let budget = game.player(seat).life - 1;
+    let assess = |index| payer.least_payment(&sources, unpaid, &|candidate| index == candidate, budget);
+    let incumbent = assess(preferred);
+    if incumbent == Some(0) {
+        return None;
+    }
+    offered.iter().copied().filter_map(|index| assess(index).map(|loss| (index, loss)))
+        .filter(|(_, loss)| incumbent.is_none_or(|current| *loss < current))
+        .min_by_key(|(_, loss)| *loss).map(|(index, _)| index)
 }
 
 /// A one-mana land animation is useful for combat if it leaves the source untapped.
@@ -4391,7 +4530,9 @@ pub fn mana_ability_reserving_colors(
     offered: &[usize],
     preferred: usize,
 ) -> Option<usize> {
-    reserve_mana_ability(game, seat, game.mana_ability_payment.as_ref()?, source, offered, preferred)
+    let unpaid = game.mana_ability_payment.as_ref()?;
+    bot_mana_ability_repair(game, seat, unpaid, source, offered, preferred)
+        .or_else(|| reserve_mana_ability(game, seat, unpaid, source, offered, preferred))
 }
 
 fn reserve_mana_ability(
@@ -27980,6 +28121,45 @@ mod tests {
             matches!(ability, AbilityDef::ConditionalManaAbility { land_abilities: true, .. })).unwrap();
         assert_eq!(hybrid_mana_choice(&game, 0, &hybrid, &[citadel], Some(&[restricted])), None,
                    "mana for land abilities cannot pay for a spell");
+    }
+
+    // PM-SOL-AC-03
+    #[test]
+    fn automated_fixed_payment_preserves_life_and_required_colors() {
+        let db = crate::cards();
+        let mut game = mana_fixture(0);
+        let brushland = on_battlefield(&mut game, &db, "Brushland", 0);
+        let first_plains = on_battlefield(&mut game, &db, "Plains", 0);
+        let second_plains = on_battlefield(&mut game, &db, "Plains", 0);
+        let innocence = mana_card_in_hand(&mut game, &db, "Enduring Innocence");
+        game.player_mut(0).life = 1;
+        game.paying_for.set(Some(innocence));
+        let ww = ManaCost::parse("{1}{W}{W}").unwrap();
+        let offered = [brushland, first_plains, second_plains];
+        assert_eq!(mana_source_reserving_colors(&game, 0, &ww, &offered, Some(brushland)), Some(first_plains));
+        assert_eq!(mana_source_reserving_colors(&game, 0, &ww, &offered, Some(second_plains)), None);
+
+        let mut game = mana_fixture(0);
+        let brushland = on_battlefield(&mut game, &db, "Brushland", 0);
+        let forest = on_battlefield(&mut game, &db, "Forest", 0);
+        let voice = mana_card_in_hand(&mut game, &db, "Voice of Resurgence");
+        game.paying_for.set(Some(voice));
+        let wg = ManaCost::parse("{W}{G}").unwrap();
+        game.mana_ability_payment = Some(wg.clone());
+        let color_mode = |color: Color| game.obj(brushland).def.abilities.iter().position(|ability| {
+            ability.mana().is_some_and(|mana| mana.colored[color.index()] == 1)
+        }).unwrap();
+        let (white, green) = (color_mode(Color::W), color_mode(Color::G));
+        assert_eq!(mana_ability_reserving_colors(&game, 0, brushland, &[green, white], green), Some(white));
+        assert_eq!(mana_ability_reserving_colors(&game, 0, brushland, &[green, white], white), None);
+
+        game.player_mut(0).life = 1;
+        game.mana_ability_payment = None;
+        let green_only = ManaCost::parse("{G}").unwrap();
+        assert_eq!(mana_source_reserving_colors(&game, 0, &green_only, &[brushland, forest], Some(brushland)), Some(forest));
+        assert!(playable(&game, 0).contains(&voice), "life-spending human payments remain legal");
+        game.player_mut(0).conditional_pool.push((Mana::of(Color::G, 1), forest, 0));
+        assert_eq!(mana_source_reserving_colors(&game, 0, &green_only, &[brushland, forest], Some(brushland)), None);
     }
 
     #[test]

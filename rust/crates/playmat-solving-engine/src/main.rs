@@ -28,7 +28,7 @@ use playmat_engine::card::{CardDb, ManaCost};
 use playmat_engine::decide::{Answer, Decider, Query};
 use playmat_engine::rules;
 use playmat_engine::state::{EventKind, Game, ObjId, OrderedSelection, Seat, SelectionKind, Step, Target, Zone};
-use ruleset::{Profile, Response, Ruleset};
+use ruleset::{Preference, Profile, Response, Ruleset};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Write};
@@ -48,6 +48,7 @@ struct GameRequest {
     turn_cap: u32,
     #[serde(default, rename = "override")]
     decision_override: Option<DecisionOverride>,
+    strategy_override: Option<StrategyOverride>,
     #[serde(default = "trace_enabled")]
     trace: bool,
     #[serde(default)]
@@ -120,6 +121,14 @@ struct DecisionOverride {
     response: Response,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrategyOverride {
+    decision_id: usize,
+    seat: Seat,
+    ruleset: Ruleset,
+}
+
 #[derive(Default, Serialize)]
 struct HandHistory {
     initial_7: Vec<String>,
@@ -129,11 +138,19 @@ struct HandHistory {
 }
 
 #[derive(Serialize)]
+struct PolicyExclusion {
+    card: String,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
 struct DecisionRecord {
     id: usize,
     seat: Seat,
     decision: &'static str,
     rule_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preference: Option<Preference>,
     turn: u32,
     step: &'static str,
     observation: Observation,
@@ -141,6 +158,8 @@ struct DecisionRecord {
     chosen: OptionView,
     fallback: bool,
     excluded_by: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    policy_exclusions: Vec<PolicyExclusion>,
     overridden: bool,
     guarded: bool,
 }
@@ -189,6 +208,8 @@ struct GameResponse {
     decision_count: usize,
     override_applied: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    strategy_override_applied: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     native_replay: Option<NativeReplay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -214,7 +235,9 @@ struct GamePlayer<'a> {
     mana_prompt: Option<SpellPrompt>,
     next_id: usize,
     decision_override: Option<DecisionOverride>,
+    strategy_override: Option<StrategyOverride>,
     override_applied: bool,
+    strategy_override_applied: Option<bool>,
     error: Option<String>,
     trace: bool,
     human: Option<&'a mut dyn challenge::HumanSeat>,
@@ -355,7 +378,7 @@ impl GamePlayer<'_> {
             let Some(option) = rule.response.named_choice().and_then(|name| name_option(name, options)) else { continue };
             options.push(option);
             // A rule may ask whether its own exact name is a legal option.
-            if !rule.when.matches(view, options) {
+            if !rule.when.matches(view, options, &self.rulesets[seat].card_groups) {
                 options.pop();
             } else if options.len() == MAX_NAME_OPTIONS {
                 break;
@@ -402,7 +425,7 @@ impl GamePlayer<'_> {
         for rule in self.rulesets[seat].rules.iter().filter(|rule| rule.decision == "multi_amount") {
             if let Some(option) = make_option(&rule.response, options) {
                 options.push(option);
-                if !rule.when.matches(view, options) {
+                if !rule.when.matches(view, options, &self.rulesets[seat].card_groups) {
                     options.pop();
                 }
             }
@@ -422,6 +445,7 @@ impl GamePlayer<'_> {
         query: Option<&Query>,
         answers: Vec<Answer>,
         fallback: Answer,
+        policy_exclusions: Vec<PolicyExclusion>,
     ) -> Answer {
         if self.stopped() || self.next_id > MAX_DECISIONS {
             self.error
@@ -430,7 +454,16 @@ impl GamePlayer<'_> {
         }
         let id = self.next_id;
         self.next_id += 1;
-        let capture_frame = decision != "priority" || answers.len() > 1;
+        if self.strategy_override.as_ref().is_some_and(|candidate| candidate.decision_id == id) {
+            let candidate = self.strategy_override.take().expect("strategy override at this prompt");
+            if candidate.seat != seat {
+                self.error = Some(format!("strategy override at prompt {id} reached a different seat"));
+                return Answer::Stop;
+            }
+            self.rulesets[seat] = candidate.ruleset;
+            self.strategy_override_applied = Some(true);
+        }
+        let capture_frame = decision != "priority" || answers.len() > 1 || !policy_exclusions.is_empty();
         self.combat_references.observe(game);
         let (mut view, _) = self.view(game, seat, query.is_none(), query);
         let references = Some(&self.combat_references);
@@ -478,6 +511,8 @@ impl GamePlayer<'_> {
         let mut excluded = BTreeSet::new();
         let mut excluded_by = Vec::new();
         let mut applied_rule = None;
+        let mut preference = None;
+        let groups = &self.rulesets[seat].card_groups;
         let mut proposed = None;
         let mut overridden = false;
         if let Some(replacement) = self
@@ -485,15 +520,22 @@ impl GamePlayer<'_> {
             .as_ref()
             .filter(|replacement| replacement.decision_id == id)
         {
-            let Some(option) = replacement.response.select(&options, decision).or_else(|| {
-                legacy_parity_options.as_ref().and_then(|legacy| replacement.response.select(legacy, "yes_no"))
-            }) else {
+            if let Err(error) = replacement.response.validate_with_groups(groups) {
+                self.error = Some(error);
+                return Answer::Stop;
+            }
+            let Some((option, selected_preference)) = replacement.response
+                .select_ranked(&options, decision, &view, &options, groups)
+                .or_else(|| legacy_parity_options.as_ref().and_then(|legacy| {
+                    replacement.response.select_ranked(legacy, "yes_no", &view, legacy, groups)
+                })) else {
                 self.error = Some(format!(
                     "decision override at prompt {id} is illegal or ambiguous"
                 ));
                 return Answer::Stop;
             };
             proposed = Some(option.answer.clone());
+            preference = selected_preference;
             overridden = true;
         } else {
             for rule in &self.rulesets[seat].rules {
@@ -505,7 +547,7 @@ impl GamePlayer<'_> {
                     },
                     _ => continue,
                 };
-                if !rule.when.matches(&view, rule_options) || rule.response.is_defer() {
+                if !rule.when.matches(&view, rule_options, groups) || rule.response.is_defer() {
                     continue;
                 }
                 if rule.response.is_exclude() {
@@ -515,7 +557,7 @@ impl GamePlayer<'_> {
                     let before = excluded.len();
                     excluded.extend(
                         rule.response
-                            .matching(&options)
+                            .matching(&options, groups)
                             .into_iter()
                             .filter(|option| matches!(option.answer, Answer::Obj(_) | Answer::PriorityAbility(_, _)))
                             .flat_map(|matched| options.iter().filter(move |option| {
@@ -530,12 +572,16 @@ impl GamePlayer<'_> {
                     if excluded.len() > before {
                         excluded_by.push(rule.id.clone());
                     }
-                } else if let Some(option) = rule.response.select(
+                } else if let Some((option, selected_preference)) = rule.response.select_ranked(
                     rule_options.iter().filter(|option| !excluded.contains(option.id.as_str())),
                     &rule.decision,
+                    &view,
+                    rule_options,
+                    groups,
                 ) {
                     proposed = Some(option.answer.clone());
                     applied_rule = Some(rule.id.clone());
+                    preference = selected_preference;
                     break;
                 }
             }
@@ -603,6 +649,7 @@ impl GamePlayer<'_> {
                 seat,
                 decision,
                 rule_id: if changed { None } else { applied_rule },
+                preference: if changed { None } else { preference },
                 turn: game.turn,
                 step: view.step,
                 observation: view,
@@ -610,6 +657,7 @@ impl GamePlayer<'_> {
                 chosen: choice,
                 fallback: selected_fallback || changed,
                 excluded_by,
+                policy_exclusions,
                 overridden,
                 guarded: changed,
             };
@@ -644,7 +692,7 @@ impl GamePlayer<'_> {
                     options.push(Answer::Bool(true));
                 }
                 let fallback = Answer::Bool(mulligan::rule_wants(game, seat, self.mulligans[seat]));
-                let chosen = self.choose(game, seat, "mulligan", None, options, fallback);
+                let chosen = self.choose(game, seat, "mulligan", None, options, fallback, Vec::new());
                 if chosen == Answer::Bool(true) {
                     going.push(seat);
                 } else {
@@ -671,7 +719,7 @@ impl GamePlayer<'_> {
                     .map(Answer::Obj)
                     .collect();
                 let fallback = Answer::Obj(mulligan::rule_bottom(game, seat));
-                match self.choose(game, seat, "bottom", None, options, fallback) {
+                match self.choose(game, seat, "bottom", None, options, fallback, Vec::new()) {
                     Answer::Obj(id) => mulligan::put_on_bottom(game, seat, id),
                     _ => return,
                 }
@@ -686,11 +734,20 @@ impl Decider for GamePlayer<'_> {
     fn answer(&mut self, game: &Game, seat: Seat, query: &Query) -> Answer {
         self.observe_reveals(game);
         let filtered;
+        let mut policy_exclusions = Vec::new();
         let automated = seat != 0 || self.human.is_none();
         let selection = untap_selection(game, seat).filter(|_| automated);
         let query = match (query, selection) {
             (Query::Priority { playable }, _) if automated => {
-                filtered = Query::Priority { playable: self.policies[seat].playable(game, seat, playable) };
+                let trace = self.trace;
+                let playable = self.policies[seat].playable_with_payment_vetoes(game, seat, playable, |id| {
+                    if trace {
+                        if let Some(name) = visible_name(game, seat, id) {
+                            policy_exclusions.push(PolicyExclusion { card: name.to_owned(), reason: "terminal_mana_payment" });
+                        }
+                    }
+                });
+                filtered = Query::Priority { playable };
                 &filtered
             }
             (Query::Target { players, objs, required }, Some(selection)) => {
@@ -726,7 +783,7 @@ impl Decider for GamePlayer<'_> {
             candidates.push(fallback.clone());
         }
         let decision_id = self.next_id;
-        let chosen = self.choose(game, seat, decision, Some(query), candidates, fallback);
+        let chosen = self.choose(game, seat, decision, Some(query), candidates, fallback, policy_exclusions);
         if self.trace && self.next_id > decision_id && !self.stopped() {
             match query {
                 Query::Priority { .. } => {
@@ -1062,6 +1119,13 @@ fn play_game<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mu
     for ruleset in &mut request.rulesets {
         ruleset.validate()?;
     }
+    if let Some(candidate) = &mut request.strategy_override {
+        let original = request.rulesets.get(candidate.seat).ok_or("invalid strategy override seat")?;
+        if candidate.decision_id == 0 || candidate.ruleset.id != original.id || candidate.ruleset.archetype != original.archetype {
+            return Err("strategy override needs a prompt id and the original ruleset identity and archetype".into());
+        }
+        candidate.ruleset.validate()?;
+    }
     let decks = [
         request.decks[0].for_engine(db, 0)?,
         request.decks[1].for_engine(db, 1)?,
@@ -1128,6 +1192,8 @@ fn play_game<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mu
         mana_prompt: None,
         next_id: 1,
         decision_override: request.decision_override,
+        strategy_override_applied: request.strategy_override.as_ref().map(|_| false),
+        strategy_override: request.strategy_override,
         override_applied: false,
         error: None,
         trace: request.trace,
@@ -1154,6 +1220,9 @@ fn play_game<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mu
     player.traced(&game);
     if player.decision_override.is_some() && !player.override_applied && player.error.is_none() {
         player.error = Some("the requested decision override was never reached".into());
+    }
+    if player.strategy_override_applied == Some(false) && player.error.is_none() {
+        player.error = Some("the requested strategy override was never reached".into());
     }
     player.capture(&game, "final", None);
     let alive: Vec<_> = (0..2).filter(|seat| !game.player(*seat).lost).collect();
@@ -1186,6 +1255,7 @@ fn play_game<'a>(db: &'a CardDb, mut request: GameRequest, stream: Option<&'a mu
         spell_mana_payments: player.spell_mana_payments,
         decision_count: player.next_id - 1,
         override_applied: player.override_applied,
+        strategy_override_applied: player.strategy_override_applied,
         native_replay: player.native_replay.map(Capture::finish),
         error: player.error,
     })
