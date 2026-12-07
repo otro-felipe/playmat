@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { FrozenRound, FrozenVersion, Rule } from './botTournamentApi';
-import { changeGroups, groupAgainst, matchupDelta, ruleDiff, versionChanges } from './roundChanges';
+import { changeGroups, deckHistory, groupAgainst, matchupDelta, ruleDiff, versionChanges } from './roundChanges';
 import { earlierRules } from './ruleWords';
 
 const rule = (id: string, priority: number, extra: Partial<Rule> = {}): Rule =>
@@ -50,4 +50,21 @@ test('[BOT-WEB-21] a matchup moves from each side, draws counting for neither', 
   expect(forward.delta).toBeCloseTo(0.3);
   expect(matchupDelta(round(20, 38, 2), round(40, 20), 'a', 'b')!.after).toEqual({ wins: 20, games: 60 });
   expect(matchupDelta(round(20, 38), round(40, 20), 'a', 'c')).toBeNull();
+});
+
+test('[BOT-WEB-22] a bot\'s list history skips rounds it missed and unchanged rounds, the latest change first', () => {
+  const version = (main: Record<string, number>, sideboard: Record<string, number> = {}) => ({
+    botId: 'b', deck: { main: Object.entries(main).map(([name, count]) => ({ name, count })),
+      sideboard: Object.entries(sideboard).map(([name, count]) => ({ name, count })) },
+  }) as unknown as FrozenVersion;
+  const round = (number: number, versions: FrozenVersion[]) => ({ number, versions });
+  const history = deckHistory('b', [
+    round(4, [version({ Swamp: 22, 'Fatal Push': 4 }, { Duress: 2 })]),
+    round(1, [version({ Swamp: 24, 'Fatal Push': 2 })]),
+    round(2, [version({ Swamp: 24, 'Fatal Push': 2 })]),
+    round(3, []),
+  ]);
+  expect(history).toEqual([{ from: 2, to: 4, main: [{ name: 'Swamp', count: -2 }, { name: 'Fatal Push', count: 2 }],
+    sideboard: [{ name: 'Duress', count: 2 }] }]);
+  expect(deckHistory('b', [round(1, [version({ Swamp: 24 })])])).toEqual([]);
 });

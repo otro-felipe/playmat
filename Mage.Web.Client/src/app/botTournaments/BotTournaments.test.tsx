@@ -282,6 +282,42 @@ test('[BOT-WEB-10–13] the public index links winners to the six-round show wit
   expect((within(replays).getByRole('combobox', { name: 'Opponent' }) as HTMLSelectElement).value).toBe('red');
 });
 
+test('[BOT-WEB-22] the Lists tab shows each bot\'s list for the round and what it changed from earlier rounds', async () => {
+  const entries = [
+    { botId: 'black', name: 'Luna', archetype: 'Mono-Black Waste Not' },
+    { botId: 'red', name: 'Red', archetype: 'Mono-Red Aggro' },
+  ];
+  const rounds = [1, 2, 3].map((number) => ({ number, kind: number === 3 ? 'final' : 'practice', status: 'finished', completedJobs: 1, totalJobs: 1 }));
+  const cup = { ...draft, source: 'local', status: 'running', viewer: null, roundNumber: 3, entries, rounds, standings: [] };
+  const lists: Record<number, { main: Record<string, number>; sideboard: Record<string, number> }> = {
+    1: { main: { Swamp: 24, 'Fatal Push': 2 }, sideboard: { Duress: 3 } },
+    2: { main: { Swamp: 23, 'Fatal Push': 3 }, sideboard: { Duress: 3 } },
+    3: { main: { Swamp: 23, 'Fatal Push': 4, 'Cut Down': 1 }, sideboard: { Duress: 2 } },
+  };
+  const versions = (number: number) => [
+    { ...entries[0], versionId: `b${number}`, versionNumber: number, deck: lists[number], ruleset: { id: 'black', version: number, rules: [] } },
+    { ...entries[1], versionId: 'r1', versionNumber: 1, deck: { main: { Mountain: 20 }, sideboard: {} }, ruleset: { id: 'red', version: 1, rules: [] } },
+  ];
+  const { view } = mount('/tournaments/bots/pilot?tab=decklists', (path) => {
+    const round = /\/rounds\/(\d)$/.exec(path);
+    if (round) return { ...rounds[Number(round[1]) - 1], versions: versions(Number(round[1])), pairings: [] };
+    return cup;
+  });
+  const panel = await view.findByRole('region', { name: 'Decklists' });
+  const bots = within(panel).getByRole('group', { name: 'Bots' });
+  expect(within(within(bots).getByRole('button', { name: /^Luna/ })).getByText('List changed')).toBeTruthy();
+  expect(within(within(bots).getByRole('button', { name: /^Red/ })).queryByText('List changed')).toBeNull();
+  // each changed card carries its delta from the previous round, and the history reads latest first
+  const list = within(panel).getByLabelText('Luna’s list');
+  expect(within(list).getByText('Fatal Push').closest('li')!.textContent).toMatch(/^4Fatal Push.*\+1$/);
+  const history = within(panel).getByRole('region', { name: 'Changes by round' });
+  await waitFor(() => expect(within(history).getAllByRole('heading', { level: 5 }).map((item) => item.textContent))
+    .toEqual(['Round 2 → Final', 'Round 1 → Round 2']));
+  expect(within(history).getAllByText('−1')[0].getAttribute('data-change')).toBe('removed');
+  fireEvent.click(within(bots).getByRole('button', { name: /^Red/ }));
+  expect(await within(panel).findByText('Same list in every earlier round.')).toBeTruthy();
+});
+
 test('[BOT-WEB-09] registered bot names keep the catalog archetype and its explicit variant colors in the roster and standings', async () => {
   const entries = [
     { botId: 'a', name: 'Mechanic', archetype: 'Grease Fang', colors: ['w', 'b'] },

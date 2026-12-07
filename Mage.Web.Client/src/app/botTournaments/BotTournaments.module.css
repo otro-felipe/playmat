@@ -1349,6 +1349,13 @@
 .ruleVersions > div { display: grid; gap: .3rem; align-content: start; min-width: 0; }
 .deckChange p { margin: .2rem 0; }
 
+/* Decklists: the round's list, then what the bot changed round by round, the latest first. */
+.deckHistory { display: grid; gap: .6rem; padding-top: .8rem; border-top: 1px solid var(--ink-ghost); }
+.deckHistory h4, .deckHistory h5 { margin: 0; }
+.deckHistory h5 { color: var(--ink-soft); font-size: var(--text-sm); font-weight: 600; }
+.strategyBots small[data-change] { color: var(--brass-ink); }
+.deckDelta { font-weight: 700; font-variant-numeric: tabular-nums; }
+
 .matrix td > button[aria-pressed='true'] { box-shadow: inset 0 0 0 2px var(--brass); }
 .changeSides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr)); gap: 1rem; align-items: start; }
 

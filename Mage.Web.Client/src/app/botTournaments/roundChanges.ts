@@ -161,3 +161,26 @@ export function changeGroups(changes: VersionChanges): ChangeGroup[] {
 /** The group written against `archetype`, if any. */
 export const groupAgainst = (groups: ChangeGroup[], archetype: string) =>
   groups.find((group) => group.archetype && same(group.archetype, archetype));
+
+/** How a bot's list moved from one round to the next: main deck and sideboard, in copies gained or lost. */
+export type DeckStep = { from: number; to: number; main: CardChange[]; sideboard: CardChange[] };
+
+/**
+ * Every change a bot made to its list over `rounds` (any order), the latest first. A round where the bot has no
+ * frozen version is skipped, so its list is compared with the last one it sent; a round with the same list adds nothing.
+ */
+export function deckHistory(botId: string, rounds: readonly Pick<FrozenRound, 'number' | 'versions'>[]): DeckStep[] {
+  const steps: DeckStep[] = [];
+  let prior: { number: number; deck: FrozenVersion['deck'] } | null = null;
+  for (const round of [...rounds].sort((a, b) => a.number - b.number)) {
+    const version = round.versions.find((item) => item.botId === botId);
+    if (!version) continue;
+    if (prior) {
+      const main = cardDiff(version.deck.main, prior.deck.main);
+      const sideboard = cardDiff(version.deck.sideboard, prior.deck.sideboard);
+      if (main.length || sideboard.length) steps.push({ from: prior.number, to: round.number, main, sideboard });
+    }
+    prior = { number: round.number, deck: version.deck };
+  }
+  return steps.reverse();
+}
