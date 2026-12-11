@@ -6,7 +6,7 @@ The product's authenticated API controls admin access, version ownership and rou
 | --- | --- |
 | BOT-WEB-01 | An admin creates a Pioneer draft with four seats and 25 BO3s per pairing. Creation navigates to the draft without opening entry or starting round one. |
 | BOT-WEB-02 | An observer opens a public tournament. The browser displays frozen versions and round results. Opening the replay chooser loads replay links. Organizing controls are unavailable to the observer. |
-| BOT-WEB-03 | An observer follows a replay frame link. The browser verifies and decodes the corresponding block only, renders both hands on the original Playmat board and explains the decision at that cursor. |
+| BOT-WEB-03 | An observer follows a replay frame link. The browser verifies and decodes the corresponding block only, renders both hands on the original Playmat board and explains the decision at that cursor. The decision gradient uses the actor's registered archetype regardless of the board orientation. |
 | BOT-WEB-04 | Someone downloads an invalid, oversized or corrupt block. The browser displays a recoverable error and renders no substitute state or decision from an adjacent cursor. |
 | BOT-WEB-05 | An admin adds an owned version while registration is sealed. Starting a full draft requires a separate, explicit confirmation, and that confirmation describes the automatic round start. |
 | BOT-WEB-07 | An observer opens a tournament imported from a local run. The detail shows its origin. Pairings use the registered bot names. The replay chooser links each available replay and identifies games awaiting upload. |

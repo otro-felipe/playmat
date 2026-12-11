@@ -131,7 +131,7 @@ export function Strategies({ versions, previous, openChanges }: {
   </section>;
 }
 
-export function DecisionCard({ decision, basePolicy }: { decision?: BotDecision; basePolicy?: string }) {
+export function DecisionCard({ decision, basePolicy, archetype }: { decision?: BotDecision; basePolicy?: string; archetype?: string }) {
   const t = useT();
   if (!decision) return <section className={styles.decision} aria-label={t('botCup.decision')}><h2>{t('botCup.frameState')}</h2></section>;
   const title = decision.title ?? decision.rule?.title ?? decision.rule_id;
@@ -158,7 +158,7 @@ export function DecisionCard({ decision, basePolicy }: { decision?: BotDecision;
   const card = decision.context?.source_card;
   const cards = [card, resource?.affected_card, ...offeredCards, ...choices.map((item) => item.card), ...(decision.options ?? []).map((item) => item.card)]
     .flatMap((name) => name ? [{ name }] : []);
-  return <section className={styles.decision} data-seat={decision.actor_seat} aria-label={t('botCup.decision')}>
+  return <section className={styles.decision} data-seat={decision.actor_seat} aria-label={t('botCup.decision')} style={archetype ? archetypeTint(archetype) : undefined}>
     <div className={styles.decisionHeader}><strong>{decision.actor}</strong><small>{t(`botCup.${source}`)}</small></div>
     <h2><RuleText text={action || decision.kind || t('botCup.decision')} cards={cards} /></h2>
     {title && !decision.rule && <strong><RuleText text={title} cards={cards} /></strong>}

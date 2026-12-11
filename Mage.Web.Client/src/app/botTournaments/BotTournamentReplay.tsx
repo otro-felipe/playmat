@@ -32,6 +32,16 @@ function snapshot(game: GameDetail, frame: BotFrame): SpectatorSnapshot {
   };
 }
 
+function actorArchetype(game: GameDetail, frame: BotFrame) {
+  if (!frame.decision) return undefined;
+  const { actor, actor_player_id: playerId, actor_seat: seat } = frame.decision;
+  const playerName = playerId ? frame.view.players?.find(player => player.playerId === playerId)?.name : undefined;
+  const bot = game.bots.find(bot => bot.name === playerName)
+    ?? game.bots.find(bot => bot.name === actor)
+    ?? (seat === undefined ? undefined : game.bots[seat]);
+  return bot?.archetype ?? bot?.name;
+}
+
 export function BotTournamentReplayScreen() {
   const { id = '', gameId = '' } = useParams();
   return <BotReplay key={`${id}/${gameId}`} id={id} gameId={gameId} />;
@@ -121,7 +131,7 @@ function BotReplay({ id, gameId }: { id: string; gameId: string }) {
     <div className={styles.replayContent}>
       {game && frame ? <>
         <div className={styles.board}><ProjectedBoard frame={snapshot(game, frame)} gameId={gameId} /></div>
-        <div className={styles.evidence}><DecisionCard decision={frame.decision} basePolicy={game.artifact?.basePolicy} /></div>
+        <div className={styles.evidence}><DecisionCard decision={frame.decision} basePolicy={game.artifact?.basePolicy} archetype={actorArchetype(game, frame)} /></div>
       </> : <div className={styles.replayMessage}>
         {manifest.error || frames.error ? <div role="alert"><p>{t('botCup.replayError')}</p>
           <Button onClick={() => void (manifest.error ? manifest.refetch() : frames.refetch())}>{t('cup.retry')}</Button>
