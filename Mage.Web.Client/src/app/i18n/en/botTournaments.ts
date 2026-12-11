@@ -67,7 +67,7 @@ export default {
   'botCup.points': '{value} pp',
   'botCup.cardWinrateEvidence': 'Compared by kept opening hand. Review the plays and rules used in those games before changing the deck.',
   'botCup.cardWinratesEmpty': 'No opening-hand samples for this selection.',
-  'botCup.cardWinratesUnknown': 'Missing hand · {count}',
+  'botCup.cardWinratesUnknown': 'Outside this sample · {count}',
   'botCup.moreCards': 'More cards',
   'botCup.games': 'Replays',
   'botCup.game': 'Match {match} · Game {game}',

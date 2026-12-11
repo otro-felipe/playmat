@@ -74,7 +74,7 @@ const es: Catalog = {
   'botCup.points': '{value} pp',
   'botCup.cardWinrateEvidence': 'Comparación según la mano conservada. Revisa las jugadas y reglas que se usaron en esos juegos antes de cambiar el mazo.',
   'botCup.cardWinratesEmpty': 'No hay manos iniciales registradas para esta selección.',
-  'botCup.cardWinratesUnknown': 'Sin mano registrada · {count}',
+  'botCup.cardWinratesUnknown': 'Fuera de la muestra · {count}',
   'botCup.moreCards': 'Más cartas',
   'botCup.games': 'Replays',
   'botCup.game': 'Partida {match} · Juego {game}',
