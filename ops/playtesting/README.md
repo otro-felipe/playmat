@@ -124,6 +124,17 @@ Choose **Friend** and share that invitation with the named player. Open it in a 
 
 The [native Chromium acceptance test](../../Mage.Web.Client/e2e/app-private-webmcp.spec.ts) uses two provisioned QA browser accounts and a private server. Supply their credentials through the protected `PLAYMAT_PRIVATE_QA_A_*` and `PLAYMAT_PRIVATE_QA_B_*` variables used by the browser suite. From the frontend test runner, opt in using `PLAYMAT_NATIVE_WEBMCP=1`, set both `PLAYMAT_PRIVATE_BASE_URL` and `MAGE_WEB_E2E_BASE_URL` to the test origin, and run `npx playwright test e2e/app-private-webmcp.spec.ts --project=chromium-desktop --workers=1`. Use `MAGE_CHROMIUM_EXECUTABLE` to point to a Chromium build with the native testing API.
 
+## Add frozen strategies to an imported bot tournament
+
+An operator with database access can attach the strategies from the completed local tournament after a results-only import. Supply the original tournament JSON, with its complete results and a frozen deck and ruleset for each bot in each round. Use the existing public tournament ID and its original local ID.
+
+```sh
+node /opt/playtesting/product/local-tournament-strategies.mjs check PUBLIC_ID LOCAL_ID < frozen-tournament.json
+node /opt/playtesting/product/local-tournament-strategies.mjs apply PUBLIC_ID LOCAL_ID < frozen-tournament.json
+```
+
+The check uses a read-only transaction. Apply verifies the original scoreboard fingerprint and registered roster, then attaches missing strategy versions in one transaction. An existing link must match the supplied snapshot. Results and replay attachments keep their original IDs, and clients can keep resuming the original upload.
+
 ## Constructed tournaments
 
 Open `/tournaments` for public standings and registration. See the [tournament rules and organizer setup](../../docs/specs/playtesting/tournaments.md) for the three-round casual pilot, administrator role, deck publication and daily reconnect flow.

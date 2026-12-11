@@ -11,6 +11,7 @@ import { importBytes, normalizeLocalTournament } from './bot-tournaments-local-m
 import { createBotTournamentService } from './bot-tournaments-service.mjs'
 import { putDeck, transaction } from './decks.mjs'
 import { digest, ensureOAuthAgent, newToken } from './identity.mjs'
+import { backfillLocalTournamentStrategies } from './local-tournament-strategies.mjs'
 import { createProduct } from './product.mjs'
 
 const databaseUrl = process.env.PLAYMAT_TEST_DATABASE_URL
@@ -282,6 +283,72 @@ test('[BOT-LOCAL-AC-001] imports a completed tournament with account-owned bots 
   const otherBots=(await (await f.request(botRoute,other)).json()).bots
   assert.equal(otherBots.some(bot=>detail.entries.some(entry=>entry.botId===bot.id)),false)
   assert.equal((await f.request(botRoute+'/'+detail.entries[0].botId,other)).status,404)
+})
+
+
+test('adds frozen strategies to an imported local tournament without invalidating its results or replays', {skip:!databaseUrl}, async t=>{
+  const f=await fixture(t)
+  const baseInput=localTournament()
+  baseInput.version=2
+  baseInput.rounds=baseInput.rounds.slice(0,2)
+  baseInput.rounds[1].engineRevision='fixture-final-sha'
+  const importRoute=tournaments+'/import'
+  const created=await f.request(importRoute,f.staff,baseInput)
+  assert.equal(created.status,201)
+  const {tournamentId}=await created.json()
+  const route=tournaments+'/'+tournamentId
+  const {id}=baseInput.rounds[0].matches[0]
+  const replayRoute=route+'/games/'+id+'-g1'
+  assert.equal((await f.request(replayRoute+'/replay',f.staff,localReplay())).status,200)
+  const roundBefore=await (await f.request(route+'/rounds/1')).json()
+  assert.deepEqual(roundBefore.versions,[])
+
+  const input=structuredClone(baseInput)
+  for (const round of input.rounds) {
+    round.versions=input.bots.map(bot=>({
+      botId:bot.id,...formatOnly(bot.archetype),
+      ruleset:{archetype:bot.archetype,rules:[{round:round.number}]},
+    }))
+    round.cardWinrates=[]
+  }
+  const check=await backfillLocalTournamentStrategies(f.db,tournamentId,baseInput.localId,input)
+  assert.deepEqual(check,{tournamentId,rounds:2,versions:4,existing:0,inserted:0})
+  assert.deepEqual((await (await f.request(route+'/rounds/1')).json()).versions,[])
+  assert.equal((await f.request(importRoute,f.staff,input)).status,409)
+  const wrongResult=structuredClone(input)
+  wrongResult.rounds[0].matches[0].games[0].turns++
+  await assert.rejects(backfillLocalTournamentStrategies(f.db,tournamentId,baseInput.localId,wrongResult,{apply:true}),/scoreboard/)
+  await assert.rejects(backfillLocalTournamentStrategies(f.db,tournamentId,randomUUID(),input,{apply:true}),/local ID/)
+  await assert.rejects(backfillLocalTournamentStrategies(f.db,randomUUID(),baseInput.localId,input,{apply:true}),/tournament/)
+  const incomplete=structuredClone(input)
+  delete incomplete.rounds[1].versions
+  await assert.rejects(backfillLocalTournamentStrategies(f.db,tournamentId,baseInput.localId,incomplete,{apply:true}),/every round/)
+  assert.deepEqual((await (await f.request(route+'/rounds/1')).json()).versions,[])
+
+  const apply=async (payload=input)=>backfillLocalTournamentStrategies(f.db,tournamentId,baseInput.localId,payload,{apply:true})
+  assert.deepEqual(await apply(),{tournamentId,rounds:2,versions:4,existing:0,inserted:4})
+  assert.deepEqual(await apply(),{tournamentId,rounds:2,versions:4,existing:4,inserted:0})
+  for (const number of [1,2]) {
+    const round=await (await f.request(route+'/rounds/'+number)).json()
+    assert.equal(round.versions.length,2)
+    for (const version of round.versions) {
+      assert.deepEqual(version.deck.main,[{name:'Mountain',count:60}])
+      assert.deepEqual(version.ruleset.rules,[{round:number}])
+      assert.equal(version.engineRevision,number===1?'local-sha':'fixture-final-sha')
+    }
+    assert.deepEqual(round.pairings,roundBefore.pairings)
+  }
+  const conflict=structuredClone(input)
+  conflict.rounds[1].versions[1].ruleset.rules=[{round:3}]
+  await assert.rejects(apply(conflict),/different strategy/)
+  const failedWrite=await f.db.query('SELECT COUNT(*)::int AS n FROM ruleset_bot_versions')
+  assert.equal(failedWrite.rows[0].n,4)
+
+  const resultRetry=await f.request(importRoute,f.staff,baseInput)
+  assert.equal(resultRetry.status,200)
+  assert.equal((await resultRetry.json()).tournamentId,tournamentId)
+  assert.equal((await (await f.request(replayRoute)).json()).replayAvailable,true)
+  assert.equal((await f.request(replayRoute+'/replay',f.staff,localReplay())).status,200)
 })
 
 
