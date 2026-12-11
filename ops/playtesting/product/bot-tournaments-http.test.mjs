@@ -139,6 +139,14 @@ function expandedLocalTournament() {
     matchesPerPair:120,engineRevision:'fixture-local-pioneer',bots,rounds}
 }
 
+test('[BOT-LOCAL-AC-010] the public import route accepts the product body limit', async ()=>{
+  const config=await readFile(new URL('../Caddyfile',import.meta.url),'utf8')
+  const matcher=config.match(/@localBotTournamentImport\s*\{\s*method POST\s+path ([^\s]+)\s*\}/)
+  assert.equal(matcher?.[1],tournaments+'/import')
+  const bodyLimit=config.match(/handle @localBotTournamentImport\s*\{\s*request_body\s*\{\s*max_size (\d+)/)
+  assert.equal(Number(bodyLimit?.[1]),importBytes)
+})
+
 test('[BOT-LOCAL-AC-010] validates a complete local league of 37,440 BO3 and bounds aggregate work', ()=>{
   const input=expandedLocalTournament()
   const bytes=Buffer.byteLength(JSON.stringify(input))

@@ -60,7 +60,7 @@
 		}
 		handle @localBotTournamentImport {
 			request_body {
-				max_size 8388608
+				max_size 20971520
 			}
 			reverse_proxy 127.0.0.1:8790
 		}
