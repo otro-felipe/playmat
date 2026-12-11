@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { gzipSync, zstdCompressSync, zstdDecompressSync } from 'node:zlib'
 import pg from 'pg'
+import { importBytes, normalizeLocalTournament } from './bot-tournaments-local-model.mjs'
 import { createBotTournamentService } from './bot-tournaments-service.mjs'
 import { putDeck, transaction } from './decks.mjs'
 import { digest, ensureOAuthAgent, newToken } from './identity.mjs'
@@ -101,6 +102,100 @@ function localTournament() {
       games:[{winner:0,turns:4,startSeat:0},{winner:0,turns:5,startSeat:1}],
     }]}))}
 }
+
+function expandedLocalTournament() {
+  const bots=Array.from({length:13},(_,index)=>({
+    id:'local-pioneer-'+(index+1),name:'Pioneer pilot '+(index+1),archetype:'pioneer-archetype-'+(index+1),
+  }))
+  const main=Array.from({length:20},(_,index)=>({name:'Fixture card '+(index+1),count:3}))
+  const outcomes=(wins,losses)=>({wins,losses,draws:0})
+  const rules=Array.from({length:160},(_,index)=>({
+    id:'hold-'+index,title:'Preserve interaction before ending the turn',
+    explanation:'Keep the available interaction for the opposing attack when the board shows pressure. '.repeat(7),
+    decision:'priority',priority:index,when:{your_turn:false,step:'BEGIN_COMBAT'},then:{type:'pass'},
+  }))
+  const rounds=Array.from({length:4},(_,index)=>{
+    const number=index+1
+    const matches=[],cardWinrates=[]
+    for (const [first,a] of bots.entries()) {
+      for (const b of bots.slice(first+1)) {
+        for (let match=0;match<120;match++) {
+          matches.push({id:randomUUID(),a:a.id,b:b.id,winner:0,games:[
+            {winner:0,turns:7,startSeat:match%2},{winner:1,turns:9,startSeat:1},{winner:0,turns:8,startSeat:0},
+          ]})
+        }
+        for (const {name} of main) {
+          cardWinrates.push({botId:a.id,opponentBotId:b.id,name,with:outcomes(70,45),without:outcomes(170,75)})
+          cardWinrates.push({botId:b.id,opponentBotId:a.id,name,with:outcomes(45,70),without:outcomes(75,170)})
+        }
+      }
+    }
+    const versions=bots.map(({id,archetype})=>({
+      botId:id,deck:{main,sideboard:[]},ruleset:{id,archetype,version:'r'+number,rules},
+    }))
+    return {number,matches,versions,cardWinrates}
+  })
+  return {version:2,localId:randomUUID(),name:'Thirteen Pioneer pilots',format:'Pioneer',bestOf:3,
+    matchesPerPair:120,engineRevision:'fixture-local-pioneer',bots,rounds}
+}
+
+test('[BOT-LOCAL-AC-010] validates a complete local league of 37,440 BO3 and bounds aggregate work', ()=>{
+  const input=expandedLocalTournament()
+  const bytes=Buffer.byteLength(JSON.stringify(input))
+  assert.ok(bytes>16*1024*1024)
+  assert.ok(bytes<=importBytes)
+  assert.equal(importBytes,20*1024*1024)
+  const normalized=normalizeLocalTournament(input)
+  assert.deepEqual(normalized.rounds.map(round=>round.matches.length),[9360,9360,9360,9360])
+  assert.equal(normalized.rounds[3].versions.length,13)
+  assert.equal(normalized.rounds[3].versions[12].ruleset.version,'r4')
+  assert.equal(normalized.rounds[3].cardWinrates.length,13*12*20)
+  assert.throws(()=>normalizeLocalTournament({...input,matchesPerPair:121}),{status:400})
+  const tooManyBots=[...input.bots,...Array.from({length:4},(_,n)=>({id:'extra-'+n,name:'Extra '+n,archetype:'Extra'}))]
+  assert.throws(()=>normalizeLocalTournament({...input,bots:tooManyBots}),{status:400})
+  const fiveRounds=[...input.rounds,{...input.rounds[0],number:5}]
+  assert.throws(()=>normalizeLocalTournament({...input,rounds:fiveRounds}), /40,000/)
+  const incomplete=structuredClone(input)
+  incomplete.rounds[3].matches.pop()
+  assert.throws(()=>normalizeLocalTournament(incomplete),/incomplete/)
+})
+
+test('[BOT-LOCAL-AC-010] migrates legacy caps twice and imports the expanded local league idempotently',
+  {skip:!databaseUrl},async t=>{
+    const f=await fixture(t)
+    await f.db.query(`
+      ALTER TABLE bot_local_tournaments DROP CONSTRAINT bot_local_tournaments_matches_per_pair_range;
+      ALTER TABLE bot_local_tournaments ADD CHECK (matches_per_pair BETWEEN 1 AND 100);
+      ALTER TABLE bot_local_entries DROP CONSTRAINT bot_local_entries_seat_range;
+      ALTER TABLE bot_local_entries ADD CHECK (seat BETWEEN 1 AND 8);
+    `)
+    const schema=await readFile(new URL('./bot-tournaments-local-schema.sql',import.meta.url),'utf8')
+    await f.db.query(schema)
+    await f.db.query(schema)
+    const input=expandedLocalTournament()
+    const importUrl=tournaments+'/import'
+    const started=performance.now()
+    const first=await f.request(importUrl,f.staff,input)
+    assert.equal(first.status,201)
+    const {tournamentId}=await first.json()
+    const elapsed=Math.round(performance.now()-started)
+    t.diagnostic('Expanded local import: '+Buffer.byteLength(JSON.stringify(input))+' bytes, '+elapsed+' ms')
+    const again=await f.request(importUrl,f.staff,input)
+    assert.equal(again.status,200)
+    assert.equal((await again.json()).tournamentId,tournamentId)
+    const {rows:[counts]}=await f.db.query(`SELECT
+      (SELECT count(*)::int FROM bot_local_entries WHERE tournament_id=$1) AS seats,
+      (SELECT count(*)::int FROM bot_local_series WHERE tournament_id=$1) AS series,
+      (SELECT count(*)::int FROM bot_local_games WHERE tournament_id=$1) AS games,
+      (SELECT count(*)::int FROM bot_local_round_versions WHERE tournament_id=$1) AS versions,
+      (SELECT count(*)::int FROM bot_local_card_winrates WHERE tournament_id=$1) AS card_stats`,[tournamentId])
+    assert.deepEqual(counts,{seats:13,series:37_440,games:112_320,versions:52,card_stats:12_480})
+    const final=await(await f.request(tournaments+'/'+tournamentId+'/rounds/4?view=summary')).json()
+    assert.equal(final.pairings.length,78)
+    assert.ok(final.pairings.every(pairing=>pairing.aWins+pairing.bWins===120))
+    assert.equal(final.versions.length,13)
+    assert.equal(await createBotTournamentService(f.db).claimBotTournamentJob('local-import',60,'fixture-sha'),null)
+  })
 
 function localReplay(encoding='gzip') {
   const view={players:[{playerId:'red',name:'Mono Red'},{playerId:'black',name:'Waste Not'}],watchedHands:{red:{},black:{}}}

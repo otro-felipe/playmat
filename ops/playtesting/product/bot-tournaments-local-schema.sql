@@ -3,7 +3,8 @@ CREATE TABLE IF NOT EXISTS bot_local_tournaments (
   owner_id uuid NOT NULL REFERENCES accounts(id),
   local_id uuid NOT NULL,
   name text NOT NULL,
-  matches_per_pair integer NOT NULL CHECK (matches_per_pair BETWEEN 1 AND 100),
+  matches_per_pair integer NOT NULL CONSTRAINT bot_local_tournaments_matches_per_pair_range
+    CHECK (matches_per_pair BETWEEN 1 AND 120),
   round_count smallint NOT NULL DEFAULT 3 CHECK (round_count BETWEEN 1 AND 9),
   engine_revision text NOT NULL,
   content_digest text NOT NULL CHECK (length(content_digest)=64),
@@ -17,9 +18,26 @@ ALTER TABLE bot_local_tournaments ADD COLUMN IF NOT EXISTS round_count smallint 
 CREATE TABLE IF NOT EXISTS bot_local_entries (
   tournament_id uuid NOT NULL REFERENCES bot_local_tournaments(id),
   bot_id uuid NOT NULL REFERENCES ruleset_bots(id),
-  seat smallint NOT NULL CHECK (seat BETWEEN 1 AND 8),
+  seat smallint NOT NULL CONSTRAINT bot_local_entries_seat_range CHECK (seat BETWEEN 1 AND 16),
   PRIMARY KEY(tournament_id,bot_id), UNIQUE(tournament_id,seat)
 );
+
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext(current_schema()),hashtext('bot-local-import-limits'));
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='bot_local_tournaments'::regclass
+      AND conname='bot_local_tournaments_matches_per_pair_range') THEN
+    ALTER TABLE bot_local_tournaments DROP CONSTRAINT IF EXISTS bot_local_tournaments_matches_per_pair_check;
+    ALTER TABLE bot_local_tournaments ADD CONSTRAINT bot_local_tournaments_matches_per_pair_range
+      CHECK (matches_per_pair BETWEEN 1 AND 120);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='bot_local_entries'::regclass
+      AND conname='bot_local_entries_seat_range') THEN
+    ALTER TABLE bot_local_entries DROP CONSTRAINT IF EXISTS bot_local_entries_seat_check;
+    ALTER TABLE bot_local_entries ADD CONSTRAINT bot_local_entries_seat_range CHECK (seat BETWEEN 1 AND 16);
+  END IF;
+END
+$$;
 
 CREATE TABLE IF NOT EXISTS bot_local_series (
   tournament_id uuid NOT NULL REFERENCES bot_local_tournaments(id),

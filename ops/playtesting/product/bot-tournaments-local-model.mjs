@@ -4,7 +4,7 @@ import { constants, gunzip, zstdDecompress } from 'node:zlib'
 import { isUuid } from './decks.mjs'
 import { integer, invalid, normalizeVersion, object, pilotFormat, textValue } from './bot-tournaments-model.mjs'
 
-export const importBytes = 8 * 1024 * 1024
+export const importBytes = 20 * 1024 * 1024
 export const replayUploadBytes = 16 * 1024 * 1024
 export const replayBatchSize = 8
 const maxRawPage = 48 * 1024 * 1024
@@ -13,6 +13,9 @@ const maxFrames = 20_000
 const maxPages = 1000
 const maxGames = 12
 const maxRounds = 9
+const maxBots = 16
+const maxMatchesPerPair = 120
+const maxImportedSeries = 40_000
 export const cardOutcomes = ['wins','losses','draws']
 const sha256Pattern = /^[a-f0-9]{64}$/
 const base64Pattern = /^[A-Za-z0-9+/]+={0,2}$/
@@ -115,10 +118,13 @@ function gameResults(games, winner) {
 export function normalizeLocalTournament(value) {
   if (!fields(value,['version','localId','name','format','bestOf','matchesPerPair','engineRevision','bots','rounds'])
     || ![1,2].includes(value.version) || !isUuid(value.localId) || value.format!==pilotFormat || value.bestOf!==3
-    || !integer(value.matchesPerPair,1,100) || !Array.isArray(value.bots) || !integer(value.bots.length,2,8)
+    || !integer(value.matchesPerPair,1,maxMatchesPerPair) || !Array.isArray(value.bots) || !integer(value.bots.length,2,maxBots)
     || !Array.isArray(value.rounds) || !integer(value.rounds.length,1,maxRounds)
     || (value.version===1 && value.rounds.length!==3)) throw invalid('Provide a completed local Pioneer BO3 tournament')
   const {matchesPerPair} = value
+  const matchesPerRound = value.bots.length*(value.bots.length-1)*matchesPerPair/2
+  if (value.rounds.length*matchesPerRound>maxImportedSeries)
+    throw invalid('A local tournament can contain at most 40,000 BO3 series')
   const engineRevision = textValue(value.engineRevision,'engine revision',120)
   const ids = new Set()
   const names = new Set()
@@ -139,7 +145,7 @@ export function normalizeLocalTournament(value) {
     if (!object(round) || !required.every(key=>Object.hasOwn(round,key))
       || Object.keys(round).some(key=>!required.includes(key) && !optional.includes(key))
       || round.number!==index+1 || !Array.isArray(round.matches)
-      || round.matches.length!==bots.length*(bots.length-1)*matchesPerPair/2) throw invalid('Local round is incomplete')
+      || round.matches.length!==matchesPerRound) throw invalid('Local round is incomplete')
     const pairCounts = new Map()
     const matches = round.matches.map(match=>{
       if (!fields(match,['id','a','b','winner','games']) || !isUuid(match.id)

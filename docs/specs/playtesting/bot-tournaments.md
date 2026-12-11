@@ -38,6 +38,10 @@ A version 2 import accepts up to nine consecutive completed rounds and scores on
 
 Version 2 can include per-card, per-bot and per-opponent counts for wins, losses and draws with and without the card in the kept opening hand after mulligans. Known evidence cannot exceed the completed game outcomes at that scope, and the remaining observations are reported as unknown. The public round card-winrates endpoint accepts the bot, optional opponent, limit and a cursor tied to that scope. Rates describe the sample and can vary with the strategy or deck version.
 
+## BOT-LOCAL-AC-010 — Import an expanded local round robin
+
+Local imports support up to 16 bots, 120 BO3 series per pairing and 40,000 total BO3 series in one request. The results endpoint accepts at most 20 MiB of JSON. Four rounds of 13 bots produce 37,440 series. Online tournament creation retains its roster and pairing limits.
+
 ## BOT-CHALLENGE-AC-001 — Play a frozen imported bot
 
 A bot with a version donated from the final round of a published local tournament has a public challenge. The challenge can select that exact version. The visitor supplies a pasted Pioneer deck. A signed-in visitor can select a saved Pioneer deck from the library they can read. The server validates the challenger’s deck and instantiates the bot’s immutable main deck, sideboard, optional companion and ruleset. The database receives no challenge results or game actions.
@@ -60,6 +64,7 @@ The product spawns the local Rust solving-engine binary in challenge mode. The e
 | BOT-AC-005 | `ops/playtesting/mcp/test/bot-tournaments.test.mjs` — forwards optional frozen round summary and bot scopes to Product |
 | BOT-AC-006 | `ops/playtesting/bot-worker/replay.test.mjs` — preserves first-page availability, bounds read-ahead, waits for the final write and drains failures |
 | BOT-LOCAL-AC-001, BOT-LOCAL-AC-002 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — publishes local results under the uploader, retries safely and retrieves verified replay pages |
+| BOT-LOCAL-AC-010 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — validates a four-round local import with 13 bots and 120 series per pairing, upgrades legacy constraints twice and verifies idempotent publication |
 | BOT-LOCAL-AC-003 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — imports six rounds with frozen versions, final winners and paginated card evidence |
 | BOT-CHALLENGE-AC-001 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — anonymous deck, browser isolation, capacity, legal actions and cleanup |
 | BOT-CHALLENGE-AC-002 | `ops/playtesting/product/bot-tournaments-http.test.mjs` — reads a saved deck and answers real Rust prompts with `PLAYMAT_TEST_CHALLENGE_ENGINE` |
