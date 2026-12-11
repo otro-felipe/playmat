@@ -71,7 +71,7 @@ COPY ops/playtesting/predeploy-window.mjs /opt/playtesting/predeploy-window.mjs
 COPY ops/playtesting/recovery-backup.py /opt/playtesting/recovery-backup.py
 COPY ops/playtesting/Caddyfile /etc/caddy/Caddyfile
 ARG PLAYMAT_COMMIT
-RUN chmod +x /usr/local/bin/playtesting /usr/local/bin/xmage-server \
+RUN chmod 0755 /usr/local/bin/playtesting /usr/local/bin/xmage-server \
     && printf '%s\n' "${PLAYMAT_COMMIT:-unknown}" > /opt/xmage/.commit \
     && chown -R xmage /opt/xmage
 ENV PORT=8080 PLAYMAT_PRIVATE_BETA=true PLAYMAT_ENGINE_LOOPBACK=true XMAGE_AUTH=true XMAGE_PASSWORD_SIGNIN=false \
